@@ -1,0 +1,9 @@
+# Local editor files
+.idea/
+*.code-workspace
+
+# Cargo build output
+/target/
+
+# Build output from the former Cargo workspace location
+/terminal/target/
