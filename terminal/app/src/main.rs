@@ -63,6 +63,7 @@ struct Workspace {
     tab_viewport_width: Option<Pixels>,
     profiles: Profiles,
     startup_profile_id: Option<String>,
+    startup_profile_path: Option<PathBuf>,
     recent_profiles: Vec<String>,
     recent_profiles_path: Option<PathBuf>,
     saved_logins: SavedLogins,
@@ -1029,7 +1030,7 @@ impl Workspace {
         }
     }
 
-    fn startup_profile(&self) -> Profile {
+    fn default_launch_profile(&self) -> Profile {
         self.startup_profile_id
             .as_deref()
             .and_then(|id| {
@@ -1040,14 +1041,28 @@ impl Workspace {
             .unwrap_or_else(|| self.profiles.default_profile().clone())
     }
 
+    fn open_default_profile(
+        &mut self,
+        placement: Option<Placement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(self.default_launch_profile(), placement, window, cx);
+    }
+
     fn set_startup_profile(
         &mut self,
         id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) =
-            preference_path("startup-profile.json").and_then(|path| write_json(&path, &id))
+        if let Err(error) = self
+            .startup_profile_path
+            .as_deref()
+            .ok_or_else(|| {
+                std::io::Error::other("Windows local application data path is unavailable").into()
+            })
+            .and_then(|path| write_json(path, &id))
         {
             let message = format!("{error:#}");
             drop(window.prompt(
@@ -1123,7 +1138,10 @@ impl Workspace {
             let split = split.clone();
             menu = menu.item(
                 PopupMenuItem::new(profile.name.clone())
-                    .icon(appearance::profile_icon(&profile.transport))
+                    .when_some(
+                        appearance::profile_icon(&profile.transport),
+                        PopupMenuItem::icon,
+                    )
                     .on_click(move |_, window, cx| {
                         let _ = workspace.update(cx, |workspace, cx| {
                             if let Some((_, Some(focus))) = &split {
@@ -1250,10 +1268,9 @@ impl Workspace {
                                 .bg(rgb(0x7dd3b0)),
                         )
                     })
-                    .child(
+                    .children(
                         appearance::profile_icon(&tab.profile.transport)
-                            .size(px(13.))
-                            .flex_none(),
+                            .map(|icon| icon.size(px(13.)).flex_none()),
                     )
                     .child(div().min_w_0().truncate().child(tab.profile.name.clone()))
                     .child(
@@ -1310,12 +1327,7 @@ impl Workspace {
                             )
                             .on_click(cx.listener(
                                 |workspace, _, window, cx| {
-                                    workspace.open(
-                                        workspace.profiles.default_profile().clone(),
-                                        None,
-                                        window,
-                                        cx,
-                                    );
+                                    workspace.open_default_profile(None, window, cx);
                                 },
                             )),
                         )
@@ -1389,7 +1401,7 @@ impl Workspace {
                                             }),
                                         )
                                         .submenu(
-                                            "Startup profile",
+                                            "Default profile",
                                             window,
                                             cx,
                                             move |mut menu, _, _| {
@@ -1418,9 +1430,7 @@ impl Workspace {
                                                     let target = startup.clone();
                                                     menu = menu.item(
                                                         PopupMenuItem::new(profile.name.clone())
-                                                            .icon(appearance::profile_icon(
-                                                                &profile.transport,
-                                                            ))
+                                                            .when_some(appearance::profile_icon(&profile.transport), PopupMenuItem::icon)
                                                             .checked(selected)
                                                             .on_click(move |_, window, cx| {
                                                                 let _ = target.update(
@@ -1451,24 +1461,14 @@ impl Workspace {
                             )
                             .on_click(cx.listener(
                                 |workspace, _, window, cx| {
-                                    workspace.open(
-                                        workspace.profiles.default_profile().clone(),
-                                        Some(Placement::Right),
-                                        window,
-                                        cx,
-                                    );
+                                    workspace.open_default_profile(Some(Placement::Right), window, cx);
                                 },
                             )),
                         )
                         .child(
                             button("split-down", "Split down", Icon::new(IconName::PanelBottom))
                                 .on_click(cx.listener(|workspace, _, window, cx| {
-                                    workspace.open(
-                                        workspace.profiles.default_profile().clone(),
-                                        Some(Placement::Bottom),
-                                        window,
-                                        cx,
-                                    );
+                                    workspace.open_default_profile(Some(Placement::Bottom), window, cx);
                                 })),
                         ),
                 ),
@@ -1544,7 +1544,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .justify_start()
-                    .icon(appearance::profile_icon(&profile.transport))
+                    .when_some(appearance::profile_icon(&profile.transport), Button::icon)
                     .label(profile.name.clone())
                     .tooltip("Open in a new tab")
                     .on_click(cx.listener(move |workspace, _, window, cx| {
@@ -2022,23 +2022,13 @@ impl Render for Workspace {
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
                 .on_action(cx.listener(|this, _: &NewTab, window, cx| {
-                    this.open(this.profiles.default_profile().clone(), None, window, cx);
+                    this.open_default_profile(None, window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                    this.open(
-                        this.profiles.default_profile().clone(),
-                        Some(Placement::Right),
-                        window,
-                        cx,
-                    );
+                    this.open_default_profile(Some(Placement::Right), window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
-                    this.open(
-                        this.profiles.default_profile().clone(),
-                        Some(Placement::Bottom),
-                        window,
-                        cx,
-                    );
+                    this.open_default_profile(Some(Placement::Bottom), window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &ToggleProfiles, window, cx| {
                     this.toggle_profiles(window, cx);
@@ -2165,13 +2155,24 @@ fn workspace_smoke_test(
         .iter()
         .find(|profile| profile.id == "builtin-powershell")
     {
-        write_json(&startup_path, &Some(&shell.id))?;
-        workspace.startup_profile_id = read_json(&startup_path)?;
-        anyhow::ensure!(workspace.startup_profile().id == shell.id);
+        workspace.startup_profile_path = Some(startup_path.clone());
+        workspace.set_startup_profile(Some(shell.id.clone()), window, cx);
+        let saved: Option<String> = read_json(&startup_path)?;
+        anyhow::ensure!(saved.as_deref() == Some(shell.id.as_str()));
+        workspace.startup_profile_id = saved;
+        anyhow::ensure!(workspace.default_launch_profile().id == shell.id);
+        workspace.open_default_profile(None, window, cx);
+        anyhow::ensure!(workspace.tabs[workspace.active].profile.id == shell.id);
+        workspace.close_tab(workspace.active, window, cx);
+        workspace.select_tab(0, window, cx);
         workspace.startup_profile_id = Some("fixture-missing-profile".into());
-        anyhow::ensure!(workspace.startup_profile().id == workspace.profiles.default_profile().id);
-        workspace.startup_profile_id = None;
-        println!("GPUI saved startup profile selection and fallback passed");
+        anyhow::ensure!(
+            workspace.default_launch_profile().id == workspace.profiles.default_profile().id
+        );
+        workspace.set_startup_profile(None, window, cx);
+        anyhow::ensure!(read_json::<Option<String>>(&startup_path)?.is_none());
+        workspace.startup_profile_path = None;
+        println!("GPUI default profile persistence, new tab, and fallback passed");
     }
     write_json(&path, &workspace.snapshot(cx))?;
     workspace.restore(serde_json::from_slice(&std::fs::read(&path)?)?, window, cx)?;
@@ -2365,16 +2366,17 @@ fn main() {
             ),
         }
     };
-    let startup_profile_id = if smoke || workspace_smoke || split {
+    let startup_profile_path = if smoke || workspace_smoke {
         None
     } else {
-        preference_path("startup-profile.json")
-            .and_then(|path| read_json(&path))
-            .unwrap_or_else(|error| {
-                eprintln!("Could not load startup profile: {error:#}");
-                None
-            })
+        preference_path("startup-profile.json").ok()
     };
+    let startup_profile_id = startup_profile_path.as_deref().and_then(|path| {
+        read_json(path).unwrap_or_else(|error| {
+            eprintln!("Could not load startup profile: {error:#}");
+            None
+        })
+    });
     let recent_profiles_path = if smoke || workspace_smoke {
         None
     } else {
@@ -2466,6 +2468,7 @@ fn main() {
                     tab_viewport_width: None,
                     profiles,
                     startup_profile_id,
+                    startup_profile_path,
                     recent_profiles,
                     recent_profiles_path,
                     config_status,
@@ -2515,7 +2518,7 @@ fn main() {
                         }
                     });
                     if !restored {
-                        let profile = workspace.startup_profile();
+                        let profile = workspace.default_launch_profile();
                         workspace.new_tab(profile.clone(), smoke, window, cx);
                         if split && !smoke && !workspace_smoke {
                             workspace.open(profile, Some(Placement::Right), window, cx);

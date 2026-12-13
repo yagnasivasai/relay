@@ -30,7 +30,7 @@ The app opens **cmd** (Command Prompt) by default. A single click focuses the pa
 
 To check cursor and selection behavior after a change, launch the app with `cargo run`. Wait for the cursor to blink at the prompt, type a character, then click a blank cell. The cursor should return immediately when you type, and clicking should leave the cursor at the prompt without highlighting the clicked cell. Drag across text and copy it to verify selection still works.
 
-Choose **Settings > Startup profile** to select the shell or saved connection that opens next time Relay starts. **Use configured default** restores the profile file's default. If Relay restores a saved workspace, it opens that layout first.
+Choose **Settings > Default profile** to select the shell or saved connection Relay opens at startup and when you use the new tab or split controls. **Use configured default** restores the profile file's default. If Relay restores a saved workspace, it opens that layout first.
 
 ## Workspace and connection profiles
 

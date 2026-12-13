@@ -93,8 +93,8 @@ pub fn palette() -> Palette {
     }
 }
 
-pub fn profile_icon(transport: &Transport) -> Icon {
-    match transport {
+pub fn profile_icon(transport: &Transport) -> Option<Icon> {
+    let path = match transport {
         Transport::Local { command, .. } => {
             let program = command
                 .rsplit(['/', '\\'])
@@ -102,14 +102,14 @@ pub fn profile_icon(transport: &Transport) -> Icon {
                 .unwrap_or(command)
                 .to_ascii_lowercase();
             match program.trim_end_matches(".exe") {
-                "cmd" => Icon::default().path("icons/square-terminal.svg"),
-                "powershell" | "pwsh" => Icon::default().path("icons/terminal.svg"),
-                "bash" => Icon::default().path("icons/git-branch.svg"),
-                _ => Icon::default().path("icons/terminal.svg"),
+                "cmd" => return None,
+                "bash" => "icons/git-branch.svg",
+                _ => "icons/terminal.svg",
             }
         }
-        Transport::Serial { .. } => Icon::default().path("icons/terminal.svg"),
-        Transport::Ssh(_) => Icon::default().path("icons/lock.svg"),
-        Transport::Telnet { .. } => Icon::default().path("icons/network.svg"),
-    }
+        Transport::Serial { .. } => "icons/terminal.svg",
+        Transport::Ssh(_) => "icons/lock.svg",
+        Transport::Telnet { .. } => "icons/network.svg",
+    };
+    Some(Icon::default().path(path))
 }
