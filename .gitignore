@@ -7,3 +7,14 @@
 
 # Build output from the former Cargo workspace location
 /terminal/target/
+# Local credentials and connection fixtures
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.ppk
+*.pfx
+*.p12
+profiles.local.toml
+workspace.local.json

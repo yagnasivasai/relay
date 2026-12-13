@@ -40,10 +40,12 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - run: cargo build --release --locked -p relay --target ${{ matrix.target }}
+      - name: Name executable by architecture
+        run: Copy-Item -LiteralPath "target/${{ matrix.target }}/release/relay.exe" -Destination "target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
-          path: target/${{ matrix.target }}/release/relay.exe
+          path: target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe
           if-no-files-found: error
 
   release:
@@ -53,6 +55,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: relay-windows-*
@@ -64,5 +69,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" release/* \
+          gh release create "$RELEASE_TAG" release/*.exe LICENSE terminal/app/assets/OFL.txt \
             --verify-tag --title "Relay $RELEASE_TAG" --generate-notes
