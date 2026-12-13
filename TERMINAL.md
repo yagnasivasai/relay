@@ -103,7 +103,7 @@ For password logins, leave the private key and agent options empty. The app asks
 
 Existing profiles configured with `ec2_instance_connect` continue to use native IAM authentication. The key-pair form creates ordinary SSH profiles.
 
-Choose a saved EC2 profile from the terminal menu beside **+** to enter its current IP address or hostname before connecting. Leave the address blank to use the saved one. An address you enter applies to that session, including its **Reconnect** action. Relay still uses the profile's SSH host-key verification settings.
+Choose a saved EC2 profile from the terminal menu beside **+** to enter its current IP address or hostname before connecting. Leave the address blank to use the saved one. A new address for a saved connection is written to its profile when you click **Connect**. Addresses entered for connections loaded through `--profiles` apply only to that session. Relay still uses the profile's SSH host-key verification settings.
 
 For a live check on an authorized instance, set `TABBY_EC2_INSTANCE_ID`, `TABBY_EC2_REGION`, `TABBY_EC2_HOST`, `TABBY_EC2_USER`, and either `TABBY_EC2_HOST_FINGERPRINT` or `TABBY_EC2_KNOWN_HOSTS`. Optionally set `TABBY_EC2_AWS_PROFILE` and `TABBY_EC2_AVAILABILITY_ZONE`. Run:
 

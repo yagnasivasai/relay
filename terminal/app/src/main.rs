@@ -28,7 +28,12 @@ use gpui_kit::component::{
 use gpui_kit::{actions, prelude::*, *};
 use profiles::{Profile, Profiles, Transport};
 use saved_logins::{LOGIN_FIELDS, LoginEditor, SavedLogins};
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 use terminal_view::TerminalView;
 
 actions!(
@@ -615,6 +620,7 @@ impl Workspace {
     fn open_selected_profile(
         &mut self,
         profile: Profile,
+        managed: bool,
         placement: Option<Placement>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -633,42 +639,68 @@ impl Workspace {
             InputState::new(window, cx).placeholder(format!("Saved address: {saved_host}"))
         });
         let initial_focus = Cell::new(true);
-        let invalid_address = Rc::new(Cell::new(false));
+        let address_error = Rc::new(RefCell::new(None::<SharedString>));
         let workspace = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |dialog, window, cx| {
             if initial_focus.replace(false) {
                 address.focus_handle(cx).focus(window, cx);
             }
             let address_for_connect = address.clone();
-            let invalid_for_connect = invalid_address.clone();
+            let error_for_connect = address_error.clone();
             let workspace = workspace.clone();
             let profile_for_connect = profile.clone();
             dialog
                 .title(format!("Connect to {}", profile.name))
-                .description("Enter a new IP address or hostname, or leave it blank to use the saved address.")
+                .description(if managed {
+                    "Enter a new IP address or hostname to save it for this connection. Leave it blank to use the saved address."
+                } else {
+                    "Enter a new IP address or hostname for this session. Leave it blank to use the configured address."
+                })
                 .child(Input::new(&address).aria_label("EC2 address"))
-                .children(invalid_address.get().then(|| {
+                .children(address_error.borrow().clone().map(|error| {
                     div()
                         .text_sm()
                         .text_color(cx.theme().danger)
-                        .child("Enter a valid IP address or hostname.")
+                        .child(error)
                 }))
                 .show_cancel(true)
                 .ok_text("Connect")
                 .on_ok(move |_, window, cx| {
-                    let mut profile = profile_for_connect.clone();
-                    if let Transport::Ssh(ssh) = &mut profile.transport {
+                    let result = workspace.update(cx, |workspace, cx| {
+                        let mut profile = if managed {
+                            workspace.saved_logins.profiles.iter()
+                                .find(|profile| profile.id == profile_for_connect.id)
+                                .cloned()
+                                .ok_or_else(|| anyhow::anyhow!("This saved connection no longer exists."))?
+                        } else {
+                            profile_for_connect.clone()
+                        };
+                        let Transport::Ssh(ssh) = &mut profile.transport else {
+                            anyhow::bail!("This connection no longer uses SSH.");
+                        };
                         let value = address_for_connect.read(cx).value();
                         let host = value.trim();
-                        if !host.is_empty() {
+                        let changed = !host.is_empty() && host != ssh.host;
+                        if changed {
                             ssh.host = host.to_owned();
                         }
-                        if ssh.validate().is_err() {
-                            invalid_for_connect.set(true);
+                        ssh.validate().map_err(|_| anyhow::anyhow!("Enter a valid IP address or hostname."))?;
+                        if managed && changed {
+                            anyhow::ensure!(workspace.logins_writable, "Saved connections are read-only.");
+                            workspace.saved_logins.upsert(profile.clone())
+                                .map_err(|error| anyhow::anyhow!("Could not save the address: {error:#}"))?;
+                            cx.notify();
+                        }
+                        Ok(profile)
+                    }).and_then(|result| result);
+                    let profile = match result {
+                        Ok(profile) => profile,
+                        Err(error) => {
+                            *error_for_connect.borrow_mut() = Some(error.to_string().into());
                             window.refresh();
                             return false;
                         }
-                    }
+                    };
                     let workspace = workspace.clone();
                     window.on_next_frame(move |window, cx| {
                         let _ = workspace.update(cx, |workspace, cx| {
@@ -944,12 +976,20 @@ impl Workspace {
             .profiles
             .profiles
             .iter()
-            .chain(&self.saved_logins.profiles)
-            .cloned()
+            .map(|profile| (false, profile.clone()))
+            .chain(
+                self.saved_logins
+                    .profiles
+                    .iter()
+                    .map(|profile| (true, profile.clone())),
+            )
             .collect();
         for shell in quick_shells() {
-            if !profiles.iter().any(|profile| profile.name == shell.name) {
-                profiles.push(shell.clone());
+            if !profiles
+                .iter()
+                .any(|(_, profile)| profile.name == shell.name)
+            {
+                profiles.push((false, shell.clone()));
             }
         }
         Button::new("quick-launch")
@@ -987,12 +1027,13 @@ impl Workspace {
 
     fn shell_menu_items(
         mut menu: PopupMenu,
-        profiles: &[Profile],
+        profiles: &[(bool, Profile)],
         workspace: &WeakEntity<Self>,
         split: Option<(Placement, Option<FocusHandle>)>,
     ) -> PopupMenu {
-        for profile in profiles {
+        for (managed, profile) in profiles {
             let profile = profile.clone();
+            let managed = *managed;
             let workspace = workspace.clone();
             let split = split.clone();
             menu = menu.item(
@@ -1005,6 +1046,7 @@ impl Workspace {
                             }
                             workspace.open_selected_profile(
                                 profile.clone(),
+                                managed,
                                 split.as_ref().map(|(placement, _)| *placement),
                                 window,
                                 cx,
@@ -1341,7 +1383,7 @@ impl Workspace {
                     .tooltip("Open in a new tab")
                     .on_click(cx.listener(move |workspace, _, window, cx| {
                         workspace.toggle_profiles(window, cx);
-                        workspace.open_selected_profile(open.clone(), None, window, cx);
+                        workspace.open_selected_profile(open.clone(), managed, None, window, cx);
                     })),
             );
 
