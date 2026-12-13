@@ -13,6 +13,7 @@ relay-terminal-core = { path = "../terminal-core", features = ["ssh"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "1.3"
 serde_json = "1"
+sha2 = "0.11"
 tempfile = "3"
 toml = "0.8"
 time = "0.3"

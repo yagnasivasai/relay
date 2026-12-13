@@ -885,7 +885,12 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
     })?;
 
     let connection = SshConnection::connect(options(fingerprint))?;
-    let terminal = connection.terminal(Size::checked(80, 24)?, 200)?;
+    let transcript = tempfile::NamedTempFile::new()?;
+    let terminal = connection.terminal_with_transcript(
+        Size::checked(80, 24)?,
+        200,
+        Some(transcript.reopen()?),
+    )?;
     assert!(terminal.input("\x1b]7;file://fixture/files/with%20spaces\x07".into())?);
     let report_deadline = Instant::now() + Duration::from_secs(3);
     while terminal.try_shell_directory().as_deref() != Some("/files/with spaces") {
@@ -911,6 +916,7 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
         ensure!(Instant::now() < deadline, "No SSH terminal echo");
         thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(std::fs::read_to_string(transcript.path())?, "ssh echo");
     let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, local))?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.write_all(b"ping")?;

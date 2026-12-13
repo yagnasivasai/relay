@@ -30,7 +30,7 @@ The app opens **cmd** (Command Prompt) by default. A single click focuses the pa
 
 To check cursor and selection behavior after a change, launch the app with `cargo run`. Wait for the cursor to blink at the prompt, type a character, then click a blank cell. The cursor should return immediately when you type, and clicking should leave the cursor at the prompt without highlighting the clicked cell. Drag across text and copy it to verify selection still works.
 
-Choose **Settings > Startup profile** to select the shell or saved connection that opens next time Relay starts. **Use configured default** restores the profile file's default. If Relay restores a saved workspace, it opens that layout first.
+Choose **Settings > Default profile** to select the shell or saved connection Relay opens at startup and when you use the new tab or split controls. **Use configured default** restores the profile file's default. If Relay restores a saved workspace, it opens that layout first.
 
 ## Workspace and connection profiles
 
@@ -234,3 +234,9 @@ A historical Windows release run reached the final marker in 5.94 s and retained
 | 3. Remote and extensions | Extend the SSH, SFTP, Telnet, and serial implementations with the remaining authentication, file management, and device settings. Add a documented Lua or Wasm extension interface. | Test connect, resize, disconnect, and reconnect with a local fixture for each transport. Verify per-session cleanup, explicit plugin permissions, and bounded background work. |
 
 For the latency gate, timestamp real injected key events, correlate the echo in the VT grid with the submitted GPUI frame, and use Windows presentation timing to verify when that frame reaches the display. Keep the key-to-frame and key-to-display metrics separate. For startup and memory, measure a release executable with one default shell and record the machine, Windows version, and shell profile.
+
+## Session transcripts
+
+Relay records terminal output automatically. Open **Settings > Open session logs** to find UTF-8 text files grouped by profile, named with the profile name, the creation date and time in UTC, and a session number. Logs are stored under %LOCALAPPDATA%\Relay\session-logs. Each tab, split, and reconnect gets its own file. **Record new sessions** controls future sessions.
+
+The transcript includes commands the shell echoes and the output it sends to the terminal. Relay skips terminal control sequences and leaves hidden input such as passwords out of the file. Any sensitive text printed on screen can appear in the transcript. The files stay on the local machine and are kept until you remove them.

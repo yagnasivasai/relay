@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
@@ -19,6 +20,7 @@ mod shell_directory;
 #[cfg(feature = "ssh")]
 pub mod ssh;
 mod telnet;
+mod transcript;
 
 pub use alacritty_terminal::term::TermMode;
 pub use alacritty_terminal::term::cell::Flags as CellFlags;
@@ -179,6 +181,18 @@ impl Session {
         history: u32,
         environment: Option<HashMap<String, String>>,
     ) -> Result<Self> {
+        Self::open_with_transcript(executable, args, cwd, size, history, environment, None)
+    }
+
+    pub fn open_with_transcript(
+        executable: String,
+        args: Vec<String>,
+        cwd: String,
+        size: Size,
+        history: u32,
+        environment: Option<HashMap<String, String>>,
+        transcript: Option<File>,
+    ) -> Result<Self> {
         let pair = native_pty_system()
             .openpty(size.pty())
             .map_err(native_error)?;
@@ -209,6 +223,7 @@ impl Session {
                 remote_resize: None,
                 shutdown: None,
             },
+            transcript,
         )?;
         let master = Arc::clone(&terminal.master);
         thread::Builder::new()
@@ -223,6 +238,16 @@ impl Session {
     }
 
     pub fn open_serial(port: &str, baud_rate: u32, size: Size, history: u32) -> Result<Self> {
+        Self::open_serial_with_transcript(port, baud_rate, size, history, None)
+    }
+
+    pub fn open_serial_with_transcript(
+        port: &str,
+        baud_rate: u32,
+        size: Size,
+        history: u32,
+        transcript: Option<File>,
+    ) -> Result<Self> {
         let mut reader = serial2::SerialPort::open(port, baud_rate)?;
         reader.set_read_timeout(Duration::from_millis(100))?;
         reader.set_write_timeout(Duration::from_secs(1))?;
@@ -238,10 +263,21 @@ impl Session {
                 remote_resize: None,
                 shutdown: None,
             },
+            transcript,
         )
     }
 
     pub fn open_telnet(host: &str, port: u16, size: Size, history: u32) -> Result<Self> {
+        Self::open_telnet_with_transcript(host, port, size, history, None)
+    }
+
+    pub fn open_telnet_with_transcript(
+        host: &str,
+        port: u16,
+        size: Size,
+        history: u32,
+        transcript: Option<File>,
+    ) -> Result<Self> {
         let (reader, writer) = telnet::connect(host, port, size)?;
         let remote_resize = Some(Box::new(writer.resize_handle()) as RemoteResize);
         Self::start(
@@ -255,10 +291,11 @@ impl Session {
                 remote_resize,
                 shutdown: None,
             },
+            transcript,
         )
     }
 
-    fn start(size: Size, history: u32, io: TransportIo) -> Result<Self> {
+    fn start(size: Size, history: u32, io: TransportIo, transcript: Option<File>) -> Result<Self> {
         let TransportIo {
             mut reader,
             mut writer,
@@ -326,6 +363,7 @@ impl Session {
                     track_shell_directory.then(alacritty_terminal::vte::Parser::new);
                 let mut directory = shell_directory::DirectoryReport::default();
                 let mut buffer = [0; 8192];
+                let mut transcript = transcript.map(transcript::Transcript::new);
                 while !interrupted_by_timeout || !closing.load(Ordering::Relaxed) {
                     let read_started = Instant::now();
                     let count = match reader.read(&mut buffer) {
@@ -344,6 +382,12 @@ impl Session {
                         Err(_) => break,
                     };
                     let read_elapsed = read_started.elapsed();
+                    if let Some(log) = &mut transcript
+                        && let Err(error) = log.record(&buffer[..count])
+                    {
+                        eprintln!("Could not write session transcript: {error}");
+                        transcript = None;
+                    }
                     if let Some(parser) = &mut directory_parser {
                         parser.advance(&mut directory, &buffer[..count]);
                     }
