@@ -309,6 +309,7 @@ impl TerminalView {
             }
             gpui_kit::Result::<_>::Ok((Arc::new(session), None, log_notice))
         });
+        let window_handle = window.window_handle();
         let session_task = cx.spawn(async move |view, cx| {
             match launch.await {
                 Ok((session, ssh, log_notice)) => {
@@ -362,6 +363,7 @@ impl TerminalView {
                         view.snapshot_dirty = true;
                         cx.notify();
                     });
+                    let _ = window_handle.update(cx, |_, window, _| window.refresh());
                     while scrolled.recv().await.is_ok() {
                         if view
                             .update(cx, |view, cx| {
@@ -383,10 +385,15 @@ impl TerminalView {
                         view.status = Some(format!("Could not open terminal: {error:#}").into());
                         cx.notify();
                     });
+                    let _ = window_handle.update(cx, |_, window, _| window.refresh());
                 }
             }
         });
         (session_task, prompt_task)
+    }
+
+    pub(crate) fn is_disconnected(&self) -> bool {
+        self.disconnected
     }
 
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,6 +424,7 @@ impl TerminalView {
         (self._session_task, self._prompt_task) =
             Self::start_session(self.profile.clone(), false, geometry, window, cx);
         self.focus.focus(window, cx);
+        window.refresh();
         cx.notify();
     }
 
@@ -889,6 +897,10 @@ impl Render for TerminalView {
             .focus(|style| style.border_1().border_color(rgb(0x48546b)))
             .border_1()
             .border_color(rgb(crate::appearance::TERMINAL_BACKGROUND))
+            .when(self.disconnected, |pane| {
+                pane.border_color(rgb(crate::appearance::DISCONNECTED))
+                    .focus(|style| style.border_color(rgb(crate::appearance::DISCONNECTED)))
+            })
             .size_full()
             .overflow_hidden()
             .on_key_down(cx.listener(Self::key_down))

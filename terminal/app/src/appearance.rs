@@ -9,6 +9,7 @@ pub fn terminal_font() -> gpui_kit::Font {
 }
 
 pub const TERMINAL_BACKGROUND: u32 = 0x16191f;
+pub const DISCONNECTED: u32 = 0xf29b9b;
 const FOREGROUND: u32 = 0xdce3ee;
 const CURSOR: u32 = 0xc2d8ee;
 const BAR: u32 = 0x11151c;
@@ -23,23 +24,57 @@ pub const NEW_TAB: &str = "icons/plus.svg";
 gpui_kit::assets::icon_assets!(
     SftpIcons,
     [
-        Clipboard, Download, FileUp, FolderPlus, FolderUp, GitBranch, Lock, Pencil, Terminal,
+        Clipboard,
+        Download,
+        EthernetPort,
+        FileUp,
+        FolderPlus,
+        FolderUp,
+        GitBranch,
+        KeyRound,
+        Lock,
+        MonitorCloud,
+        Pencil,
+        SquareTerminal,
+        Terminal,
         Trash,
+        Usb,
     ]
 );
 
 pub struct Assets;
 
+const PROFILE_ICONS: [(&str, &[u8]); 2] = [
+    (
+        "profiles/git.svg",
+        include_bytes!("../assets/profile-git.svg"),
+    ),
+    (
+        "profiles/powershell.svg",
+        include_bytes!("../assets/profile-powershell.svg"),
+    ),
+];
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(gpui_kit::assets::Assets
-            .load(path)?
-            .or(SftpIcons.load(path)?))
+        if let Some((_, svg)) = PROFILE_ICONS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(svg)));
+        }
+        if let Some(svg) = SftpIcons.load(path)? {
+            return Ok(Some(svg));
+        }
+        gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut assets = gpui_kit::assets::Assets.list(path)?;
         assets.extend(SftpIcons.list(path)?);
+        assets.extend(
+            PROFILE_ICONS
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .map(|(name, _)| SharedString::from(*name)),
+        );
         Ok(assets)
     }
 }
@@ -93,6 +128,34 @@ pub fn palette() -> Palette {
     }
 }
 
+fn ssh_icon_path(ec2: bool) -> &'static str {
+    if ec2 {
+        "icons/monitor-cloud.svg"
+    } else {
+        "icons/key-round.svg"
+    }
+}
+
+pub fn ssh_icon(ec2: bool) -> Icon {
+    Icon::default().path(ssh_icon_path(ec2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_and_ec2_icons_are_distinct_and_embedded() {
+        let ssh = ssh_icon_path(false);
+        let ec2 = ssh_icon_path(true);
+        assert_ne!(ssh, ec2);
+        for path in [ssh, ec2] {
+            let svg = Assets.load(path).unwrap().expect(path);
+            assert!(std::str::from_utf8(&svg).unwrap().contains("<svg"));
+        }
+    }
+}
+
 pub fn profile_icon(transport: &Transport) -> Option<Icon> {
     let path = match transport {
         Transport::Local { command, .. } => {
@@ -102,14 +165,19 @@ pub fn profile_icon(transport: &Transport) -> Option<Icon> {
                 .unwrap_or(command)
                 .to_ascii_lowercase();
             match program.trim_end_matches(".exe") {
-                "cmd" => return None,
-                "bash" => "icons/git-branch.svg",
+                "cmd" => "icons/square-terminal.svg",
+                "powershell" | "pwsh" => "profiles/powershell.svg",
+                "bash" => "profiles/git.svg",
                 _ => "icons/terminal.svg",
             }
         }
-        Transport::Serial { .. } => "icons/terminal.svg",
-        Transport::Ssh(_) => "icons/lock.svg",
-        Transport::Telnet { .. } => "icons/network.svg",
+        Transport::Serial { .. } => "icons/usb.svg",
+        Transport::Ssh(ssh) => {
+            return Some(ssh_icon(
+                ssh.ec2_key_pair || ssh.ec2_instance_connect.is_some(),
+            ));
+        }
+        Transport::Telnet { .. } => "icons/ethernet-port.svg",
     };
     Some(Icon::default().path(path))
 }

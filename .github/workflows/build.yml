@@ -72,5 +72,5 @@ jobs:
           for executable in release/*.exe; do
             mv -- "$executable" "${executable%.exe}-$RELEASE_TAG.exe"
           done
-          gh release create "$RELEASE_TAG" release/*.exe LICENSE LICENSE-LUCIDE \
+          gh release create "$RELEASE_TAG" release/*.exe LICENSE LICENSE-LUCIDE LICENSE-DEVICON \
             --verify-tag --title "Relay $RELEASE_TAG" --generate-notes

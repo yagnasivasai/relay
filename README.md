@@ -30,4 +30,4 @@ cargo test --locked --workspace
 
 ## Attribution
 
-Relay is distributed under the [MIT License](LICENSE). GPUI Kit icons include the [Lucide license notices](LICENSE-LUCIDE).
+Relay is distributed under the [MIT License](LICENSE). Profile icons come from [Devicon](https://github.com/devicons/devicon/tree/v2.17.0) and Lucide. See the [Devicon license](LICENSE-DEVICON) and [Lucide notices](LICENSE-LUCIDE).
