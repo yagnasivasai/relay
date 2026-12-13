@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::{Config, color::Colors};
+use alacritty_terminal::index::Line;
+use alacritty_terminal::term::{Config, cell::LineLength, color::Colors};
 use alacritty_terminal::vte::ansi::{Color, CursorStyle, NamedColor, Processor, StdSyncHandler};
 use anyhow::{Result, anyhow};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -155,6 +155,7 @@ struct TransportIo {
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     remote_resize: Option<RemoteResize>,
     shutdown: Option<Box<dyn FnOnce() + Send + Sync>>,
+    track_shell_directory: bool,
 }
 
 pub struct Session {
@@ -222,6 +223,7 @@ impl Session {
                 killer: Some(killer),
                 remote_resize: None,
                 shutdown: None,
+                track_shell_directory: false,
             },
             transcript,
         )?;
@@ -262,6 +264,7 @@ impl Session {
                 killer: None,
                 remote_resize: None,
                 shutdown: None,
+                track_shell_directory: false,
             },
             transcript,
         )
@@ -279,6 +282,7 @@ impl Session {
         transcript: Option<File>,
     ) -> Result<Self> {
         let (reader, writer) = telnet::connect(host, port, size)?;
+        let shutdown = Box::new(reader.shutdown_handle()?);
         let remote_resize = Some(Box::new(writer.resize_handle()) as RemoteResize);
         Self::start(
             size,
@@ -289,7 +293,8 @@ impl Session {
                 master: None,
                 killer: None,
                 remote_resize,
-                shutdown: None,
+                shutdown: Some(shutdown),
+                track_shell_directory: false,
             },
             transcript,
         )
@@ -303,6 +308,7 @@ impl Session {
             killer,
             remote_resize,
             shutdown,
+            track_shell_directory,
         } = io;
         let interrupted_by_timeout = master.is_none();
         let (input, receiver) = sync_channel::<String>(64);
@@ -328,7 +334,6 @@ impl Session {
             read_time: Duration::ZERO,
             lock_wait: Duration::ZERO,
         }));
-        let track_shell_directory = shutdown.is_some();
         let terminal = Self {
             state,
             updates: updates.clone(),
@@ -456,9 +461,13 @@ impl Session {
 
     pub fn scroll(&self, lines: i32) {
         let mut state = self.state.lock().unwrap();
+        let previous_offset = state.term.grid().display_offset();
         state.term.scroll_display(Scroll::Delta(lines));
-        state.revision += 1;
-        let _ = self.updates.try_send(());
+        if state.term.grid().display_offset() != previous_offset {
+            state.revision += 1;
+            drop(state);
+            let _ = self.updates.try_send(());
+        }
     }
 
     pub fn history_size(&self) -> u32 {
@@ -508,8 +517,7 @@ impl Session {
             cells.reserve(columns * rows);
             for row in 0..rows {
                 let line = Line(row as i32 - content.display_offset as i32);
-                for column in 0..columns {
-                    let cell = &state.term.grid()[Point::new(line, Column(column))];
+                for cell in &state.term.grid()[line][..] {
                     let mut foreground = rgb(content.colors, cell.fg, &state.palette);
                     let mut background = rgb(content.colors, cell.bg, &state.palette);
                     if cell.flags.contains(CellFlags::INVERSE) {
@@ -561,8 +569,10 @@ impl Session {
             return None;
         }
         let needle = query.to_lowercase();
+        // Trailing blank cells can only complete a match ending in a space.
+        let search_padding = needle.ends_with(' ');
         let mut end = self.state.lock().unwrap().term.screen_lines() as i32;
-        let mut lines: Vec<String> = (0..32).map(|_| String::new()).collect();
+        let mut lines: [String; 32] = std::array::from_fn(|_| String::new());
         loop {
             let (first, count) = {
                 let state = self.state.lock().unwrap();
@@ -574,13 +584,21 @@ impl Session {
                 }
                 for (row, text) in (first..end).rev().zip(&mut lines) {
                     text.clear();
-                    for column in 0..state.term.columns() {
-                        let cell = &grid[Point::new(Line(row), Column(column))];
+                    let row = &grid[Line(row)];
+                    let cells = if search_padding {
+                        &row[..]
+                    } else {
+                        &row[..row.line_length()]
+                    };
+                    text.reserve(cells.len());
+                    for cell in cells {
                         if !cell.flags.intersects(
                             CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER,
                         ) {
                             text.push(cell.c);
-                            text.extend(cell.zerowidth().unwrap_or(&[]));
+                            if let Some(marks) = cell.zerowidth() {
+                                text.extend(marks);
+                            }
                         }
                     }
                 }
@@ -605,8 +623,12 @@ impl Session {
         let mut state = self.state.lock().unwrap();
         let delta = offset.min(state.term.grid().history_size() as u32) as i32
             - state.term.grid().display_offset() as i32;
+        if delta == 0 {
+            return;
+        }
         state.term.scroll_display(Scroll::Delta(delta));
         state.revision += 1;
+        drop(state);
         let _ = self.updates.try_send(());
     }
 
@@ -678,4 +700,38 @@ fn rgb(colors: &Colors, color: Color, palette: &Palette) -> u32 {
 
 fn pack(red: u8, green: u8, blue: u8) -> u32 {
     u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_search_preserves_combining_marks_and_space_queries() {
+        let session = Session::start(
+            Size::checked(16, 2).unwrap(),
+            10,
+            TransportIo {
+                reader: Box::new(std::io::Cursor::new(
+                    "Needle\r\nCafe\u{301}\r\nfoo\r\nbar".as_bytes(),
+                )),
+                writer: Box::new(std::io::sink()),
+                master: None,
+                killer: None,
+                remote_resize: None,
+                shutdown: None,
+                track_shell_directory: false,
+            },
+            None,
+        )
+        .unwrap();
+        let updates = session.notifications();
+        while updates.recv_blocking().is_ok() {}
+
+        assert_eq!(session.find_latest("NEEDLE"), Some(2));
+        assert_eq!(session.find_latest("needle "), Some(2));
+        assert_eq!(session.find_latest("CAFE\u{301}"), Some(1));
+        assert_eq!(session.find_latest("  "), Some(0));
+        assert_eq!(session.find_latest("missing"), None);
+    }
 }

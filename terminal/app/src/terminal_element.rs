@@ -36,6 +36,13 @@ pub struct Frame {
     smoke_reported: bool,
 }
 
+impl Frame {
+    pub fn has_blinking_cursor(&self) -> bool {
+        self.viewport
+            .is_some_and(|view| view.cursor.is_some() && view.cursor_blinking && !view.ended)
+    }
+}
+
 pub struct TerminalElement {
     pub session: Arc<Session>,
     pub frame: Rc<RefCell<Frame>>,
@@ -85,7 +92,13 @@ impl Element for TerminalElement {
         frame.bounds = Some(bounds);
         let revision = frame.viewport.map(|view| view.revision);
         match self.session.try_snapshot(revision, &mut frame.cells) {
-            Ok(Some(view)) => frame.viewport = Some(view),
+            Ok(Some(view)) => {
+                let was_blinking = frame.has_blinking_cursor();
+                frame.viewport = Some(view);
+                if was_blinking != frame.has_blinking_cursor() {
+                    window.request_animation_frame();
+                }
+            }
             Ok(None) => window.request_animation_frame(),
             Err(error) => eprintln!("Terminal snapshot: {error}"),
         }
@@ -248,10 +261,7 @@ fn paint_row(
     while let Some(cell) = cells.get(column).copied() {
         let start = column;
         column += 1;
-        if cell.is_spacer()
-            || cell.flags.contains(CellFlags::HIDDEN)
-            || cell.character == ' ' && cell.combining[0] == '\0'
-        {
+        if !has_visible_text(cell) {
             continue;
         }
         text.clear();
@@ -267,6 +277,9 @@ fn paint_row(
                 }
                 next.append_text(text);
                 column += 1;
+            }
+            if !cell.flags.contains(CellFlags::UNDERLINE) {
+                text.truncate(text.trim_end_matches(' ').len());
             }
         }
         let mut font = base_font.clone();
@@ -307,4 +320,12 @@ fn paint_row(
             cx,
         );
     }
+}
+
+fn has_visible_text(cell: DisplayCell) -> bool {
+    !cell.is_spacer()
+        && !cell.flags.contains(CellFlags::HIDDEN)
+        && (cell.character != ' '
+            || cell.combining[0] != '\0'
+            || cell.flags.contains(CellFlags::UNDERLINE))
 }

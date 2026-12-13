@@ -680,6 +680,7 @@ impl SshConnection {
                 master: None,
                 killer: None,
                 remote_resize: Some(remote_resize),
+                track_shell_directory: true,
                 shutdown: Some(Box::new(move || {
                     stop.send_replace(true);
                     drop(keep_alive);
