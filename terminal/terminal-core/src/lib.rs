@@ -501,6 +501,24 @@ impl Session {
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(error) => return Err(native_error(error)),
         };
+        Ok(Some(Self::snapshot_grid(&state, previous_revision, cells)))
+    }
+
+    /// Project the viewport on a background worker, waiting for the parser if needed.
+    pub fn snapshot(
+        &self,
+        previous_revision: Option<u64>,
+        cells: &mut Vec<DisplayCell>,
+    ) -> Result<Viewport> {
+        let state = self.state.lock().map_err(native_error)?;
+        Ok(Self::snapshot_grid(&state, previous_revision, cells))
+    }
+
+    fn snapshot_grid(
+        state: &State,
+        previous_revision: Option<u64>,
+        cells: &mut Vec<DisplayCell>,
+    ) -> Viewport {
         let columns = state.term.columns();
         let rows = state.term.screen_lines();
         let content = state.term.renderable_content();
@@ -539,7 +557,7 @@ impl Session {
                 }
             }
         }
-        Ok(Some(Viewport {
+        Viewport {
             revision: state.revision,
             columns,
             rows,
@@ -559,7 +577,7 @@ impl Session {
                 Color::Named(NamedColor::Cursor),
                 &state.palette,
             ),
-        }))
+        }
     }
 
     /// Scan history on a background executor, releasing the grid between groups

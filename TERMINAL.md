@@ -22,6 +22,8 @@ cargo build --release --locked -p relay
 & target/release/relay.exe --smoke
 ```
 
+On Windows, the smoke run prints the Direct3D 11 adapter selected by GPUI and whether DXGI reports it as software-emulated.
+
 Relay uses a dark theme, Consolas, and GPUI Kit icons. Tabs share one top strip, and splits stay inside the active tab. Set a profile's color_scheme to override its terminal palette.
 
 The app opens **cmd** (Command Prompt) by default. A single click focuses the pane and clears any selection. Drag across cells to select text, then use **Ctrl+Shift+C** to copy or **Ctrl+Shift+V** to paste. The cursor blinks by default in the focused pane of the active window and reappears immediately when you type. Terminal programs can request a steady cursor or change its shape.
@@ -93,7 +95,7 @@ port = "COM3"
 baud_rate = 115200
 ```
 
-Local profiles can set `cwd` and `env`. All profiles can set `scrollback` (up to 25,000) and `color_scheme`, a path relative to the profiles file. The color importer accepts a JSON or YAML scheme with `foreground`, `background`, 16 `colors`, and an optional `cursor`, using `#RRGGBB` values.
+Local profiles can set `cwd` and `env`. All profiles can set `scrollback` (5,000 by default, up to 25,000) and `color_scheme`, a path relative to the profiles file. The color importer accepts a JSON or YAML scheme with `foreground`, `background`, 16 `colors`, and an optional `cursor`, using `#RRGGBB` values.
 
 Open **Connections > Add connection > SSH login** to save a host, port, username, and verification settings. **Edit login** updates saved connection settings. **Remove login** removes the managed profile and its saved credential after confirmation. Managed logins are stored in `%LOCALAPPDATA%/Relay/ssh-logins.toml`. Relay migrates existing logins and trusted host keys on startup. Previously saved passwords remain available through Windows Credential Manager. Profiles loaded with `--profiles` remain separate.
 

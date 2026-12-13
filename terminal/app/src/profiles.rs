@@ -21,7 +21,7 @@ pub struct Profile {
 }
 
 fn default_history() -> u32 {
-    25_000
+    5_000
 }
 
 #[derive(Clone, Deserialize, Serialize)]

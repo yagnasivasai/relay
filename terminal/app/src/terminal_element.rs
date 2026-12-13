@@ -43,15 +43,13 @@ impl Frame {
     }
 }
 
-pub struct TerminalElement {
+pub struct TerminalOverlay {
     pub session: Arc<Session>,
     pub frame: Rc<RefCell<Frame>>,
-    pub selection: Option<(usize, usize)>,
     pub cursor_visible: bool,
-    pub smoke: bool,
 }
 
-impl Element for TerminalElement {
+impl Element for TerminalOverlay {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
@@ -90,18 +88,6 @@ impl Element for TerminalElement {
         let size = grid_size(bounds);
         let bounds = grid_bounds(bounds);
         frame.bounds = Some(bounds);
-        let revision = frame.viewport.map(|view| view.revision);
-        match self.session.try_snapshot(revision, &mut frame.cells) {
-            Ok(Some(view)) => {
-                let was_blinking = frame.has_blinking_cursor();
-                frame.viewport = Some(view);
-                if was_blinking != frame.has_blinking_cursor() {
-                    window.request_animation_frame();
-                }
-            }
-            Ok(None) => window.request_animation_frame(),
-            Err(error) => eprintln!("Terminal snapshot: {error}"),
-        }
         let desired = (size.columns, size.rows);
         if !frame.resizing
             && frame.requested_size != Some(desired)
@@ -114,6 +100,7 @@ impl Element for TerminalElement {
             frame.requested_size = Some(desired);
             let frame = self.frame.clone();
             let session = Arc::downgrade(&self.session);
+            let pane = window.current_view();
             let resize = cx.background_executor().spawn(async move {
                 if let Some(session) = session.upgrade() {
                     session.resize(desired.0, desired.1)
@@ -127,7 +114,7 @@ impl Element for TerminalElement {
                         eprintln!("Terminal resize: {error}");
                     }
                     frame.borrow_mut().resizing = false;
-                    let _ = cx.update(|window, _| window.refresh());
+                    let _ = cx.update(|_, cx| cx.notify(pane));
                 })
                 .detach();
         }
@@ -141,70 +128,113 @@ impl Element for TerminalElement {
         _: &mut (),
         _: &mut (),
         window: &mut Window,
-        cx: &mut App,
+        _: &mut App,
     ) {
-        let mut frame = self.frame.borrow_mut();
-        if self.smoke
-            && !frame.smoke_reported
-            && let Some(view) = frame.viewport
-            && frame.cells.chunks_exact(view.columns).any(|row| {
-                row.iter()
-                    .take(SMOKE_MARKER.len())
-                    .map(|cell| cell.character)
-                    .eq(SMOKE_MARKER.chars())
-            })
+        let Some(view) = self.frame.borrow().viewport else {
+            return;
+        };
+        if let Some((row, col, shape)) = view.cursor
+            && (self.cursor_visible || !view.cursor_blinking)
         {
-            frame.smoke_reported = true;
-            window.on_next_frame(|_, cx| {
-                println!("GPUI painted the ConPTY smoke marker");
-                cx.quit();
+            let grid = grid_bounds(bounds);
+            let origin = point(
+                grid.origin.x + CELL_WIDTH * col as f32,
+                grid.origin.y + ROW_HEIGHT * row as f32,
+            );
+            let cursor = match shape {
+                CursorShape::Beam => Bounds::new(origin, size(px(2.), ROW_HEIGHT)),
+                CursorShape::Underline => Bounds::new(
+                    point(origin.x, origin.y + ROW_HEIGHT - px(2.)),
+                    size(CELL_WIDTH, px(2.)),
+                ),
+                _ => Bounds::new(origin, size(CELL_WIDTH, ROW_HEIGHT)),
+            };
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_quad(fill(cursor, rgba((view.cursor_color << 8) | 0x80)));
             });
         }
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            let default_background = frame
-                .viewport
-                .map_or(crate::appearance::TERMINAL_BACKGROUND, |view| {
-                    view.background
-                });
-            window.paint_quad(fill(bounds, rgb(default_background)));
-            let bounds = grid_bounds(bounds);
-            let Some(view) = frame.viewport else { return };
-            let font = crate::appearance::terminal_font();
-            let mut text = String::with_capacity(view.columns);
-            for (row, cells) in frame.cells.chunks_exact(view.columns).enumerate() {
-                let index = row * view.columns;
-                let y = bounds.origin.y + ROW_HEIGHT * row as f32;
-                paint_row(
+    }
+}
+
+pub struct TerminalGrid {
+    pub frame: Rc<RefCell<Frame>>,
+    pub selection: Option<(usize, usize)>,
+    pub smoke: bool,
+}
+
+impl Render for TerminalGrid {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let frame = self.frame.clone();
+        let selection = self.selection;
+        let smoke = self.smoke;
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                paint_grid(
+                    &mut frame.borrow_mut(),
+                    selection,
+                    smoke,
+                    bounds,
                     window,
                     cx,
-                    point(bounds.origin.x, y),
-                    cells,
-                    &font,
-                    &mut text,
-                    default_background,
-                    index,
-                    self.selection,
-                );
-            }
-            if let Some((row, col, shape)) = view.cursor
-                && (self.cursor_visible || !view.cursor_blinking)
-            {
-                let origin = point(
-                    bounds.origin.x + CELL_WIDTH * col as f32,
-                    bounds.origin.y + ROW_HEIGHT * row as f32,
-                );
-                let cursor = match shape {
-                    CursorShape::Beam => Bounds::new(origin, size(px(2.), ROW_HEIGHT)),
-                    CursorShape::Underline => Bounds::new(
-                        point(origin.x, origin.y + ROW_HEIGHT - px(2.)),
-                        size(CELL_WIDTH, px(2.)),
-                    ),
-                    _ => Bounds::new(origin, size(CELL_WIDTH, ROW_HEIGHT)),
-                };
-                window.paint_quad(fill(cursor, rgba((view.cursor_color << 8) | 0x80)));
-            }
+                )
+            },
+        )
+        .size_full()
+    }
+}
+
+fn paint_grid(
+    frame: &mut Frame,
+    selection: Option<(usize, usize)>,
+    smoke: bool,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if smoke
+        && !frame.smoke_reported
+        && let Some(view) = frame.viewport
+        && frame.cells.chunks_exact(view.columns).any(|row| {
+            row.iter()
+                .take(SMOKE_MARKER.len())
+                .map(|cell| cell.character)
+                .eq(SMOKE_MARKER.chars())
+        })
+    {
+        frame.smoke_reported = true;
+        window.on_next_frame(|_, cx| {
+            println!("GPUI painted the ConPTY smoke marker");
+            cx.quit();
         });
     }
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        let default_background = frame
+            .viewport
+            .map_or(crate::appearance::TERMINAL_BACKGROUND, |view| {
+                view.background
+            });
+        window.paint_quad(fill(bounds, rgb(default_background)));
+        let bounds = grid_bounds(bounds);
+        let Some(view) = frame.viewport else { return };
+        let font = crate::appearance::terminal_font();
+        let mut text = String::with_capacity(view.columns);
+        for (row, cells) in frame.cells.chunks_exact(view.columns).enumerate() {
+            let index = row * view.columns;
+            let y = bounds.origin.y + ROW_HEIGHT * row as f32;
+            paint_row(
+                window,
+                cx,
+                point(bounds.origin.x, y),
+                cells,
+                &font,
+                &mut text,
+                default_background,
+                index,
+                selection,
+            );
+        }
+    });
 }
 
 fn paint_row(
