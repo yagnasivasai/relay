@@ -1,7 +1,7 @@
 use crate::Size;
 use std::{
     io::{self, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{Shutdown, TcpStream, ToSocketAddrs},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -26,7 +26,6 @@ pub(crate) fn connect(host: &str, port: u16, size: Size) -> io::Result<(Reader, 
     for address in (host, port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&address, Duration::from_secs(4)) {
             Ok(socket) => {
-                socket.set_read_timeout(Some(Duration::from_millis(100)))?;
                 socket.set_write_timeout(Some(Duration::from_secs(1)))?;
                 socket.set_nodelay(true)?;
                 let output = Arc::new(Mutex::new(Output {
@@ -127,6 +126,13 @@ impl Write for Writer {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         let mut output = self.output.lock().unwrap();
         let binary = output.local[usize::from(BINARY)];
+        if !buffer
+            .iter()
+            .any(|&byte| byte == IAC || !binary && byte == b'\r')
+        {
+            output.socket.write_all(buffer)?;
+            return Ok(buffer.len());
+        }
         let mut escaped = Vec::with_capacity(buffer.len());
         for (index, &byte) in buffer.iter().enumerate() {
             append_data(&mut escaped, byte);
@@ -140,6 +146,15 @@ impl Write for Writer {
 
     fn flush(&mut self) -> io::Result<()> {
         self.output.lock().unwrap().socket.flush()
+    }
+}
+
+impl Reader {
+    pub(crate) fn shutdown_handle(&self) -> io::Result<impl FnOnce() + Send + Sync + 'static> {
+        let socket = self.socket.try_clone()?;
+        Ok(move || {
+            let _ = socket.shutdown(Shutdown::Both);
+        })
     }
 }
 
@@ -298,8 +313,10 @@ mod tests {
             socket.read_exact(&mut input).unwrap();
             assert_eq!(&input, b"test\r\n");
             socket.write_all(b"telnet echo\r\n").unwrap();
+            let mut byte = [0];
+            assert_eq!(socket.read(&mut byte).unwrap(), 0);
         });
-        let session =
+        let mut session =
             Session::open_telnet("127.0.0.1", port, Size::checked(80, 24).unwrap(), 200).unwrap();
         negotiated.recv_timeout(Duration::from_secs(4)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(4);
@@ -322,6 +339,7 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+        session.close();
         server.join().unwrap();
     }
 }

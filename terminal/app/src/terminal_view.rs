@@ -37,6 +37,38 @@ struct SshPrompt {
     remember: bool,
 }
 
+enum ScrollRequest {
+    Lines(i32),
+    Offset(u32),
+}
+
+struct ScrollQueue {
+    requests: async_channel::Sender<ScrollRequest>,
+    _task: Task<()>,
+}
+
+impl ScrollQueue {
+    fn new(session: &Arc<Session>, cx: &App) -> Self {
+        let (requests, pending) = async_channel::unbounded();
+        let session = Arc::downgrade(session);
+        let task = cx.background_executor().spawn(async move {
+            while let Ok(request) = pending.recv().await {
+                let Some(session) = session.upgrade() else {
+                    break;
+                };
+                match request {
+                    ScrollRequest::Lines(lines) => session.scroll(lines),
+                    ScrollRequest::Offset(offset) => session.scroll_to(offset),
+                }
+            }
+        });
+        Self {
+            requests,
+            _task: task,
+        }
+    }
+}
+
 pub struct TerminalView {
     profile: Profile,
     smoke: bool,
@@ -61,6 +93,8 @@ pub struct TerminalView {
     _prompt_task: Task<()>,
     _search_subscription: Subscription,
     search_task: Option<Task<()>>,
+    scroll_queue: Option<ScrollQueue>,
+    scroll_remainder: f32,
     scrollbar_visible: bool,
     scrollbar_dragging: bool,
     scrollbar_timer: Option<Task<()>>,
@@ -102,6 +136,8 @@ impl TerminalView {
             ssh_prompt: None,
             _search_subscription: subscription,
             search_task: None,
+            scroll_queue: None,
+            scroll_remainder: 0.,
             scrollbar_visible: false,
             scrollbar_dragging: false,
             scrollbar_timer: None,
@@ -258,6 +294,7 @@ impl TerminalView {
                     if view
                         .update(cx, |view, cx| {
                             view.ssh_prompt = None;
+                            view.scroll_queue = Some(ScrollQueue::new(&session, cx));
                             view.session = Some(session);
                             view.status = ssh
                                 .as_ref()
@@ -317,6 +354,8 @@ impl TerminalView {
         self.stop_remote();
         self.sftp = None;
         self.sftp_visible = false;
+        self.scroll_queue = None;
+        self.scroll_remainder = 0.;
         self.session = None;
         self.frame = Rc::default();
         self.selection = None;
@@ -486,7 +525,7 @@ impl TerminalView {
             let result = search.await;
             let _ = view.update(cx, |view, cx| {
                 if let Some(offset) = result {
-                    view.scroll(Some(offset), 0, cx);
+                    view.scroll(ScrollRequest::Offset(offset), cx);
                     view.status = None;
                 } else {
                     view.status = Some("No match in scrollback".into());
@@ -496,7 +535,7 @@ impl TerminalView {
         }));
     }
 
-    fn scroll(&mut self, offset: Option<u32>, delta: i32, cx: &mut Context<Self>) {
+    fn scroll(&mut self, request: ScrollRequest, cx: &mut Context<Self>) {
         self.selection = None;
         self.selection_anchor = None;
         self.scrollbar_visible = true;
@@ -508,16 +547,8 @@ impl TerminalView {
                 cx.notify();
             });
         }));
-        if let Some(session) = self.session.clone() {
-            cx.background_executor()
-                .spawn(async move {
-                    if let Some(offset) = offset {
-                        session.scroll_to(offset);
-                    } else {
-                        session.scroll(delta);
-                    }
-                })
-                .detach();
+        if let Some(queue) = &self.scroll_queue {
+            let _ = queue.requests.try_send(request);
         }
         cx.notify();
     }
@@ -563,7 +594,7 @@ impl TerminalView {
             let progress = ((pointer.y - bounds.origin.y) / bounds.size.height).clamp(0., 1.);
             ((1. - progress) * viewport.history_size as f32).round() as u32
         };
-        self.scroll(Some(offset), 0, cx);
+        self.scroll(ScrollRequest::Offset(offset), cx);
     }
 
     fn scrollbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -722,8 +753,8 @@ impl Panel for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.session.is_some()
-            && !self.disconnected
+        if !self.disconnected
+            && self.frame.borrow().has_blinking_cursor()
             && self.focus.is_focused(window)
             && window.is_window_active()
         {
@@ -789,9 +820,15 @@ impl Render for TerminalView {
                 }),
             )
             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
-                let lines = (event.delta.pixel_delta(ROW_HEIGHT).y / ROW_HEIGHT).round() as i32;
+                let delta = match event.delta {
+                    ScrollDelta::Pixels(delta) => delta.y / ROW_HEIGHT,
+                    ScrollDelta::Lines(delta) => delta.y,
+                };
+                let total = view.scroll_remainder + delta;
+                let lines = total as i32;
+                view.scroll_remainder = total.fract();
                 if lines != 0 {
-                    view.scroll(None, lines, cx);
+                    view.scroll(ScrollRequest::Lines(lines), cx);
                 }
             }));
         if let Some(session) = self.session.clone() {
