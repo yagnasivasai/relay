@@ -7,14 +7,27 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  fmt:
+    name: Format Check
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cargo fmt --all -- --check
+
+  test:
+    name: Workspace Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
       - run: cargo test --locked --workspace
+
+  build:
+    name: Build Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
       - run: cargo build --release --locked -p relay
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: relay-windows-x64
           path: target/release/relay.exe
@@ -22,12 +35,12 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: windows
+    needs: [fmt, test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: relay-windows-x64
           path: release
