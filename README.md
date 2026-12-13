@@ -30,4 +30,4 @@ cargo test --locked --workspace
 
 ## Attribution
 
-The [MIT notice](LICENSE) includes the original Tabby Developers copyright for reused Tabby assets. The bundled SauceCodePro NF font is covered by the [SIL Open Font License](terminal/app/assets/OFL.txt).
+Relay is distributed under the [MIT License](LICENSE). GPUI Kit icons include the [Lucide license notices](LICENSE-LUCIDE).

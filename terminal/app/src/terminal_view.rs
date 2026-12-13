@@ -15,6 +15,8 @@ use relay_terminal_core::ssh::{AuthChallenge, SshConnection};
 use relay_terminal_core::{CellFlags, Session, TermMode};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
+pub(crate) const PANEL_NAME: &str = "RelayTerminal";
+
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
@@ -623,7 +625,7 @@ impl TerminalView {
                     .ghost()
                     .xsmall()
                     .flex_none()
-                    .icon(Icon::default().path("relay/close.svg"))
+                    .icon(Icon::default().path("icons/close.svg"))
                     .tooltip("Close pane")
                     .accessibility_label("Close pane")
                     .on_click(move |_, window, cx| {
@@ -651,11 +653,11 @@ impl EventEmitter<PanelEvent> for TerminalView {}
 
 impl BasePanel for TerminalView {
     fn panel_name(&self) -> &'static str {
-        "TabbyTerminal"
+        PANEL_NAME
     }
 
     fn dump(&self, _: &App) -> PanelState {
-        let mut state = PanelState::new("TabbyTerminal");
+        let mut state = PanelState::new(PANEL_NAME);
         state.info = PanelInfo::panel(serde_json::Value::String(self.profile.id.clone()));
         state
     }

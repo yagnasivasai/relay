@@ -67,7 +67,7 @@ impl server::Handler for Fixture {
     type Error = anyhow::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth> {
-        Ok(if user == "tabby-test" && password == "fixture-password" {
+        Ok(if user == "relay-test" && password == "fixture-password" {
             Auth::Accept
         } else {
             Auth::Reject {
@@ -79,7 +79,7 @@ impl server::Handler for Fixture {
 
     async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth> {
         ensure!(
-            user == "tabby-test" && key.public_key == &self.identity,
+            user == "relay-test" && key.public_key == &self.identity,
             "Unexpected fixture identity"
         );
         Ok(Auth::Accept)
@@ -92,7 +92,7 @@ impl server::Handler for Fixture {
         response: Option<server::Response<'a>>,
     ) -> Result<Auth> {
         use std::borrow::Cow;
-        if user != "tabby-test" {
+        if user != "relay-test" {
             return Ok(Auth::reject());
         }
         Ok(match response {
@@ -610,7 +610,7 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
         ec2_instance_connect: None,
         host: "127.0.0.1".into(),
         port,
-        user: "tabby-test".into(),
+        user: "relay-test".into(),
         jump_hosts: Vec::new(),
         outbound_proxy: None,
         proxy_command: None,
@@ -848,7 +848,7 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
         #[cfg(windows)]
         let (mut agent_client, agent) = {
             use tokio::net::windows::named_pipe::ServerOptions;
-            let path = format!(r"\\.\pipe\tabby-agent-test-{}", std::process::id());
+            let path = format!(r"\\.\pipe\relay-agent-test-{}", std::process::id());
             let pipe = ServerOptions::new()
                 .first_pipe_instance(true)
                 .create(&path)?;
@@ -877,7 +877,7 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
         )
         .await?;
         assert!(
-            authentication::authenticate_agent(&mut peer, "tabby-test", &mut agent_client).await?
+            authentication::authenticate_agent(&mut peer, "relay-test", &mut agent_client).await?
         );
         peer.disconnect(Disconnect::ByApplication, "", "en").await?;
         agent_server.await??;
@@ -1099,7 +1099,7 @@ fn windows_forwarding_fixture(
         ec2_instance_connect: None,
         host: "127.0.0.1".into(),
         port,
-        user: "tabby-test".into(),
+        user: "relay-test".into(),
         host_key_sha256: Some(
             host_key
                 .public_key()
@@ -1154,7 +1154,7 @@ fn windows_forwarding_fixture(
 #[cfg(windows)]
 #[test]
 fn x11_forwarding_crosses_the_windows_ssh_channel() -> Result<()> {
-    const FIXTURE_COOKIE_ENV: &str = "TABBY_TEST_X11_WINDOWS_FIXTURE_COOKIE";
+    const FIXTURE_COOKIE_ENV: &str = "RELAY_TEST_X11_WINDOWS_FIXTURE_COOKIE";
     // SAFETY: Windows environment APIs are thread-safe. The name is private to this test.
     unsafe { std::env::set_var(FIXTURE_COOKIE_ENV, "08080808080808080808080808080808") };
     let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
@@ -1202,10 +1202,10 @@ fn x11_forwarding_crosses_the_windows_ssh_channel() -> Result<()> {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires verified standalone Pageant via TABBY_TEST_PAGEANT_PROGRAM"]
+#[ignore = "requires verified standalone Pageant via RELAY_TEST_PAGEANT_PROGRAM"]
 fn pageant_authentication_and_forwarding_on_windows() -> Result<()> {
     use russh::keys::agent::{AgentIdentity, client::AgentClient};
-    let program = std::env::var_os("TABBY_TEST_PAGEANT_PROGRAM")
+    let program = std::env::var_os("RELAY_TEST_PAGEANT_PROGRAM")
         .context("Set the standalone Pageant fixture path")?;
     let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
     let (probe, received) = std::sync::mpsc::channel();
@@ -1272,11 +1272,11 @@ fn pageant_authentication_and_forwarding_on_windows() -> Result<()> {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires a standalone graphical VcXsrv executable in TABBY_TEST_VCXSRV_PROGRAM"]
+#[ignore = "requires a standalone graphical VcXsrv executable in RELAY_TEST_VCXSRV_PROGRAM"]
 fn x11_forwarding_maps_a_window_on_vcxsrv() -> Result<()> {
-    const COOKIE_ENV: &str = "TABBY_TEST_REAL_X11_COOKIE";
+    const COOKIE_ENV: &str = "RELAY_TEST_REAL_X11_COOKIE";
     let program = PathBuf::from(
-        std::env::var_os("TABBY_TEST_VCXSRV_PROGRAM").context("Set the VcXsrv executable path")?,
+        std::env::var_os("RELAY_TEST_VCXSRV_PROGRAM").context("Set the VcXsrv executable path")?,
     );
     let app_dir = program
         .parent()

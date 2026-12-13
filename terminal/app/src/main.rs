@@ -4,12 +4,12 @@ mod credentials;
 mod ec2_key_picker;
 #[cfg(windows)]
 mod explorer_drop;
-mod legacy_ssh;
 mod openssh_import;
 mod profiles;
 mod saved_logins;
 mod sftp_browser;
 pub mod sftp_menu;
+mod storage;
 mod terminal_element;
 mod terminal_view;
 
@@ -27,7 +27,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{actions, prelude::*, *};
 use profiles::{Profile, Profiles, Transport};
-use saved_logins::{LOGIN_FIELDS, LoginEditor, SavedLogins};
+use saved_logins::{JUMP_FIELDS, LOGIN_FIELDS, LoginEditor, SavedLogins};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -61,6 +61,9 @@ struct Workspace {
     tab_scroll: ScrollHandle,
     tab_viewport_width: Option<Pixels>,
     profiles: Profiles,
+    startup_profile_id: Option<String>,
+    recent_profiles: Vec<String>,
+    recent_profiles_path: Option<PathBuf>,
     saved_logins: SavedLogins,
     login_editor: Option<LoginEditor>,
     login_status: Option<SharedString>,
@@ -97,7 +100,7 @@ fn quick_shells() -> &'static [Profile] {
             transport: Transport::Local { command, args },
         };
         let mut shells = vec![
-            local("cmd", "Command Prompt", "cmd.exe".into(), vec![]),
+            local("cmd", "cmd", "cmd.exe".into(), vec![]),
             local("powershell", "PowerShell", "powershell.exe".into(), vec![]),
         ];
         let paths = std::env::var_os("PATH").unwrap_or_default();
@@ -134,7 +137,7 @@ fn quick_shells() -> &'static [Profile] {
         if let Some(git) = git {
             shells.push(local(
                 "git-bash",
-                "Git Bash",
+                "git",
                 git.to_string_lossy().into_owned(),
                 vec!["--login".into(), "-i".into()],
             ));
@@ -259,7 +262,21 @@ fn legacy_workspace(dock: DockAreaState, default: &str) -> SavedWorkspace {
     }
 }
 
-fn write_layout(path: &std::path::Path, state: &SavedWorkspace) -> gpui_kit::Result<()> {
+fn preference_path(file: &str) -> gpui_kit::Result<PathBuf> {
+    Ok(storage::directory()?.join(file))
+}
+
+fn read_json<T: serde::de::DeserializeOwned + Default>(
+    path: &std::path::Path,
+) -> gpui_kit::Result<T> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_json(path: &std::path::Path, state: &impl serde::Serialize) -> gpui_kit::Result<()> {
     let parent = path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -453,7 +470,7 @@ impl Workspace {
         cx.notify();
         let job = cx
             .background_executor()
-            .spawn(async move { write_layout(&path, &state) });
+            .spawn(async move { write_json(&path, &state) });
         cx.spawn(async move |workspace, cx| {
             let result = job.await;
             let _ = workspace.update(cx, |workspace, cx| {
@@ -499,8 +516,8 @@ impl Workspace {
                 .chain(&self.saved_logins.profiles)
                 .chain(quick_shells())
                 .find(|p| p.id == tab.profile)
-                .unwrap_or_else(|| self.profiles.default_profile())
-                .clone();
+                .unwrap_or_else(|| self.profiles.default_profile());
+            let profile = self.profiles.configured_shell(profile);
             tabs.push(WorkspaceTab {
                 dock,
                 profile,
@@ -547,6 +564,8 @@ impl Workspace {
         }
         self.remember_focus(window, cx);
         self.active = index;
+        let profile_id = self.tabs[index].profile.id.clone();
+        self.record_profile_use(&profile_id);
         self.reveal_active_tab();
         self.focus_active(window, cx);
         cx.notify();
@@ -719,6 +738,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.record_profile_use(&profile.id);
         if let Some(placement) = placement
             && let Some(tab) = self.tabs.get_mut(self.active)
             && let Some((target, _, _)) = terminal_target(tab.dock.read(cx), window, cx)
@@ -755,6 +775,7 @@ impl Workspace {
             });
             tab.last_focus = Some(focus.clone());
             focus.focus(window, cx);
+            cx.notify();
             return;
         }
         self.new_tab(profile, false, window, cx);
@@ -859,30 +880,21 @@ impl Workspace {
         cx.notify();
     }
 
-    fn import_ssh_logins(&mut self, openssh: bool, window: &Window, cx: &mut Context<Self>) {
+    fn import_openssh_config(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.clear_import_notice();
         let generation = self.import_generation;
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(
-                if openssh {
-                    "Choose a trusted OpenSSH config file"
-                } else {
-                    "Choose original Tabby config.yaml"
-                }
-                .into(),
-            ),
+            prompt: Some("Choose a trusted OpenSSH config file".into()),
         });
         let executor = cx.background_executor().clone();
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
                 let Some(path) = selection.await??.and_then(|paths| paths.into_iter().next()) else { return Ok(None) };
-                let import = executor.spawn(async move {
-                    if openssh { openssh_import::read(&path) } else { legacy_ssh::read(&path) }
-                }).await?;
+                let import = executor.spawn(async move { openssh_import::read(&path) }).await?;
                 let shells = import.logins.iter().filter(|profile| matches!(&profile.transport,
                     Transport::Ssh(ssh) if ssh.proxy_command.as_ref().is_some_and(|command| command.shell.is_some())
                 )).count();
@@ -970,8 +982,7 @@ impl Workspace {
 }
 
 impl Workspace {
-    fn quick_launch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let workspace = cx.entity().downgrade();
+    fn launcher_profiles(&self) -> Vec<(bool, Profile)> {
         let mut profiles: Vec<_> = self
             .profiles
             .profiles
@@ -985,13 +996,75 @@ impl Workspace {
             )
             .collect();
         for shell in quick_shells() {
-            if !profiles
-                .iter()
-                .any(|(_, profile)| profile.name == shell.name)
-            {
-                profiles.push((false, shell.clone()));
+            if !profiles.iter().any(|(_, profile)| {
+                profile.id == shell.id || (shell.id == "builtin-cmd" && profile.id == "cmd")
+            }) {
+                profiles.push((false, self.profiles.configured_shell(shell)));
             }
         }
+        profiles.sort_by_key(|(_, profile)| {
+            self.recent_profiles
+                .iter()
+                .position(|id| id == &profile.id)
+                .unwrap_or(usize::MAX)
+        });
+        profiles
+    }
+
+    fn record_profile_use(&mut self, id: &str) {
+        if self
+            .recent_profiles
+            .first()
+            .is_some_and(|recent| recent == id)
+        {
+            return;
+        }
+        self.recent_profiles.retain(|recent| recent != id);
+        self.recent_profiles.insert(0, id.to_owned());
+        if let Some(path) = &self.recent_profiles_path
+            && let Err(error) = write_json(path, &self.recent_profiles)
+        {
+            eprintln!("Could not save recent profiles: {error:#}");
+        }
+    }
+
+    fn startup_profile(&self) -> Profile {
+        self.startup_profile_id
+            .as_deref()
+            .and_then(|id| {
+                self.launcher_profiles()
+                    .into_iter()
+                    .find_map(|(_, profile)| (profile.id == id).then_some(profile))
+            })
+            .unwrap_or_else(|| self.profiles.default_profile().clone())
+    }
+
+    fn set_startup_profile(
+        &mut self,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) =
+            preference_path("startup-profile.json").and_then(|path| write_json(&path, &id))
+        {
+            let message = format!("{error:#}");
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "Could not save startup profile",
+                Some(&message),
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
+        self.startup_profile_id = id;
+        cx.notify();
+    }
+
+    fn quick_launch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = cx.entity().downgrade();
+        let profiles = self.launcher_profiles();
         Button::new("quick-launch")
             .ghost()
             .small()
@@ -1119,7 +1192,7 @@ impl Workspace {
                     .h_full()
                     .flex_none()
                     .max_w(px(180.))
-                    .px_2()
+                    .px_1()
                     .gap_1()
                     .border_r_1()
                     .border_color(rgb(0x2a2d37))
@@ -1162,12 +1235,15 @@ impl Workspace {
                             workspace.close_tab(index, window, cx)
                         }),
                     )
-                    .child(div().size(px(5.)).flex_none().rounded_full().bg(
-                        match tab.profile.transport {
-                            Transport::Ssh(_) => rgb(0x7dd3b0),
-                            _ => rgb(0x858fa5),
-                        },
-                    ))
+                    .when(matches!(tab.profile.transport, Transport::Ssh(_)), |tab| {
+                        tab.child(
+                            div()
+                                .size(px(5.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(rgb(0x7dd3b0)),
+                        )
+                    })
                     .child(
                         appearance::profile_icon(&tab.profile.transport)
                             .size(px(13.))
@@ -1183,7 +1259,7 @@ impl Workspace {
                                 Button::new(("close-workspace-tab", index))
                                     .ghost()
                                     .xsmall()
-                                    .icon(Icon::default().path("relay/close.svg"))
+                                    .icon(Icon::default().path("icons/close.svg"))
                                     .tab_stop(active)
                                     .tooltip("Close tab")
                                     .accessibility_label("Close tab")
@@ -1203,7 +1279,7 @@ impl Workspace {
                 .tooltip(label)
                 .accessibility_label(label)
         };
-        TitleBar::new().h(px(34.)).pl_0().bg(rgb(0x20232b)).child(
+        TitleBar::new().h(px(30.)).pl_0().bg(rgb(0x20232b)).child(
             div()
                 .flex()
                 .items_center()
@@ -1266,16 +1342,77 @@ impl Workspace {
                         .gap_1()
                         .px_2()
                         .child(
-                            button(
-                                "profiles",
-                                "Profiles & settings",
-                                Icon::new(IconName::Settings),
-                            )
-                            .on_click(cx.listener(
-                                |workspace, _, window, cx| {
-                                    workspace.toggle_profiles(window, cx);
-                                },
-                            )),
+                            button("profiles", "Settings", Icon::new(IconName::Settings))
+                                .dropdown_menu({
+                                    let workspace = cx.entity().downgrade();
+                                    let choices = self.launcher_profiles();
+                                    let selected = self.startup_profile_id.clone();
+                                    move |menu, window, cx| {
+                                        let connections = workspace.clone();
+                                        let startup = workspace.clone();
+                                        let choices = choices.clone();
+                                        let selected = selected.clone();
+                                        menu.item(PopupMenuItem::new("Connections").on_click(
+                                            move |_, window, cx| {
+                                                let _ = connections.update(cx, |workspace, cx| {
+                                                    workspace.toggle_profiles(window, cx)
+                                                });
+                                            },
+                                        ))
+                                        .submenu(
+                                            "Startup profile",
+                                            window,
+                                            cx,
+                                            move |mut menu, _, _| {
+                                                let reset = startup.clone();
+                                                menu = menu
+                                                    .item(
+                                                        PopupMenuItem::new(
+                                                            "Use configured default",
+                                                        )
+                                                        .checked(selected.is_none())
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = reset.update(
+                                                                cx,
+                                                                |workspace, cx| {
+                                                                    workspace.set_startup_profile(
+                                                                        None, window, cx,
+                                                                    )
+                                                                },
+                                                            );
+                                                        }),
+                                                    )
+                                                    .separator();
+                                                for (_, profile) in &choices {
+                                                    let id = profile.id.clone();
+                                                    let selected = selected.as_deref() == Some(&id);
+                                                    let target = startup.clone();
+                                                    menu = menu.item(
+                                                        PopupMenuItem::new(profile.name.clone())
+                                                            .icon(appearance::profile_icon(
+                                                                &profile.transport,
+                                                            ))
+                                                            .checked(selected)
+                                                            .on_click(move |_, window, cx| {
+                                                                let _ = target.update(
+                                                                    cx,
+                                                                    |workspace, cx| {
+                                                                        workspace
+                                                                            .set_startup_profile(
+                                                                                Some(id.clone()),
+                                                                                window,
+                                                                                cx,
+                                                                            )
+                                                                    },
+                                                                );
+                                                            }),
+                                                    );
+                                                }
+                                                menu.scrollable(true)
+                                            },
+                                        )
+                                    }
+                                }),
                         )
                         .child(
                             button(
@@ -1400,7 +1537,7 @@ impl Workspace {
                     .ghost()
                     .small()
                     .flex_none()
-                    .icon(Icon::default().path("relay/tab-options.svg"))
+                    .icon(Icon::default().path("icons/ellipsis.svg"))
                     .tooltip("Connection actions")
                     .accessibility_label(format!("Actions for {}", profile.name))
                     .dropdown_menu(move |mut menu, _, _| {
@@ -1521,19 +1658,14 @@ impl Workspace {
                                 ));
                             }
                             menu = menu.separator();
-                            for (label, openssh) in [
-                                ("Import from Tabby", false),
-                                ("Import OpenSSH config", true),
-                            ] {
-                                let target = workspace.clone();
-                                menu = menu.item(PopupMenuItem::new(label).on_click(
-                                    move |_, window, cx| {
-                                        let _ = target.update(cx, |workspace, cx| {
-                                            workspace.import_ssh_logins(openssh, window, cx)
-                                        });
-                                    },
-                                ));
-                            }
+                            let target = workspace.clone();
+                            menu = menu.item(PopupMenuItem::new("Import OpenSSH config").on_click(
+                                move |_, window, cx| {
+                                    let _ = target.update(cx, |workspace, cx| {
+                                        workspace.import_openssh_config(window, cx);
+                                    });
+                                },
+                            ));
                             menu
                         }),
                 ),
@@ -1549,7 +1681,7 @@ impl Workspace {
                     .child(
                         Button::new("dismiss-import-notice")
                             .ghost()
-                            .icon(Icon::default().path("relay/close.svg"))
+                            .icon(Icon::default().path("icons/close.svg"))
                             .tooltip("Dismiss import message")
                             .accessibility_label("Dismiss import message")
                             .on_click(cx.listener(|workspace, _, _, cx| {
@@ -1566,86 +1698,133 @@ impl Workspace {
             if editor.ec2 {
                 drawer = drawer.child(self.ec2_key_form(editor, cx));
             } else {
-                for (label, input) in LOGIN_FIELDS.iter().zip(&editor.fields) {
+                for (label, input) in LOGIN_FIELDS.iter().zip(&editor.fields).take(4) {
                     drawer = drawer
                         .child(div().text_xs().child(*label))
                         .child(Input::new(input));
                 }
-                drawer = drawer
-                    .child(
-                        Checkbox::new("ssh-login-agent")
-                            .disabled(editor.iam)
-                            .label("Use SSH agent")
-                            .checked(editor.agent)
-                            .on_click(cx.listener(|view, checked, _, cx| {
-                                if let Some(editor) = &mut view.login_editor {
-                                    editor.agent = *checked;
-                                }
+                if !editor.iam {
+                    drawer = drawer
+                        .child(div().text_xs().child("Password (optional)"))
+                        .child(Input::new(&editor.password).aria_label("SSH password"))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                            .child("Enter a password to save it in Windows Credential Manager. Leave it blank to keep a saved password or be prompted when connecting."));
+                }
+                drawer = drawer.child(
+                    Button::new("ssh-login-advanced")
+                        .track_focus(&self.profiles_advanced_focus)
+                        .ghost()
+                        .label(if editor.advanced {
+                            "Hide advanced settings"
+                        } else {
+                            "Advanced settings"
+                        })
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(editor) = &mut view.login_editor {
+                                editor.advanced = !editor.advanced;
                                 cx.notify();
-                            })),
-                    )
-                    .child(
-                        Checkbox::new("ssh-login-interactive")
-                            .disabled(editor.iam)
-                            .label("Keyboard-interactive")
-                            .checked(editor.interactive)
-                            .on_click(cx.listener(|view, checked, _, cx| {
-                                if let Some(editor) = &mut view.login_editor {
-                                    editor.interactive = *checked;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .when(editor.agent, |drawer| {
-                        drawer.child(
-                            Checkbox::new("ssh-login-pageant")
+                            }
+                        })),
+                );
+                if editor.advanced {
+                    drawer = drawer
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Jump host (optional)"))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                            .child("Connect through another SSH server. Leave the address blank for a direct connection or to use saved jump profiles."))
+                        .children(JUMP_FIELDS.iter().zip(&editor.jump_fields).map(|(label, input)| {
+                            div().flex().flex_col().gap_1().child(div().text_xs().child(*label)).child(Input::new(input))
+                        }))
+                        .child(div().text_xs().child("Jump password (optional)"))
+                        .child(Input::new(&editor.jump_password).aria_label("Jump host password"))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                            .child("Leave the jump username blank to use your SSH username. An entered password is saved in Windows Credential Manager."));
+                    drawer = drawer.child(div().text_xs().text_color(cx.theme().muted_foreground)
+                        .child("Leave host verification blank to trust the first host key. To verify it in advance, enter a fingerprint or known_hosts file below."));
+                    for (index, (label, input)) in
+                        LOGIN_FIELDS.iter().zip(&editor.fields).enumerate().skip(4)
+                    {
+                        if index != 5 || editor.has_existing_private_key() {
+                            drawer = drawer
+                                .child(div().text_xs().child(*label))
+                                .child(Input::new(input));
+                        }
+                    }
+                    drawer = drawer
+                        .child(
+                            Checkbox::new("ssh-login-agent")
                                 .disabled(editor.iam)
-                                .label("Use Pageant")
-                                .checked(editor.pageant)
+                                .label("Use SSH agent")
+                                .checked(editor.agent)
                                 .on_click(cx.listener(|view, checked, _, cx| {
                                     if let Some(editor) = &mut view.login_editor {
-                                        editor.pageant = *checked;
+                                        editor.agent = *checked;
                                     }
                                     cx.notify();
                                 })),
                         )
-                    })
-                    .when(editor.interactive, |drawer| {
-                        drawer.child(
-                            Checkbox::new("ssh-login-password-first")
+                        .child(
+                            Checkbox::new("ssh-login-interactive")
                                 .disabled(editor.iam)
-                                .label("Send a password first")
-                                .checked(editor.password_first)
+                                .label("Keyboard-interactive")
+                                .checked(editor.interactive)
                                 .on_click(cx.listener(|view, checked, _, cx| {
                                     if let Some(editor) = &mut view.login_editor {
-                                        editor.password_first = *checked;
+                                        editor.interactive = *checked;
                                     }
                                     cx.notify();
                                 })),
                         )
-                    })
-                    .child(
-                        Checkbox::new("ssh-login-agent-forward")
-                            .label("Forward local agent")
-                            .checked(editor.agent_forward)
-                            .on_click(cx.listener(|view, checked, _, cx| {
-                                if let Some(editor) = &mut view.login_editor {
-                                    editor.agent_forward = *checked;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Checkbox::new("ssh-login-share")
-                            .label("Reuse SSH connection")
-                            .checked(editor.reuse_session)
-                            .on_click(cx.listener(|view, checked, _, cx| {
-                                if let Some(editor) = &mut view.login_editor {
-                                    editor.reuse_session = *checked;
-                                }
-                                cx.notify();
-                            })),
-                    );
+                        .when(editor.agent, |drawer| {
+                            drawer.child(
+                                Checkbox::new("ssh-login-pageant")
+                                    .disabled(editor.iam)
+                                    .label("Use Pageant")
+                                    .checked(editor.pageant)
+                                    .on_click(cx.listener(|view, checked, _, cx| {
+                                        if let Some(editor) = &mut view.login_editor {
+                                            editor.pageant = *checked;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(editor.interactive, |drawer| {
+                            drawer.child(
+                                Checkbox::new("ssh-login-password-first")
+                                    .disabled(editor.iam)
+                                    .label("Send a password first")
+                                    .checked(editor.password_first)
+                                    .on_click(cx.listener(|view, checked, _, cx| {
+                                        if let Some(editor) = &mut view.login_editor {
+                                            editor.password_first = *checked;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            Checkbox::new("ssh-login-agent-forward")
+                                .label("Forward local agent")
+                                .checked(editor.agent_forward)
+                                .on_click(cx.listener(|view, checked, _, cx| {
+                                    if let Some(editor) = &mut view.login_editor {
+                                        editor.agent_forward = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Checkbox::new("ssh-login-share")
+                                .label("Reuse SSH connection")
+                                .checked(editor.reuse_session)
+                                .on_click(cx.listener(|view, checked, _, cx| {
+                                    if let Some(editor) = &mut view.login_editor {
+                                        editor.reuse_session = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                }
             }
             drawer = drawer
                 .child(
@@ -1737,7 +1916,7 @@ impl Workspace {
                 Button::new("close-profile-dialog")
                     .ghost()
                     .small()
-                    .icon(Icon::default().path("relay/close.svg"))
+                    .icon(Icon::default().path("icons/close.svg"))
                     .tooltip_with_action(
                         "Close connections",
                         &DismissProfiles,
@@ -1914,7 +2093,58 @@ fn workspace_smoke_test(
     workspace.select_tab(0, window, cx);
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("layout.json");
-    write_layout(&path, &workspace.snapshot(cx))?;
+    let shell_names = directory.path().join("shell-names.toml");
+    std::fs::write(
+        &shell_names,
+        "[shell_names]\ncmd = \"Windows command\"\ngit = \"Git tools\"\n",
+    )?;
+    let configured = Profiles::load(&shell_names)?;
+    anyhow::ensure!(configured.default_profile().name == "Windows command");
+    let mut git = configured.default_profile().clone();
+    git.id = "builtin-git-bash".into();
+    anyhow::ensure!(configured.configured_shell(&git).name == "Git tools");
+    println!("GPUI built-in shell labels and profile overrides passed");
+    if let Some(shell) = quick_shells()
+        .iter()
+        .find(|profile| profile.id == "builtin-powershell")
+    {
+        let recent_path = directory.path().join("recent-profiles.json");
+        workspace.recent_profiles_path = Some(recent_path.clone());
+        workspace.record_profile_use(&profile.id);
+        workspace.record_profile_use(&shell.id);
+        workspace.record_profile_use(&profile.id);
+        workspace.recent_profiles = read_json(&recent_path)?;
+        let ids: Vec<_> = workspace
+            .launcher_profiles()
+            .into_iter()
+            .map(|(_, profile)| profile.id)
+            .collect();
+        anyhow::ensure!(ids.starts_with(&[profile.id.clone(), shell.id.clone()]));
+        anyhow::ensure!(
+            workspace
+                .recent_profiles
+                .iter()
+                .filter(|id| *id == &profile.id)
+                .count()
+                == 1
+        );
+        workspace.recent_profiles_path = None;
+        println!("GPUI recent profile ordering and persistence passed");
+    }
+    let startup_path = directory.path().join("startup-profile.json");
+    if let Some(shell) = quick_shells()
+        .iter()
+        .find(|profile| profile.id == "builtin-powershell")
+    {
+        write_json(&startup_path, &Some(&shell.id))?;
+        workspace.startup_profile_id = read_json(&startup_path)?;
+        anyhow::ensure!(workspace.startup_profile().id == shell.id);
+        workspace.startup_profile_id = Some("fixture-missing-profile".into());
+        anyhow::ensure!(workspace.startup_profile().id == workspace.profiles.default_profile().id);
+        workspace.startup_profile_id = None;
+        println!("GPUI saved startup profile selection and fallback passed");
+    }
+    write_json(&path, &workspace.snapshot(cx))?;
     workspace.restore(serde_json::from_slice(&std::fs::read(&path)?)?, window, cx)?;
     if workspace.active != 0 || shape(workspace, cx) != expected {
         return Err(
@@ -1952,6 +2182,36 @@ fn workspace_smoke_test(
         workspace.import_notice.is_none() && workspace.import_generation != previous_generation,
         "Reopening Profiles retained a stale import result"
     );
+    let password_editor = LoginEditor::new(None, window, cx);
+    for (index, value) in [(0, "Password fixture"), (1, "fixture.invalid"), (2, "user")] {
+        password_editor.fields[index].update(cx, |field, cx| field.set_value(value, window, cx));
+    }
+    let password_profile = password_editor.profile(cx)?;
+    let Transport::Ssh(ssh) = password_profile.transport else {
+        anyhow::bail!("Expected a password SSH profile");
+    };
+    anyhow::ensure!(ssh.password_prompt && ssh.identity_file.is_none() && ssh.trust_on_first_use);
+    println!("GPUI password profile defaults passed");
+    password_editor.jump_fields[0]
+        .update(cx, |field, cx| field.set_value("192.0.2.10", window, cx));
+    password_editor.jump_password.update(cx, |field, cx| {
+        field.set_value("fixture-only-secret", window, cx)
+    });
+    let encoded = toml::to_string(&password_editor.profile(cx)?)?;
+    anyhow::ensure!(
+        !encoded.contains("fixture-only-secret"),
+        "Jump password leaked into the profile"
+    );
+    let mut profile: Profile = toml::from_str(&encoded)?;
+    profile.resolve_route(std::iter::empty());
+    let Transport::Ssh(ssh) = &profile.transport else {
+        anyhow::bail!("Expected an SSH profile with a jump host");
+    };
+    let options = ssh.connection_options(&profile.id)?;
+    anyhow::ensure!(matches!(options.jump_hosts.as_slice(), [jump]
+        if jump.host == "192.0.2.10" && jump.port == 22 && jump.user == "user"
+            && jump.saved_password.is_some() && jump.tofu_directory.is_some()));
+    println!("GPUI inline jump host route and password isolation passed");
     let editor = LoginEditor::new_ec2(window, cx);
     anyhow::ensure!(editor.fields[2].read(cx).value() == "ubuntu");
     let key = directory.path().join("ec2-fixture.pem");
@@ -2016,8 +2276,18 @@ fn check_visible_active_tab(
 }
 
 fn main() {
+    let smoke = std::env::args().any(|arg| arg == "--smoke");
+    let workspace_smoke = std::env::args().any(|arg| arg == "--workspace-smoke");
+    let migration = if smoke || workspace_smoke {
+        Ok(())
+    } else {
+        storage::migrate()
+    };
     if std::env::args_os().any(|arg| arg == "--check-saved-logins") {
-        match SavedLogins::load() {
+        match migration
+            .map_err(Into::into)
+            .and_then(|()| SavedLogins::load())
+        {
             Ok(logins) => println!("Loaded {} saved SSH profiles", logins.profiles.len()),
             Err(error) => {
                 eprintln!("Saved SSH logins: {error:#}");
@@ -2027,8 +2297,6 @@ fn main() {
         return;
     }
     let split = std::env::args().any(|arg| arg == "--split");
-    let smoke = std::env::args().any(|arg| arg == "--smoke");
-    let workspace_smoke = std::env::args().any(|arg| arg == "--workspace-smoke");
     let config_path = (!smoke && !workspace_smoke)
         .then(|| {
             std::env::args_os()
@@ -2056,7 +2324,10 @@ fn main() {
     let (saved_logins, login_status, logins_writable) = if smoke || workspace_smoke {
         (SavedLogins::default(), None, false)
     } else {
-        match SavedLogins::load() {
+        match migration
+            .map_err(Into::into)
+            .and_then(|()| SavedLogins::load())
+        {
             Ok(logins) => (logins, None, true),
             Err(error) => (
                 SavedLogins::default(),
@@ -2065,6 +2336,25 @@ fn main() {
             ),
         }
     };
+    let startup_profile_id = if smoke || workspace_smoke || split {
+        None
+    } else {
+        preference_path("startup-profile.json")
+            .and_then(|path| read_json(&path))
+            .unwrap_or_else(|error| {
+                eprintln!("Could not load startup profile: {error:#}");
+                None
+            })
+    };
+    let recent_profiles_path = if smoke || workspace_smoke {
+        None
+    } else {
+        preference_path("recent-profiles.json").ok()
+    };
+    let recent_profiles = recent_profiles_path
+        .as_deref()
+        .and_then(|path| read_json(path).ok())
+        .unwrap_or_default();
     gpui_kit::application()
         .with_assets(appearance::Assets)
         .run(move |cx| {
@@ -2124,8 +2414,10 @@ fn main() {
                     .extend(saved_logins.profiles.iter().cloned());
                 startup_profiles
                     .profiles
-                    .extend(quick_shells().iter().cloned());
-                register_panel(cx, "TabbyTerminal", move |context, window, cx| {
+                    .extend(quick_shells().iter().map(|shell| profiles.configured_shell(shell)));
+                for panel_name in [terminal_view::PANEL_NAME, "TabbyTerminal"] {
+                    let startup_profiles = startup_profiles.clone();
+                    register_panel(cx, panel_name, move |context, window, cx| {
                     let mut profile = match context.info() {
                         PanelInfo::Panel(value) => value
                             .as_str()
@@ -2136,13 +2428,17 @@ fn main() {
                     .unwrap_or_else(|| Profiles::default().default_profile().clone());
                     profile.resolve_route(startup_profiles.profiles.iter());
                     panel_handle(cx.new(|cx| TerminalView::new(profile, false, window, cx)))
-                });
+                    });
+                }
                 let workspace = cx.new(|cx| Workspace {
                     tabs: Vec::new(),
                     active: 0,
                     tab_scroll: ScrollHandle::new(),
                     tab_viewport_width: None,
                     profiles,
+                    startup_profile_id,
+                    recent_profiles,
+                    recent_profiles_path,
                     config_status,
                     profiles_open: false,
                     profiles_focus: cx.focus_handle(),
@@ -2190,7 +2486,7 @@ fn main() {
                         }
                     });
                     if !restored {
-                        let profile = workspace.profiles.default_profile().clone();
+                        let profile = workspace.startup_profile();
                         workspace.new_tab(profile.clone(), smoke, window, cx);
                         if split && !smoke && !workspace_smoke {
                             workspace.open(profile, Some(Placement::Right), window, cx);
@@ -2209,7 +2505,8 @@ fn main() {
                             return;
                         }
                         let (first, second) = test_workspace.update(cx, |workspace, cx| {
-                            let profile = workspace.profiles.default_profile().clone();
+                            let mut profile = workspace.profiles.default_profile().clone();
+                            profile.name = "Overflow fixture".into();
                             for _ in 0..10 {
                                 workspace.open(profile.clone(), None, window, cx);
                             }

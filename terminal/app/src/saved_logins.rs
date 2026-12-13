@@ -1,4 +1,4 @@
-use crate::profiles::{Profile, ProxyProfile, SshProfile, Transport};
+use crate::profiles::{JumpLogin, Profile, ProxyProfile, SshProfile, Transport};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, AppContext, Context, Entity, Result, Window};
 use serde::{Deserialize, Serialize};
@@ -12,15 +12,7 @@ pub struct SavedLogins {
 
 impl SavedLogins {
     fn path() -> Result<PathBuf> {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|directory| {
-                PathBuf::from(directory)
-                    .join("Tabby Native")
-                    .join("ssh-logins.toml")
-            })
-            .ok_or_else(|| {
-                io::Error::other("Windows local application data path is unavailable").into()
-            })
+        Ok(crate::storage::directory()?.join("ssh-logins.toml"))
     }
 
     pub fn load() -> Result<Self> {
@@ -87,6 +79,9 @@ impl SavedLogins {
             if ssh.password_prompt {
                 ssh.password_store(id).forget()?;
             }
+            if let Some(jump) = &ssh.jump_login {
+                jump.password_store(id).forget()?;
+            }
             if let Some(store) = ssh.key_passphrase_store(id) {
                 store.forget()?;
             }
@@ -122,6 +117,9 @@ pub struct LoginEditor {
     pub iam: bool,
     pub advanced: bool,
     pub require_known_hosts: bool,
+    pub password: Entity<InputState>,
+    pub jump_fields: [Entity<InputState>; 3],
+    pub jump_password: Entity<InputState>,
     pub passphrase: Entity<InputState>,
     pub fields: [Entity<InputState>; 10],
     pub agent: bool,
@@ -132,13 +130,15 @@ pub struct LoginEditor {
     pub reuse_session: bool,
 }
 
+pub const JUMP_FIELDS: [&str; 3] = ["Jump host IP or hostname", "Jump username", "Jump port"];
+
 pub const LOGIN_FIELDS: [&str; 10] = [
-    "Name",
-    "Host",
+    "Connection name",
+    "Host or IP address",
     "Username",
     "Port",
     "SHA256 fingerprint or known_hosts path",
-    "Private key path (optional)",
+    "Existing private key file",
     "Jump profile IDs, comma separated (optional)",
     "Outbound proxy URL (optional)",
     "Proxy username (optional)",
@@ -190,6 +190,19 @@ impl LoginEditor {
                     .default_value(values[index].clone())
             })
         });
+        let jump = ssh.and_then(|ssh| ssh.jump_login.as_ref());
+        let jump_values = [
+            jump.map_or_else(String::new, |jump| jump.host.clone()),
+            jump.map_or_else(String::new, |jump| jump.user.clone()),
+            jump.map_or_else(|| "22".into(), |jump| jump.port.to_string()),
+        ];
+        let jump_fields = std::array::from_fn(|index| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(JUMP_FIELDS[index])
+                    .default_value(jump_values[index].clone())
+            })
+        });
         let ec2 = ssh.is_some_and(|ssh| ssh.ec2_key_pair);
         let require_known_hosts = ec2 && ssh.is_some_and(|ssh| !ssh.trust_on_first_use);
         let iam = ssh.is_some_and(|ssh| ssh.ec2_instance_connect.is_some());
@@ -199,6 +212,13 @@ impl LoginEditor {
             iam,
             advanced: false,
             require_known_hosts,
+            password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder("Prompt on connect if left blank")
+            }),
+            jump_fields,
+            jump_password: cx.new(|cx| InputState::new(window, cx).masked(true)),
             passphrase: cx.new(|cx| InputState::new(window, cx).masked(true)),
             fields,
             agent,
@@ -215,6 +235,12 @@ impl LoginEditor {
         editor.ec2 = true;
         editor.fields[2].update(cx, |field, cx| field.set_value("ubuntu", window, cx));
         editor
+    }
+
+    pub fn has_existing_private_key(&self) -> bool {
+        self.original.as_ref().is_some_and(|profile| {
+            matches!(&profile.transport, Transport::Ssh(ssh) if ssh.identity_file.is_some())
+        })
     }
 
     pub fn original_id(&self) -> Option<&str> {
@@ -276,7 +302,7 @@ impl LoginEditor {
             ssh.trust_on_first_use = if self.ec2 {
                 !self.require_known_hosts
             } else {
-                ssh.trust_on_first_use && trust.is_empty()
+                trust.is_empty()
             };
             let trust = if ssh.trust_on_first_use {
                 String::new()
@@ -295,6 +321,31 @@ impl LoginEditor {
             ssh.pageant = self.agent && self.pageant;
             ssh.agent_forward = self.agent_forward;
             ssh.reuse_session = self.reuse_session;
+            if !self.ec2 {
+                let [jump_host, jump_user, jump_port] = self
+                    .jump_fields
+                    .each_ref()
+                    .map(|field| field.read(cx).value().trim().to_string());
+                ssh.jump_login = if jump_host.is_empty() {
+                    anyhow::ensure!(
+                        jump_user.is_empty() && self.jump_password.read(cx).value().is_empty(),
+                        "Enter the jump host IP address or hostname."
+                    );
+                    None
+                } else {
+                    Some(JumpLogin {
+                        host: jump_host,
+                        user: if jump_user.is_empty() {
+                            ssh.user.clone()
+                        } else {
+                            jump_user
+                        },
+                        port: jump_port
+                            .parse()
+                            .map_err(|_| io::Error::other("Enter a jump port from 1 to 65535"))?,
+                    })
+                };
+            }
             ssh.jump_hosts = jumps
                 .split(',')
                 .map(str::trim)
@@ -332,23 +383,56 @@ impl LoginEditor {
         use zeroize::Zeroizing;
 
         let profile = self.profile(cx)?;
-        let passphrase = Zeroizing::new(self.passphrase.read(cx).value().to_string());
-        if !self.ec2 || passphrase.is_empty() {
-            return saved.upsert(profile);
-        }
+        let input = if self.ec2 {
+            &self.passphrase
+        } else {
+            &self.password
+        };
+        let secret = Zeroizing::new(input.read(cx).value().to_string());
         let Transport::Ssh(ssh) = &profile.transport else {
             unreachable!("SSH login editor")
         };
-        let store = ssh
-            .key_passphrase_store(&profile.id)
-            .ok_or_else(|| io::Error::other("No Credential Manager entry for this key"))?;
-        let previous = store.load()?;
-        store.save(&passphrase)?;
-        if let Err(error) = saved.upsert(profile) {
-            if let Some(previous) = previous {
-                store.save(&previous)?;
+        let mut credentials = Vec::new();
+        if !secret.is_empty() {
+            let store = if self.ec2 {
+                ssh.key_passphrase_store(&profile.id)
+                    .ok_or_else(|| io::Error::other("No Credential Manager entry for this key"))?
             } else {
-                store.forget()?;
+                anyhow::ensure!(
+                    ssh.password_prompt,
+                    "Clear the password or choose password authentication under Advanced."
+                );
+                ssh.password_store(&profile.id)
+            };
+            let previous = store.load()?.map(Zeroizing::new);
+            credentials.push((store, secret, previous));
+        }
+        let jump_secret = Zeroizing::new(self.jump_password.read(cx).value().to_string());
+        if !jump_secret.is_empty() {
+            let jump = ssh
+                .jump_login
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Enter a jump host before saving its password"))?;
+            let store = jump.password_store(&profile.id);
+            let previous = store.load()?.map(Zeroizing::new);
+            credentials.push((store, jump_secret, previous));
+        }
+
+        let mut written = 0;
+        let result = (|| {
+            for (store, secret, _) in &credentials {
+                store.save(secret)?;
+                written += 1;
+            }
+            saved.upsert(profile)
+        })();
+        if let Err(error) = result {
+            for (store, _, previous) in credentials.iter().take(written).rev() {
+                if let Some(previous) = previous {
+                    store.save(previous)?;
+                } else {
+                    store.forget()?;
+                }
             }
             return Err(error);
         }

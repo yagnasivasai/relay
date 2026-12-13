@@ -3,15 +3,18 @@ use relay_terminal_core::{CellFlags, CursorShape, DisplayCell, Session, Viewport
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub const CELL_WIDTH: Pixels = px(8.4);
-pub const ROW_HEIGHT: Pixels = px(19.);
+pub const ROW_HEIGHT: Pixels = px(17.5);
 const FONT_SIZE: Pixels = px(14.);
-const GUTTER: Pixels = px(6.);
+const HORIZONTAL_GUTTER: Pixels = px(5.);
+const VERTICAL_GUTTER: Pixels = px(2.);
 
 fn grid_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-    let inset = GUTTER
-        .min(bounds.size.width / 2.)
-        .min(bounds.size.height / 2.);
-    bounds.inset(inset)
+    let x = HORIZONTAL_GUTTER.min(bounds.size.width / 2.);
+    let y = VERTICAL_GUTTER.min(bounds.size.height / 2.);
+    Bounds::new(
+        point(bounds.origin.x + x, bounds.origin.y + y),
+        size(bounds.size.width - x * 2., bounds.size.height - y * 2.),
+    )
 }
 pub(crate) fn grid_size(bounds: Bounds<Pixels>) -> relay_terminal_core::Size {
     let bounds = grid_bounds(bounds);
@@ -153,7 +156,7 @@ impl Element for TerminalElement {
             window.paint_quad(fill(bounds, rgb(default_background)));
             let bounds = grid_bounds(bounds);
             let Some(view) = frame.viewport else { return };
-            let font = crate::appearance::terminal_font(cx);
+            let font = crate::appearance::terminal_font();
             let mut text = String::with_capacity(view.columns);
             for (row, cells) in frame.cells.chunks_exact(view.columns).enumerate() {
                 let index = row * view.columns;
@@ -202,8 +205,21 @@ fn paint_row(
     first: usize,
     selection: Option<(usize, usize)>,
 ) {
+    // Keep selection visible on terminal content without coloring its empty padding.
+    // The selection range itself still includes blank lines when copied.
+    let selection = selection.filter(|&(start, end)| start < first + cells.len() && end >= first);
+    let text_end = selection.and_then(|_| {
+        cells.iter().rposition(|cell| {
+            cell.character != ' '
+                || cell.combining[0] != '\0'
+                || cell.background != default_background
+                || cell.flags.contains(CellFlags::UNDERLINE)
+        })
+    });
     let background = |column: usize| {
-        if selection.is_some_and(|(start, end)| (start..=end).contains(&(first + column))) {
+        if text_end.is_some_and(|end| column <= end)
+            && selection.is_some_and(|(start, end)| (start..=end).contains(&(first + column)))
+        {
             0x294969
         } else {
             cells[column].background

@@ -22,17 +22,19 @@ cargo build --release --locked -p relay
 & target/release/relay.exe --smoke
 ```
 
-The app uses Tabby's dark styling and default terminal colors. The shared top strip includes numbered tabs, controls, and the thin window caption. Splits are arranged inside the current tab. The terminal uses the bundled Source Code Pro font. Session tabs use embedded icons. Set a profile's `color_scheme` to override its terminal palette.
+Relay uses a dark theme, Consolas, and GPUI Kit icons. Tabs share one top strip, and splits stay inside the active tab. Set a profile's color_scheme to override its terminal palette.
 
-The app opens Command Prompt by default. A single click focuses the pane and clears any selection. Drag across cells to select text, then use **Ctrl+Shift+C** to copy or **Ctrl+Shift+V** to paste. The cursor blinks by default in the focused pane of the active window and reappears immediately when you type. Terminal programs can request a steady cursor or change its shape.
+The app opens **cmd** (Command Prompt) by default. A single click focuses the pane and clears any selection. Drag across cells to select text, then use **Ctrl+Shift+C** to copy or **Ctrl+Shift+V** to paste. The cursor blinks by default in the focused pane of the active window and reappears immediately when you type. Terminal programs can request a steady cursor or change its shape.
 
 **Ctrl+F** or **Ctrl+Shift+F** opens scrollback search. **Enter** goes to the newest matching row, and **Esc** returns focus to the terminal. The wheel scrolls history. **Ctrl+Shift+W** closes the current tab, and **Ctrl+Shift+Q** quits.
 
 To check cursor and selection behavior after a change, launch the app with `cargo run`. Wait for the cursor to blink at the prompt, type a character, then click a blank cell. The cursor should return immediately when you type, and clicking should leave the cursor at the prompt without highlighting the clicked cell. Drag across text and copy it to verify selection still works.
 
+Choose **Settings > Startup profile** to select the shell or saved connection that opens next time Relay starts. **Use configured default** restores the profile file's default. If Relay restores a saved workspace, it opens that layout first.
+
 ## Workspace and connection profiles
 
-Use the shared tab strip to add, close, or reorder tabs. The split controls divide the focused pane inside the current tab. **Ctrl+Shift+T**, **Ctrl+Shift+D**, and **Ctrl+Alt+Shift+D** perform the same operations. Use the terminal icon beside **+** to launch Command Prompt, Windows PowerShell, installed PowerShell 7 or Git Bash, and saved hosts. The **Split right** and **Split down** submenus let you choose a different shell for the new pane. Click **×** in the pane’s bottom status bar or press **Ctrl+Alt+Shift+W** to close that pane. Closing the last pane closes its tab. Drag open space in the tab strip to move the window. **Ctrl+Shift+P** opens **Connections**, and **Esc** closes it. The status bar shows the current profile, grid dimensions, and UTF-8 encoding. In a connected SSH pane, the floating folder icon at the top right toggles SFTP. The toolbar chevron lists all open tabs.
+Use the shared tab strip to add, close, or reorder tabs. The split controls divide the focused pane inside the current tab. **Ctrl+Shift+T**, **Ctrl+Shift+D**, and **Ctrl+Alt+Shift+D** perform the same operations. Use the terminal icon beside **+** to launch **cmd**, Windows PowerShell, installed PowerShell 7 or **git** (Git Bash), and saved hosts. Recently used profiles appear first in the launcher. The **Split right** and **Split down** submenus let you choose a different shell for the new pane. Click **×** in the pane’s bottom status bar or press **Ctrl+Alt+Shift+W** to close that pane. Closing the last pane closes its tab. Drag open space in the tab strip to move the window. **Ctrl+Shift+P** opens **Connections**, and **Esc** closes it. The status bar shows the current profile, grid dimensions, and UTF-8 encoding. In a connected SSH pane, the floating folder icon at the top right toggles SFTP. The toolbar chevron lists all open tabs.
 
 ```powershell
 cargo run --locked -p relay -- --profiles profiles.toml --workspace layout.json
@@ -47,7 +49,7 @@ default_profile = "local"
 
 [[profiles]]
 id = "local"
-name = "Command Prompt"
+name = "cmd"
 [profiles.transport]
 type = "local"
 command = "cmd.exe"
@@ -91,13 +93,13 @@ port = "COM3"
 baud_rate = 115200
 ```
 
-Local profiles can set `cwd` and `env`. All profiles can set `scrollback` (up to 25,000) and `color_scheme`, a path relative to the profiles file. The color importer accepts a Tabby JSON or YAML scheme with `foreground`, `background`, 16 `colors`, and an optional `cursor`, using `#RRGGBB` values.
+Local profiles can set `cwd` and `env`. All profiles can set `scrollback` (up to 25,000) and `color_scheme`, a path relative to the profiles file. The color importer accepts a JSON or YAML scheme with `foreground`, `background`, 16 `colors`, and an optional `cursor`, using `#RRGGBB` values.
 
-Open **Connections > Add connection > SSH login** to save a host, port, username, and verification settings. **Edit login** updates saved connection settings. **Remove login** removes the managed profile and its saved credential after confirmation. Managed logins are stored in `%LOCALAPPDATA%/Tabby Native/ssh-logins.toml`. Relay retains the previous storage folder and credential identifiers so existing logins, credentials, and trusted host keys remain available. Profiles loaded with `--profiles` remain separate.
+Open **Connections > Add connection > SSH login** to save a host, port, username, and verification settings. **Edit login** updates saved connection settings. **Remove login** removes the managed profile and its saved credential after confirmation. Managed logins are stored in `%LOCALAPPDATA%/Relay/ssh-logins.toml`. Relay migrates existing logins and trusted host keys on startup. Previously saved passwords remain available through Windows Credential Manager. Profiles loaded with `--profiles` remain separate.
 
-For password logins, leave the private key and agent options empty. The app asks after it verifies the server. Select **Save in Windows Credential Manager** to reuse a password or encrypted-key passphrase after successful authentication. Use **Forget saved password** or **Forget key passphrase** in Profiles to clear it. For password followed by keyboard-interactive, enable both **Keyboard-interactive** and **Send a password first**. The save option applies to passwords and private-key passphrases.
+For a standard SSH login, enter a connection name, host, and username. Leave port 22 unless the server uses a different port. Enter a password to store it in Windows Credential Manager, or leave it blank to be prompted when connecting. Under **Advanced settings**, enter a verified fingerprint or known_hosts path if available. Leaving the verification field blank uses Trust on First Use. For password followed by keyboard-interactive, enable both **Keyboard-interactive** and **Send a password first** under Advanced settings.
 
-**Connections > Add connection > Import from Tabby** reads connection settings from original Tabby's `config.yaml`. It carries over compatible authentication settings, SHA256 host fingerprints, and loopback forwards. Import skips configurations that need unsupported routing or cannot establish host trust. Existing managed logins are preserved. Enter any passwords you wish to save when first connecting.
+For a password-based jump server, open **Advanced settings** and enter the jump host IP or hostname. The jump username defaults to the destination username and the jump port defaults to 22. Enter a jump password to save it separately in Windows Credential Manager, or leave it blank to use an existing saved password or be prompted. Use either this inline jump host or saved jump profile IDs.
 
 **Connections > Add connection > EC2 SSH login** creates a native key-pair profile. Ubuntu is the default. **Ubuntu**, **Amazon Linux**, and **Debian** select `ubuntu`, `ec2-user`, and `admin` respectively. Enter a reachable DNS name or IP and select the private key. The optional passphrase is stored in Windows Credential Manager. **Advanced** lets you select an existing SSH jump profile or use an OpenSSH known_hosts file. The default, **Trust on First Use**, records the first host key for each host and port in the per-user trust store and rejects changes.
 
@@ -105,7 +107,7 @@ Existing profiles configured with `ec2_instance_connect` continue to use native 
 
 Choose a saved EC2 profile from the terminal menu beside **+** to enter its current IP address or hostname before connecting. Leave the address blank to use the saved one. A new address for a saved connection is written to its profile when you click **Connect**. Addresses entered for connections loaded through `--profiles` apply only to that session. Relay still uses the profile's SSH host-key verification settings.
 
-For a live check on an authorized instance, set `TABBY_EC2_INSTANCE_ID`, `TABBY_EC2_REGION`, `TABBY_EC2_HOST`, `TABBY_EC2_USER`, and either `TABBY_EC2_HOST_FINGERPRINT` or `TABBY_EC2_KNOWN_HOSTS`. Optionally set `TABBY_EC2_AWS_PROFILE` and `TABBY_EC2_AVAILABILITY_ZONE`. Run:
+For a live check on an authorized instance, set `RELAY_EC2_INSTANCE_ID`, `RELAY_EC2_REGION`, `RELAY_EC2_HOST`, `RELAY_EC2_USER`, and either `RELAY_EC2_HOST_FINGERPRINT` or `RELAY_EC2_KNOWN_HOSTS`. Optionally set `RELAY_EC2_AWS_PROFILE` and `RELAY_EC2_AVAILABILITY_ZONE`. Run:
 
 ```powershell
 cargo test --locked -p relay-terminal-core --features ssh live_ec2_instance_connect -- --ignored
@@ -149,7 +151,7 @@ agent_forward = false
 Use `kind = "socks5"` for SOCKS5. Both proxies resolve destination names. To enable HTTP Basic or SOCKS5 username/password authentication, set both `username` and `password_env` on `outbound_proxy`. The password is read from the specified environment variable and is sent to the configured proxy over its TCP connection.
 
 ```toml
-outbound_proxy = { kind = "socks5", host = "proxy.example", port = 1080, username = "dev", password_env = "TABBY_PROXY_PASSWORD" }
+outbound_proxy = { kind = "socks5", host = "proxy.example", port = 1080, username = "dev", password_env = "RELAY_PROXY_PASSWORD" }
 ```
 
 For a local ProxyCommand helper, use `proxy_command` instead of `outbound_proxy`. Configure an absolute path to a trusted executable and its arguments in the profile file. On Windows, use an `.exe`. Relay invokes the executable directly and uses its stdin and stdout for the SSH tunnel. Each argument expands `%h` to the host, `%p` to the port, `%r` to the username, and `%%` to a literal percent sign. With jump hosts configured, those placeholders describe the first jump.
@@ -165,7 +167,7 @@ Set `agent_forward = true` only for servers you trust to request signatures from
 For X11, run a local X server that accepts TCP on loopback and configure its MIT cookie with an environment variable. Relay gives the remote side a fresh cookie and substitutes the local cookie after validating the forwarded X11 setup.
 
 ```toml
-x11 = { port = 6000, screen = 0, cookie_env = "TABBY_X11_COOKIE" }
+x11 = { port = 6000, screen = 0, cookie_env = "RELAY_X11_COOKIE" }
 login_script = [
   { expect = "ready>", send = "pwd" },
   { expect = "workspace [0-9]+>", regex = true, send = "ls" },
@@ -188,7 +190,7 @@ The opt-in Windows GUI smoke test opens the native SFTP panel, submits a Windows
 cargo test --locked -p relay windows_sftp_drop_reaches_loopback_server -- --ignored
 ```
 
-To run the same test with a real Explorer drag, set `$env:TABBY_SFTP_EXPLORER_DROP = '1'` before running the command. Open the printed fixture path in File Explorer and drag `drop.txt` and `drop folder` into **Relay SFTP Explorer Drop Test**. The test reports each remote path separately and checks the top-level and nested files byte-for-byte against the local fixture server.
+To run the same test with a real Explorer drag, set `$env:RELAY_SFTP_EXPLORER_DROP = '1'` before running the command. Open the printed fixture path in File Explorer and drag `drop.txt` and `drop folder` into **Relay SFTP Explorer Drop Test**. The test reports each remote path separately and checks the top-level and nested files byte-for-byte against the local fixture server.
 
 Folder deletion plans the tree before removing entries, skips symbolic-link traversal, and removes directories after their contents. It is limited to 4,096 entries and 64 levels per operation. If the server disconnects or rejects part of the deletion, entries already removed stay deleted.
 
@@ -198,7 +200,7 @@ The Rust Telnet client handles terminal-type and window-size negotiation. The se
 
 ### Remaining desktop parity
 
-| Existing Tabby area | Native work remaining |
+| Application area | Native work remaining |
 | --- | --- |
 | Workspace | Automatic layout recovery, restoring live terminal state, window persistence, tab context menus and command palette |
 | Settings and themes | Full preference and profile editor, application theme mapping, keybinding management, and legacy config import |
@@ -228,7 +230,7 @@ A historical Windows release run reached the final marker in 5.94 s and retained
 | --- | --- | --- |
 | 1. Native shell | Build and smoke-test a Win32 window, local ConPTY shell, DockArea splits, resize, copy/paste, and search. Add physical keyboard and rendering traces for typing during a burst. | Local shell commands run in either pane. Final marker arrives and scrollback stays at 25,000 rows. p95 key-to-scheduled-paint stays below 16 ms during the burst. |
 | 1a. Throughput and footprint | Instrument blocked PTY reads, parser time, snapshot contention, and GPUI submission separately. Compare the current lock with a background snapshot publisher and thin LTO with LTO disabled, changing one variable per run. | Match or beat the prior 2.69 s interactive xterm drain on the same workload and machine. Target p95 below 8.33 ms on a verified 120 Hz display. Target under 45 MB idle private working set after one shell settles and under 150 ms from cold process launch to the first usable prompt. Report individual runs and the median. |
-| 2. Workspace | Add commands for new tabs and arbitrary splits, layout persistence, profile drawer, Tabby color import into `Theme`, and validated TOML/YAML hot reload. | Tab order, split geometry, profile and theme choices survive restart. Invalid edits retain the last valid config. Re-run latency, startup, and memory tests with multiple panes. |
+| 2. Workspace | Add commands for new tabs and arbitrary splits, layout persistence, profile drawer, terminal color scheme import into `Theme`, and validated TOML/YAML hot reload. | Tab order, split geometry, profile and theme choices survive restart. Invalid edits retain the last valid config. Re-run latency, startup, and memory tests with multiple panes. |
 | 3. Remote and extensions | Extend the SSH, SFTP, Telnet, and serial implementations with the remaining authentication, file management, and device settings. Add a documented Lua or Wasm extension interface. | Test connect, resize, disconnect, and reconnect with a local fixture for each transport. Verify per-session cleanup, explicit plugin permissions, and bounded background work. |
 
 For the latency gate, timestamp real injected key events, correlate the echo in the VT grid with the submitted GPUI frame, and use Windows presentation timing to verify when that frame reaches the display. Keep the key-to-frame and key-to-display metrics separate. For startup and memory, measure a release executable with one default shell and record the machine, Windows version, and shell profile.

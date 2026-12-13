@@ -12,6 +12,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub struct WindowsPassword {
     target: Vec<u16>,
+    legacy_target: Vec<u16>,
 }
 
 impl WindowsPassword {
@@ -35,7 +36,7 @@ impl WindowsPassword {
     fn scoped(scope: &str, parts: &[&str]) -> Self {
         // Generic Windows credential names compare case-insensitively. Hex preserves
         // case-sensitive SSH usernames and avoids delimiter collisions.
-        let mut target = format!("Tabby.Native/{scope}/");
+        let mut target = format!("/{scope}/");
         for part in parts {
             use std::fmt::Write;
             for byte in part.bytes() {
@@ -44,13 +45,25 @@ impl WindowsPassword {
             target.push('/');
         }
         Self {
-            target: target.encode_utf16().chain([0]).collect(),
+            target: format!("Relay.Native{target}")
+                .encode_utf16()
+                .chain([0])
+                .collect(),
+            legacy_target: format!("Tabby.Native{target}")
+                .encode_utf16()
+                .chain([0])
+                .collect(),
         }
     }
 
     pub fn forget(&self) -> Result<()> {
+        Self::forget_target(&self.legacy_target)?;
+        Self::forget_target(&self.target)
+    }
+
+    fn forget_target(target: &[u16]) -> Result<()> {
         // SAFETY: target is a live NUL-terminated UTF-16 string.
-        let deleted = unsafe { CredDeleteW(self.target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        let deleted = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
         if deleted == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
@@ -59,13 +72,11 @@ impl WindowsPassword {
         }
         Ok(())
     }
-}
 
-impl SavedPassword for WindowsPassword {
-    fn load(&self) -> Result<Option<Zeroizing<String>>> {
+    fn load_target(target: &[u16]) -> Result<Option<Zeroizing<String>>> {
         let mut credential = ptr::null_mut();
         // SAFETY: target and the writable out pointer live through the call.
-        if unsafe { CredReadW(self.target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) } == 0 {
+        if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) } == 0 {
             let error = io::Error::last_os_error();
             return if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
                 Ok(None)
@@ -92,6 +103,15 @@ impl SavedPassword for WindowsPassword {
             result
         };
         Ok(Some(result?))
+    }
+}
+
+impl SavedPassword for WindowsPassword {
+    fn load(&self) -> Result<Option<Zeroizing<String>>> {
+        match Self::load_target(&self.target)? {
+            Some(password) => Ok(Some(password)),
+            None => Self::load_target(&self.legacy_target),
+        }
     }
 
     fn save(&self, password: &str) -> Result<()> {

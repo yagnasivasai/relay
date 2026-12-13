@@ -212,7 +212,7 @@ impl Handler for Files {
         offset: u64,
         bytes: Vec<u8>,
     ) -> Result<Status, StatusCode> {
-        if std::env::var_os("TABBY_SFTP_EXPLORER_DROP").is_some() {
+        if std::env::var_os("RELAY_SFTP_EXPLORER_DROP").is_some() {
             println!(
                 "SFTP WRITE {} at {offset}: {} bytes",
                 String::from_utf8_lossy(handle.as_bytes()),
@@ -281,9 +281,9 @@ fn run_fixture(download: bool, embedded: bool) -> anyhow::Result<()> {
     let pin = host.public_key().fingerprint(HashAlg::Sha256).to_string();
     let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
     let explorer = if download {
-        std::env::var_os("TABBY_SFTP_EXPLORER_DOWNLOAD").is_some()
+        std::env::var_os("RELAY_SFTP_EXPLORER_DOWNLOAD").is_some()
     } else {
-        std::env::var_os("TABBY_SFTP_EXPLORER_DROP").is_some()
+        std::env::var_os("RELAY_SFTP_EXPLORER_DROP").is_some()
     };
     let directory = if explorer {
         // Explorer runs outside the command sandbox and needs a visible source folder.

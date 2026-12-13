@@ -67,6 +67,8 @@ pub struct SshProfile {
     pub port: u16,
     #[serde(default)]
     pub jump_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump_login: Option<JumpLogin>,
     pub outbound_proxy: Option<ProxyProfile>,
     pub proxy_command: Option<relay_terminal_core::ssh::ProxyCommand>,
     #[serde(skip)]
@@ -97,6 +99,36 @@ pub struct SshProfile {
     local_forwards: Vec<LocalForward>,
     #[serde(default)]
     remote_forwards: Vec<RemoteForward>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct JumpLogin {
+    pub host: String,
+    pub user: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+}
+
+impl JumpLogin {
+    fn ssh(&self) -> SshProfile {
+        let mut ssh = SshProfile::password_login(
+            self.host.clone(),
+            self.user.clone(),
+            self.port,
+            String::new(),
+        );
+        ssh.trust_on_first_use = true;
+        ssh
+    }
+
+    fn route_id(profile: &str) -> String {
+        format!("{profile}/inline-jump")
+    }
+
+    pub fn password_store(&self, profile: &str) -> crate::credentials::WindowsPassword {
+        self.ssh().password_store(&Self::route_id(profile))
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -254,6 +286,15 @@ impl SshProfile {
                 "Choose an SSH identity_file, password_env, password_prompt, agent, or keyboard_interactive; keyboard_interactive can supplement one primary method",
             ).into());
         }
+        if let Some(jump) = &self.jump_login {
+            anyhow::ensure!(
+                self.jump_hosts.is_empty(),
+                "Use either a jump host address or saved jump profile IDs."
+            );
+            jump.ssh()
+                .validate()
+                .map_err(|error| anyhow::anyhow!("Invalid jump host: {error}"))?;
+        }
         if self.jump_hosts.len() > 8
             || self.jump_hosts.iter().any(|id| id.trim().is_empty())
             || self.outbound_proxy.as_ref().is_some_and(|proxy| {
@@ -328,35 +369,6 @@ impl SshProfile {
         Ok(())
     }
 
-    pub fn add_imported_forward(
-        &mut self,
-        kind: &str,
-        listen_port: u16,
-        host: Option<String>,
-        port: Option<u16>,
-    ) -> Option<()> {
-        match kind {
-            "Local" => self.local_forwards.push(LocalForward {
-                listen_port,
-                target_host: host?,
-                target_port: port?,
-            }),
-            "Remote"
-                if host
-                    .as_deref()
-                    .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1")) =>
-            {
-                self.remote_forwards.push(RemoteForward {
-                    listen_port,
-                    target_port: port?,
-                })
-            }
-            "Dynamic" => self.socks_ports.push(listen_port),
-            _ => return None,
-        }
-        Some(())
-    }
-
     pub fn uses_agent(&self) -> bool {
         self.agent
     }
@@ -400,6 +412,7 @@ impl SshProfile {
         updated.agent = agent;
         updated.pageant = agent && self.pageant;
         updated.jump_hosts.clone_from(&self.jump_hosts);
+        updated.jump_login.clone_from(&self.jump_login);
         updated.outbound_proxy.clone_from(&self.outbound_proxy);
         updated.proxy_command.clone_from(&self.proxy_command);
         updated.agent_forward = self.agent_forward;
@@ -445,6 +458,7 @@ impl SshProfile {
             host_key_sha256,
             known_hosts,
             jump_hosts: Vec::new(),
+            jump_login: None,
             outbound_proxy: None,
             proxy_command: None,
             route: None,
@@ -481,7 +495,7 @@ impl SshProfile {
         &self,
         id: &str,
     ) -> gpui_kit::Result<relay_terminal_core::ssh::SshOptions> {
-        if !self.jump_hosts.is_empty() {
+        if !self.jump_hosts.is_empty() || self.jump_login.is_some() {
             match &self.route {
                 Some(Ok(_)) => {}
                 Some(Err(message)) => return Err(std::io::Error::other(message.clone()).into()),
@@ -513,10 +527,8 @@ impl SshProfile {
         SshOptions {
             ec2_instance_connect: self.ec2_instance_connect.clone(),
             tofu_directory: self.trust_on_first_use.then(|| {
-                std::env::var_os("LOCALAPPDATA")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(std::env::temp_dir)
-                    .join("Tabby Native")
+                crate::storage::directory()
+                    .unwrap_or_else(|_| std::env::temp_dir().join("Relay"))
                     .join("ec2-host-keys")
             }),
             host: self.host.clone(),
@@ -599,10 +611,37 @@ impl SshProfile {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Profiles {
     pub default_profile: String,
     pub profiles: Vec<Profile>,
+    shell_names: ShellNames,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ShellNames {
+    cmd: Option<String>,
+    git: Option<String>,
+}
+
+impl ShellNames {
+    fn name_for<'a>(&'a self, profile: &Profile) -> Option<&'a str> {
+        if !matches!(profile.transport, Transport::Local { .. }) {
+            return None;
+        }
+        match profile.id.as_str() {
+            "cmd" | "builtin-cmd" => self.cmd.as_deref(),
+            "builtin-git-bash" => self.git.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn apply(&self, profile: &mut Profile) {
+        if let Some(name) = self.name_for(profile) {
+            profile.name = name.to_owned();
+        }
+    }
 }
 
 impl Default for Profiles {
@@ -610,9 +649,10 @@ impl Default for Profiles {
         let id = String::from("cmd");
         Self {
             default_profile: id.clone(),
+            shell_names: ShellNames::default(),
             profiles: vec![Profile {
                 id,
-                name: "Command Prompt".into(),
+                name: "cmd".into(),
                 cwd: None,
                 env: HashMap::new(),
                 color_scheme: None,
@@ -633,6 +673,13 @@ impl Profiles {
             Some("yaml" | "yml") => serde_saphyr::from_str(&source)?,
             _ => toml::from_str(&source)?,
         };
+        for name in [&mut config.shell_names.cmd, &mut config.shell_names.git]
+            .into_iter()
+            .flatten()
+        {
+            anyhow::ensure!(!name.trim().is_empty(), "Shell names cannot be blank");
+            *name = name.trim().to_owned();
+        }
         let mut ids = std::collections::HashSet::new();
         for profile in &mut config.profiles {
             if profile.id.trim().is_empty()
@@ -699,7 +746,16 @@ impl Profiles {
                 std::io::Error::other("default_profile must name a configured profile").into(),
             );
         }
+        for profile in &mut config.profiles {
+            config.shell_names.apply(profile);
+        }
         Ok(config)
+    }
+
+    pub fn configured_shell(&self, profile: &Profile) -> Profile {
+        let mut profile = profile.clone();
+        self.shell_names.apply(&mut profile);
+        profile
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -735,7 +791,10 @@ impl Profile {
             let nested = std::mem::take(&mut hop.jump_hosts);
             let socket_override = hop.outbound_proxy.is_some() || hop.proxy_command.is_some();
             if socket_override
-                && (outer_socket_override || !ordered.is_empty() || !nested.is_empty())
+                && (outer_socket_override
+                    || !ordered.is_empty()
+                    || !nested.is_empty()
+                    || hop.jump_login.is_some())
             {
                 return Err(format!(
                     "Jump profile '{id}' specifies a proxy after the initial connection"
@@ -749,6 +808,13 @@ impl Profile {
                     ordered,
                     outer_socket_override,
                 )?;
+            }
+            if let Some(jump) = hop.jump_login.take() {
+                if visited.len() > 8 {
+                    return Err(format!("Excessive SSH jumps in profile '{id}'"));
+                }
+                visited.insert(JumpLogin::route_id(id));
+                ordered.push((JumpLogin::route_id(id), jump.ssh()));
             }
             hop.route = None;
             ordered.push((id.to_owned(), hop));
@@ -769,7 +835,12 @@ impl Profile {
                         outer_socket_override,
                     )
                 })
-                .map(|()| ordered),
+                .map(|()| {
+                    if let Some(jump) = &ssh.jump_login {
+                        ordered.push((JumpLogin::route_id(&self.id), jump.ssh()));
+                    }
+                    ordered
+                }),
         );
     }
 
@@ -829,7 +900,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn yaml_profiles_resolve_a_relative_tabby_palette() {
+    fn yaml_profiles_resolve_a_relative_palette() {
         let dir = tempfile::tempdir().unwrap();
         let profile_path = dir.path().join("profiles.yaml");
         let scheme_path = dir.path().join("scheme.json");

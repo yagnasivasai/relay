@@ -6350,6 +6350,61 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "embed-resource",
+ "glob",
+ "gpui-kit",
+ "rand 0.10.5",
+ "raw-window-handle",
+ "relay-terminal-core",
+ "russh",
+ "russh-sftp",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "toml 0.8.23",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "relay-terminal-core"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "async-channel",
+ "aws-config",
+ "aws-sdk-ec2instanceconnect",
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hmac 0.13.0",
+ "portable-pty",
+ "rand 0.10.5",
+ "regex",
+ "russh",
+ "russh-sftp",
+ "serde",
+ "serial2",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7598,61 +7653,6 @@ checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
 dependencies = [
  "core-foundation-sys",
  "libc",
-]
-
-[[package]]
-name = "relay"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "embed-resource",
- "glob",
- "gpui-kit",
- "rand 0.10.5",
- "raw-window-handle",
- "russh",
- "russh-sftp",
- "serde",
- "serde-saphyr",
- "serde_json",
- "relay-terminal-core",
- "tempfile",
- "time",
- "tokio",
- "toml 0.8.23",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "relay-terminal-core"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-channel",
- "aws-config",
- "aws-sdk-ec2instanceconnect",
- "base64 0.22.1",
- "futures-util",
- "getrandom 0.4.4",
- "hmac 0.13.0",
- "portable-pty",
- "rand 0.10.5",
- "regex",
- "russh",
- "russh-sftp",
- "serde",
- "serial2",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "subtle",
- "tempfile",
- "tokio",
- "zeroize",
 ]
 
 [[package]]

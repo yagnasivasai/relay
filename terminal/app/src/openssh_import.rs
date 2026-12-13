@@ -1,6 +1,6 @@
 use crate::{
-    legacy_ssh::Import,
     profiles::{Profile, SshProfile, Transport},
+    saved_logins::SavedLogins,
 };
 use gpui_kit::Result;
 use relay_terminal_core::ssh::ProxyCommand;
@@ -9,6 +9,24 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+
+pub struct Import {
+    pub logins: Vec<Profile>,
+    pub skipped: usize,
+}
+
+impl Import {
+    pub fn save(self, saved: &mut SavedLogins) -> Result<String> {
+        if self.logins.is_empty() && self.skipped == 0 {
+            return Ok("No SSH host aliases found in this file.".into());
+        }
+        let (added, duplicates) = saved.extend(self.logins)?;
+        Ok(format!(
+            "Imported {added} SSH logins. {duplicates} already exist. {} require manual setup.",
+            self.skipped
+        ))
+    }
+}
 
 #[derive(Default)]
 struct Config {

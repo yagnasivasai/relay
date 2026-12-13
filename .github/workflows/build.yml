@@ -69,5 +69,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" release/*.exe LICENSE terminal/app/assets/OFL.txt \
+          gh release create "$RELEASE_TAG" release/*.exe LICENSE LICENSE-LUCIDE \
             --verify-tag --title "Relay $RELEASE_TAG" --generate-notes

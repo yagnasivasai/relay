@@ -391,7 +391,7 @@ impl SftpBrowser {
             let held =
                 cx.update(|cx| cx.has_active_drag()) && crate::explorer_drop::left_button_held();
             #[cfg(test)]
-            if std::env::var_os("TABBY_SFTP_EXPLORER_DOWNLOAD").is_some() {
+            if std::env::var_os("RELAY_SFTP_EXPLORER_DOWNLOAD").is_some() {
                 println!(
                     "Windows Shell drag: {} staged items, button held: {held}",
                     files.len()
@@ -603,7 +603,7 @@ impl SftpBrowser {
 
     fn upload_selection(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         #[cfg(test)]
-        if std::env::var_os("TABBY_SFTP_EXPLORER_DROP").is_some() {
+        if std::env::var_os("RELAY_SFTP_EXPLORER_DROP").is_some() {
             println!(
                 "SFTP panel received {} local items (busy: {})",
                 paths.len(),
@@ -989,7 +989,7 @@ impl Render for SftpBrowser {
                                     },
                                 );
                                 #[cfg(test)]
-                                if std::env::var_os("TABBY_SFTP_EXPLORER_DOWNLOAD").is_some() {
+                                if std::env::var_os("RELAY_SFTP_EXPLORER_DOWNLOAD").is_some() {
                                     println!("Clipboard handoff: {:?}", this.transfer_result);
                                 }
                                 cx.notify();

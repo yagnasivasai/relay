@@ -1,71 +1,30 @@
 use crate::profiles::Transport;
-use gpui_kit::component::{Icon, Theme, ThemeMode, set_icon_resolver};
+use gpui_kit::component::{Icon, Theme, ThemeMode};
 use gpui_kit::{App, AssetSource, Result, SharedString, px, rgb};
 use relay_terminal_core::Palette;
 use std::borrow::Cow;
 
-// Tabby Default, from tabby-terminal/src/colorSchemes.ts.
-const BUNDLED_TERMINAL_FONT: &str = "SauceCodePro NF";
-
-pub fn terminal_font(cx: &App) -> gpui_kit::Font {
-    let face = gpui_kit::font(BUNDLED_TERMINAL_FONT);
-    let text = cx.text_system();
-    let id = text.resolve_font(&face);
-    if text
-        .get_font_for_id(id)
-        .is_some_and(|resolved| resolved.family == face.family)
-    {
-        face
-    } else {
-        gpui_kit::font("Consolas")
-    }
+pub fn terminal_font() -> gpui_kit::Font {
+    gpui_kit::font("Consolas")
 }
-pub const TERMINAL_BACKGROUND: u32 = 0x171717;
-const FOREGROUND: u32 = 0xcacaca;
-const CURSOR: u32 = 0xbbbbbb;
-const BAR: u32 = 0x0d0d0d;
-const SURFACE: u32 = 0x1e1e1e;
-const HOVER: u32 = 0x292929;
-const BORDER: u32 = 0x323232;
-const MUTED: u32 = 0xa4a4a4;
-const BLUE: u32 = 0x5da9f6;
 
-pub const NEW_TAB: &str = "relay/plus.svg";
-pub const PROFILES: &str = "relay/profiles.svg";
+pub const TERMINAL_BACKGROUND: u32 = 0x16191f;
+const FOREGROUND: u32 = 0xdce3ee;
+const CURSOR: u32 = 0xc2d8ee;
+const BAR: u32 = 0x11151c;
+const SURFACE: u32 = 0x202631;
+const HOVER: u32 = 0x2a3443;
+const BORDER: u32 = 0x384455;
+const MUTED: u32 = 0xa6b3c4;
+const BLUE: u32 = 0x6fb3ff;
 
-const ASSETS: &[(&str, &[u8])] = &[
-    ("relay/git-bash.svg", include_bytes!("../assets/git-bash.svg")),
-    ("relay/lock.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4m-4 4v2"/></svg>"#),
-    (
-        NEW_TAB,
-        include_bytes!("../assets/plus.svg"),
-    ),
-    (
-        PROFILES,
-        include_bytes!("../assets/profiles.svg"),
-    ),
-    (
-        "relay/close.svg",
-        include_bytes!("../assets/times.svg"),
-    ),
-    (
-        "relay/tab-options.svg",
-        include_bytes!("../assets/tab-options.svg"),
-    ),
-    (
-        "relay/cmd.svg",
-        include_bytes!("../assets/cmd.svg"),
-    ),
-    (
-        "relay/powershell.svg",
-        include_bytes!("../assets/powershell.svg"),
-    ),
-];
+pub const NEW_TAB: &str = "icons/plus.svg";
 
 gpui_kit::assets::icon_assets!(
     SftpIcons,
     [
-        Clipboard, Download, FileUp, FolderPlus, FolderUp, Pencil, Trash,
+        Clipboard, Download, FileUp, FolderPlus, FolderUp, GitBranch, Lock, Pencil, Terminal,
+        Trash,
     ]
 );
 
@@ -73,36 +32,19 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match ASSETS.iter().find(|(name, _)| *name == path) {
-            Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
-            None => Ok(gpui_kit::assets::Assets
-                .load(path)?
-                .or(SftpIcons.load(path)?)),
-        }
+        Ok(gpui_kit::assets::Assets
+            .load(path)?
+            .or(SftpIcons.load(path)?))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut assets = gpui_kit::assets::Assets.list(path)?;
         assets.extend(SftpIcons.list(path)?);
-        assets.extend(
-            ASSETS
-                .iter()
-                .filter(|(name, _)| name.starts_with(path))
-                .map(|(name, _)| (*name).into()),
-        );
         Ok(assets)
     }
 }
 
 pub fn install(cx: &mut App) {
-    if let Err(error) = cx
-        .text_system()
-        .add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../assets/SourceCodePro.ttf"
-        ))])
-    {
-        eprintln!("Could not load Relay's terminal font: {error}");
-    }
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         let colors = &mut theme.colors;
@@ -136,11 +78,6 @@ pub fn install(cx: &mut App) {
         colors.tab_foreground = rgb(MUTED).into();
         theme.radius = px(4.);
     });
-    set_icon_resolver(cx, |path, _| match path {
-        "icons/close.svg" | "icons/x.svg" => Some("relay/close.svg".into()),
-        "icons/ellipsis.svg" => Some("relay/tab-options.svg".into()),
-        _ => None,
-    });
 }
 
 pub fn palette() -> Palette {
@@ -149,8 +86,8 @@ pub fn palette() -> Palette {
         background: Some(TERMINAL_BACKGROUND),
         cursor: Some(CURSOR),
         ansi: [
-            0x000000, 0xff615a, 0xb1e969, 0xebd99c, 0x5da9f6, 0xe86aff, 0x82fff7, 0xdedacf,
-            0x313131, 0xf58c80, 0xddf88f, 0xeee5b2, 0xa5c7ff, 0xddaaff, 0xb7fff9, 0xffffff,
+            0x1a202b, 0xe77783, 0x85be9c, 0xe2bd76, 0x74aff2, 0xc39ae4, 0x70c6ce, 0xd0d8e5,
+            0x64738b, 0xff9ca6, 0xa9e0b5, 0xffd99a, 0x9dcbff, 0xe1b6ff, 0xa0e7ed, 0xf3f6fc,
         ]
         .map(Some),
     }
@@ -165,14 +102,14 @@ pub fn profile_icon(transport: &Transport) -> Icon {
                 .unwrap_or(command)
                 .to_ascii_lowercase();
             match program.trim_end_matches(".exe") {
-                "cmd" => Icon::default().path("relay/cmd.svg"),
-                "powershell" | "pwsh" => Icon::default().path("relay/powershell.svg"),
-                "bash" => Icon::default().path("relay/git-bash.svg"),
+                "cmd" => Icon::default().path("icons/square-terminal.svg"),
+                "powershell" | "pwsh" => Icon::default().path("icons/terminal.svg"),
+                "bash" => Icon::default().path("icons/git-branch.svg"),
                 _ => Icon::default().path("icons/terminal.svg"),
             }
         }
         Transport::Serial { .. } => Icon::default().path("icons/terminal.svg"),
-        Transport::Ssh(_) => Icon::default().path("relay/lock.svg"),
+        Transport::Ssh(_) => Icon::default().path("icons/lock.svg"),
         Transport::Telnet { .. } => Icon::default().path("icons/network.svg"),
     }
 }

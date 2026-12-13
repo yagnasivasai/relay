@@ -187,23 +187,23 @@ mod tests {
     fn live_ec2_instance_connect() -> Result<()> {
         let required =
             |name| std::env::var(name).with_context(|| format!("Set {name} for the live EC2 test"));
-        let host_key_sha256 = std::env::var("TABBY_EC2_HOST_FINGERPRINT").ok();
-        let known_hosts = std::env::var_os("TABBY_EC2_KNOWN_HOSTS").map(std::path::PathBuf::from);
+        let host_key_sha256 = std::env::var("RELAY_EC2_HOST_FINGERPRINT").ok();
+        let known_hosts = std::env::var_os("RELAY_EC2_KNOWN_HOSTS").map(std::path::PathBuf::from);
         ensure!(
             host_key_sha256.is_some() ^ known_hosts.is_some(),
-            "Set exactly one of TABBY_EC2_HOST_FINGERPRINT or TABBY_EC2_KNOWN_HOSTS"
+            "Set exactly one of RELAY_EC2_HOST_FINGERPRINT or RELAY_EC2_KNOWN_HOSTS"
         );
         let connection = SshConnection::connect(SshOptions {
             tofu_directory: None,
             ec2_instance_connect: Some(Ec2InstanceConnect {
-                instance_id: required("TABBY_EC2_INSTANCE_ID")?,
-                region: required("TABBY_EC2_REGION")?,
-                availability_zone: std::env::var("TABBY_EC2_AVAILABILITY_ZONE").ok(),
-                aws_profile: std::env::var("TABBY_EC2_AWS_PROFILE").ok(),
+                instance_id: required("RELAY_EC2_INSTANCE_ID")?,
+                region: required("RELAY_EC2_REGION")?,
+                availability_zone: std::env::var("RELAY_EC2_AVAILABILITY_ZONE").ok(),
+                aws_profile: std::env::var("RELAY_EC2_AWS_PROFILE").ok(),
             }),
-            host: required("TABBY_EC2_HOST")?,
+            host: required("RELAY_EC2_HOST")?,
             port: 22,
-            user: required("TABBY_EC2_USER")?,
+            user: required("RELAY_EC2_USER")?,
             host_key_sha256,
             known_hosts,
             identity_file: None,
