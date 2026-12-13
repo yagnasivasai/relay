@@ -19,6 +19,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --workspace
 
   build:
@@ -35,6 +36,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
       - run: cargo build --release --locked -p relay --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
         with:
