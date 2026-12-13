@@ -7,6 +7,7 @@ mod explorer_drop;
 mod openssh_import;
 mod profiles;
 mod saved_logins;
+mod session_log;
 mod sftp_browser;
 pub mod sftp_menu;
 mod storage;
@@ -1065,12 +1066,18 @@ impl Workspace {
     fn quick_launch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
         let profiles = self.launcher_profiles();
+        let active = self.active;
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|tab| (tab.dock.entity_id(), tab.profile.name.clone()))
+            .collect();
         Button::new("quick-launch")
             .ghost()
             .small()
-            .icon(Icon::default().path("icons/square-terminal.svg"))
-            .tooltip("Open a shell or SSH profile")
-            .accessibility_label("Quick launch profiles")
+            .icon(Icon::new(IconName::ChevronDown))
+            .tooltip("Profiles and open tabs")
+            .accessibility_label("Profiles and open tabs")
             .dropdown_menu(move |menu, window, cx| {
                 let menu = Self::shell_menu_items(menu, &profiles, &workspace, None);
                 let terminal_focus = window.focused(cx);
@@ -1094,6 +1101,11 @@ impl Workspace {
                         &down_workspace,
                         Some((Placement::Bottom, terminal_focus.clone())),
                     )
+                })
+                .submenu("Open tabs", window, cx, {
+                    let workspace = workspace.clone();
+                    let tabs = tabs.clone();
+                    move |menu, _, _| Self::tab_switcher_items(menu, &tabs, active, &workspace)
                 })
             })
     }
@@ -1131,41 +1143,35 @@ impl Workspace {
         menu
     }
 
-    fn tab_switcher(&self, button: Button, cx: &Context<Self>) -> impl IntoElement {
-        let workspace = cx.entity().downgrade();
-        let active = self.active;
-        let tabs: Vec<_> = self
-            .tabs
-            .iter()
-            .map(|tab| (tab.dock.entity_id(), tab.profile.name.clone()))
-            .collect();
-        button
-            .disabled(tabs.is_empty())
-            .dropdown_menu(move |mut menu, _, _| {
-                for (index, (id, title)) in tabs.iter().enumerate() {
-                    let id = *id;
-                    let workspace = workspace.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("{}  {}", index + 1, title))
-                            .checked(index == active)
-                            .on_click(move |_, window, cx| {
-                                let _ = workspace.update(cx, |workspace, cx| {
-                                    if let Some(index) = workspace
-                                        .tabs
-                                        .iter()
-                                        .position(|tab| tab.dock.entity_id() == id)
-                                    {
-                                        if workspace.profiles_open {
-                                            workspace.toggle_profiles(window, cx);
-                                        }
-                                        workspace.select_tab(index, window, cx);
-                                    }
-                                });
-                            }),
-                    );
-                }
-                menu.scrollable(true)
-            })
+    fn tab_switcher_items(
+        mut menu: PopupMenu,
+        tabs: &[(EntityId, String)],
+        active: usize,
+        workspace: &WeakEntity<Self>,
+    ) -> PopupMenu {
+        for (index, (id, title)) in tabs.iter().enumerate() {
+            let id = *id;
+            let workspace = workspace.clone();
+            menu = menu.item(
+                PopupMenuItem::new(format!("{}  {}", index + 1, title))
+                    .checked(index == active)
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            if let Some(index) = workspace
+                                .tabs
+                                .iter()
+                                .position(|tab| tab.dock.entity_id() == id)
+                            {
+                                if workspace.profiles_open {
+                                    workspace.toggle_profiles(window, cx);
+                                }
+                                workspace.select_tab(index, window, cx);
+                            }
+                        });
+                    }),
+            );
+        }
+        menu.scrollable(true)
     }
 
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1313,15 +1319,7 @@ impl Workspace {
                                 },
                             )),
                         )
-                        .child(self.quick_launch_menu(cx))
-                        .child(self.tab_switcher(
-                            button(
-                                "all-tabs",
-                                "Show all tabs",
-                                Icon::new(IconName::ChevronDown),
-                            ),
-                            cx,
-                        )),
+                        .child(self.quick_launch_menu(cx)),
                 )
                 .child(
                     div()
@@ -1349,6 +1347,7 @@ impl Workspace {
                                     let selected = self.startup_profile_id.clone();
                                     move |menu, window, cx| {
                                         let connections = workspace.clone();
+                                        let recording = session_log::enabled().unwrap_or(false);
                                         let startup = workspace.clone();
                                         let choices = choices.clone();
                                         let selected = selected.clone();
@@ -1359,6 +1358,36 @@ impl Workspace {
                                                 });
                                             },
                                         ))
+                                        .item(PopupMenuItem::new("Open session logs").on_click({
+                                            let workspace = workspace.clone();
+                                            move |_, _, cx| {
+                                                let result = session_log::directory().and_then(|path| {
+                                                    std::fs::create_dir_all(&path)?;
+                                                    std::process::Command::new("explorer.exe").arg(path).spawn()?;
+                                                    Ok(())
+                                                });
+                                                if let Err(error) = result {
+                                                    let _ = workspace.update(cx, |workspace, cx| {
+                                                        workspace.config_status = Some(format!("Could not open session logs: {error}").into());
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }
+                                        }))
+                                        .item(PopupMenuItem::new("Record new sessions")
+                                            .checked(recording)
+                                            .on_click({
+                                                let workspace = workspace.clone();
+                                                move |_, _, cx| {
+                                                    if let Err(error) = session_log::set_enabled(!recording) {
+                                                        let _ = workspace.update(cx, |workspace, cx| {
+                                                            workspace.config_status = Some(format!("Could not change session logging: {error}").into());
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }
+                                            }),
+                                        )
                                         .submenu(
                                             "Startup profile",
                                             window,

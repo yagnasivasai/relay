@@ -234,3 +234,9 @@ A historical Windows release run reached the final marker in 5.94 s and retained
 | 3. Remote and extensions | Extend the SSH, SFTP, Telnet, and serial implementations with the remaining authentication, file management, and device settings. Add a documented Lua or Wasm extension interface. | Test connect, resize, disconnect, and reconnect with a local fixture for each transport. Verify per-session cleanup, explicit plugin permissions, and bounded background work. |
 
 For the latency gate, timestamp real injected key events, correlate the echo in the VT grid with the submitted GPUI frame, and use Windows presentation timing to verify when that frame reaches the display. Keep the key-to-frame and key-to-display metrics separate. For startup and memory, measure a release executable with one default shell and record the machine, Windows version, and shell profile.
+
+## Session transcripts
+
+Relay records terminal output automatically. Open **Settings > Open session logs** to find UTF-8 text files grouped by profile, named with the profile name, the creation date and time in UTC, and a session number. Logs are stored under %LOCALAPPDATA%\Relay\session-logs. Each tab, split, and reconnect gets its own file. **Record new sessions** controls future sessions.
+
+The transcript includes commands the shell echoes and the output it sends to the terminal. Relay skips terminal control sequences and leaves hidden input such as passwords out of the file. Any sensitive text printed on screen can appear in the transcript. The files stay on the local machine and are kept until you remove them.

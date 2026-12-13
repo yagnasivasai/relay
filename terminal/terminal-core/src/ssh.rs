@@ -557,6 +557,15 @@ impl SshConnection {
     }
 
     pub fn terminal(&self, size: Size, history: u32) -> Result<Session> {
+        self.terminal_with_transcript(size, history, None)
+    }
+
+    pub fn terminal_with_transcript(
+        &self,
+        size: Size,
+        history: u32,
+        transcript: Option<std::fs::File>,
+    ) -> Result<Session> {
         let mut script = login_script::compile(&self.0.login_script)?;
         let channel = runtime()?.block_on(async {
             timeout(DEADLINE, async {
@@ -676,6 +685,7 @@ impl SshConnection {
                     drop(keep_alive);
                 })),
             },
+            transcript,
         )
     }
 

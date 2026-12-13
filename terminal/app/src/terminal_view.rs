@@ -153,6 +153,23 @@ impl TerminalView {
         let sizing = executor.clone();
         let launch = executor.spawn(async move {
             let palette = profile.palette()?;
+            let recorded = || -> gpui_kit::Result<Option<std::fs::File>> {
+                if smoke
+                    || cfg!(test)
+                    || std::env::args_os().any(|arg| arg == "--workspace-smoke")
+                    || !crate::session_log::enabled()?
+                {
+                    return Ok(None);
+                }
+                Ok(Some(crate::session_log::create(&profile)?))
+            };
+            let (transcript, log_notice) = match recorded() {
+                Ok(file) => (file, None),
+                Err(error) => (
+                    None,
+                    Some(format!("Could not start session log: {error:#}")),
+                ),
+            };
             let size = relay_terminal_core::Size::checked(100, 32)?;
             if let Transport::Ssh(ssh) = &profile.transport {
                 let connection = SshConnection::connect_with_prompts(
@@ -166,19 +183,36 @@ impl TerminalView {
                     sizing.timer(Duration::from_millis(150)).await;
                     geometry.try_recv().unwrap_or(initial_fallback)
                 };
-                let session = connection.terminal(size, profile.scrollback)?;
+                let session =
+                    connection.terminal_with_transcript(size, profile.scrollback, transcript)?;
                 session.set_palette(palette);
-                return gpui_kit::Result::<_>::Ok((Arc::new(session), Some(connection)));
+                return gpui_kit::Result::<_>::Ok((
+                    Arc::new(session),
+                    Some(connection),
+                    log_notice,
+                ));
             }
             if let Transport::Serial { port, baud_rate } = &profile.transport {
-                let session = Session::open_serial(port, *baud_rate, size, profile.scrollback)?;
+                let session = Session::open_serial_with_transcript(
+                    port,
+                    *baud_rate,
+                    size,
+                    profile.scrollback,
+                    transcript,
+                )?;
                 session.set_palette(palette);
-                return gpui_kit::Result::<_>::Ok((Arc::new(session), None));
+                return gpui_kit::Result::<_>::Ok((Arc::new(session), None, log_notice));
             }
             if let Transport::Telnet { host, port } = &profile.transport {
-                let session = Session::open_telnet(host, *port, size, profile.scrollback)?;
+                let session = Session::open_telnet_with_transcript(
+                    host,
+                    *port,
+                    size,
+                    profile.scrollback,
+                    transcript,
+                )?;
                 session.set_palette(palette);
-                return gpui_kit::Result::<_>::Ok((Arc::new(session), None));
+                return gpui_kit::Result::<_>::Ok((Arc::new(session), None, log_notice));
             }
             let (shell, args) = profile.command()?;
             let cwd = profile
@@ -202,16 +236,24 @@ impl TerminalView {
                 }
                 env.insert(key, value);
             }
-            let session = Session::open(shell, args, cwd, size, profile.scrollback, Some(env))?;
+            let session = Session::open_with_transcript(
+                shell,
+                args,
+                cwd,
+                size,
+                profile.scrollback,
+                Some(env),
+                transcript,
+            )?;
             session.set_palette(palette);
             if smoke {
                 session.input(format!("echo {}\r", crate::terminal_element::SMOKE_MARKER))?;
             }
-            gpui_kit::Result::<_>::Ok((Arc::new(session), None))
+            gpui_kit::Result::<_>::Ok((Arc::new(session), None, log_notice))
         });
         let session_task = cx.spawn(async move |view, cx| {
             match launch.await {
-                Ok((session, ssh)) => {
+                Ok((session, ssh, log_notice)) => {
                     let updates = session.notifications();
                     if view
                         .update(cx, |view, cx| {
@@ -220,6 +262,8 @@ impl TerminalView {
                             view.status = ssh
                                 .as_ref()
                                 .and_then(SshConnection::authentication_notice)
+                                .map(str::to_owned)
+                                .or(log_notice)
                                 .map(Into::into);
                             view.ssh = ssh;
                             cx.notify();
