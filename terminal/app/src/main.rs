@@ -1205,6 +1205,16 @@ impl Workspace {
         for (index, tab) in self.tabs.iter().enumerate() {
             let id = tab.dock.entity_id();
             let active = index == self.active;
+            let dock = tab.dock.read(cx);
+            let disconnected = terminal_target(dock, window, cx)
+                .and_then(|(_, id, _)| dock.panel(id))
+                .and_then(|panel| panel.view().downcast::<TerminalView>().ok())
+                .is_some_and(|terminal| terminal.read(cx).is_disconnected());
+            let accent = if disconnected {
+                rgb(appearance::DISCONNECTED).into()
+            } else {
+                cx.theme().ring
+            };
             tabs = tabs.child(
                 div()
                     .id(("workspace-tab", id))
@@ -1225,20 +1235,22 @@ impl Workspace {
                     .tab_index(0)
                     .hover(|style| style.bg(cx.theme().secondary_hover))
                     .focus_visible(|style| style.border_b_2().border_color(cx.theme().ring))
-                    .text_color(if active {
+                    .text_color(if disconnected {
+                        accent
+                    } else if active {
                         cx.theme().tab_active_foreground
                     } else {
                         cx.theme().tab_foreground
                     })
                     .when(active, |tab| {
-                        tab.bg(rgb(0x151922)).child(
+                        tab.bg(rgb(0x29374d)).child(
                             div()
                                 .absolute()
                                 .left_0()
                                 .right_0()
                                 .bottom_0()
                                 .h(px(2.))
-                                .bg(cx.theme().ring),
+                                .bg(accent),
                         )
                     })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1259,14 +1271,8 @@ impl Workspace {
                             workspace.close_tab(index, window, cx)
                         }),
                     )
-                    .when(matches!(tab.profile.transport, Transport::Ssh(_)), |tab| {
-                        tab.child(
-                            div()
-                                .size(px(5.))
-                                .flex_none()
-                                .rounded_full()
-                                .bg(rgb(0x7dd3b0)),
-                        )
+                    .when(disconnected, |tab| {
+                        tab.child(div().size(px(5.)).flex_none().rounded_full().bg(accent))
                     })
                     .children(
                         appearance::profile_icon(&tab.profile.transport)
@@ -1400,6 +1406,29 @@ impl Workspace {
                                                 }
                                             }),
                                         )
+                                        .submenu("Terminal theme", window, cx, |mut menu, _, cx| {
+                                            use appearance::TerminalTheme;
+                                            let selected = *cx.global::<TerminalTheme>();
+                                            for theme in TerminalTheme::ALL {
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(theme.label())
+                                                        .checked(theme == selected)
+                                                        .on_click(move |_, _, cx| {
+                                                            let saved = storage::directory()
+                                                                .map_err(Into::into)
+                                                                .and_then(|directory| {
+                                                                    std::fs::create_dir_all(&directory)?;
+                                                                    write_json(&directory.join("terminal-theme.json"), &theme)
+                                                                });
+                                                            if let Err(error) = saved {
+                                                                eprintln!("Could not save terminal theme: {error}");
+                                                            }
+                                                            cx.set_global(theme);
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        })
                                         .submenu(
                                             "Default profile",
                                             window,
@@ -1673,18 +1702,20 @@ impl Workspace {
                         .dropdown_menu(move |mut menu, _, _| {
                             for (label, ec2) in [("SSH login", false), ("EC2 SSH login", true)] {
                                 let target = workspace.clone();
-                                menu = menu.item(PopupMenuItem::new(label).on_click(
-                                    move |_, window, cx| {
-                                        let _ = target.update(cx, |workspace, cx| {
-                                            let editor = if ec2 {
-                                                LoginEditor::new_ec2(window, cx)
-                                            } else {
-                                                LoginEditor::new(None, window, cx)
-                                            };
-                                            workspace.edit_login(editor, window, cx);
-                                        });
-                                    },
-                                ));
+                                menu = menu.item(
+                                    PopupMenuItem::new(label)
+                                        .icon(appearance::ssh_icon(ec2))
+                                        .on_click(move |_, window, cx| {
+                                            let _ = target.update(cx, |workspace, cx| {
+                                                let editor = if ec2 {
+                                                    LoginEditor::new_ec2(window, cx)
+                                                } else {
+                                                    LoginEditor::new(None, window, cx)
+                                                };
+                                                workspace.edit_login(editor, window, cx);
+                                            });
+                                        }),
+                                );
                             }
                             menu = menu.separator();
                             let target = workspace.clone();
@@ -2392,6 +2423,17 @@ fn main() {
             gpui_component::init(cx);
             sftp_menu::init(cx);
             appearance::install(cx);
+            let terminal_theme = if smoke || workspace_smoke {
+                appearance::TerminalTheme::default()
+            } else {
+                preference_path("terminal-theme.json")
+                    .and_then(|path| read_json(&path))
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not load terminal theme: {error}");
+                        appearance::TerminalTheme::default()
+                    })
+            };
+            cx.set_global(terminal_theme);
             cx.bind_keys([
                 KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),

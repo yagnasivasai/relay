@@ -1,3 +1,4 @@
+use crate::appearance::TerminalTheme;
 use crate::profiles::{Profile, Transport};
 use crate::sftp_browser::SftpBrowser;
 use crate::terminal_element::{
@@ -105,6 +106,8 @@ pub struct TerminalView {
     _session_task: Task<()>,
     _prompt_task: Task<()>,
     _search_subscription: Subscription,
+    _theme_subscription: Subscription,
+    applied_theme: TerminalTheme,
     search_task: Option<Task<()>>,
     scroll_queue: Option<ScrollQueue>,
     scroll_remainder: f32,
@@ -123,6 +126,12 @@ impl TerminalView {
             }
         });
         let (initial_size, geometry) = async_channel::bounded(1);
+        let theme_subscription = cx.observe_global::<TerminalTheme>(|view, cx| {
+            if view.profile.color_scheme.is_none() {
+                view.snapshot_dirty = true;
+                cx.notify();
+            }
+        });
         let (session_task, prompt_task) =
             Self::start_session(profile.clone(), smoke, geometry, window, cx);
         let frame = Rc::new(RefCell::new(Frame::default()));
@@ -157,6 +166,8 @@ impl TerminalView {
             _prompt_task: prompt_task,
             ssh_prompt: None,
             _search_subscription: subscription,
+            _theme_subscription: theme_subscription,
+            applied_theme: TerminalTheme::default(),
             search_task: None,
             scroll_queue: None,
             scroll_remainder: 0.,
@@ -309,6 +320,7 @@ impl TerminalView {
             }
             gpui_kit::Result::<_>::Ok((Arc::new(session), None, log_notice))
         });
+        let window_handle = window.window_handle();
         let session_task = cx.spawn(async move |view, cx| {
             match launch.await {
                 Ok((session, ssh, log_notice)) => {
@@ -362,6 +374,7 @@ impl TerminalView {
                         view.snapshot_dirty = true;
                         cx.notify();
                     });
+                    let _ = window_handle.update(cx, |_, window, _| window.refresh());
                     while scrolled.recv().await.is_ok() {
                         if view
                             .update(cx, |view, cx| {
@@ -383,10 +396,15 @@ impl TerminalView {
                         view.status = Some(format!("Could not open terminal: {error:#}").into());
                         cx.notify();
                     });
+                    let _ = window_handle.update(cx, |_, window, _| window.refresh());
                 }
             }
         });
         (session_task, prompt_task)
+    }
+
+    pub(crate) fn is_disconnected(&self) -> bool {
+        self.disconnected
     }
 
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -399,6 +417,7 @@ impl TerminalView {
         self.frame = Rc::default();
         self.snapshot_dirty = false;
         self.snapshot_task = None;
+        self.applied_theme = TerminalTheme::default();
         self.spare_cells = Vec::new();
         self.selection = None;
         self.grid.update(cx, |grid, cx| {
@@ -417,6 +436,7 @@ impl TerminalView {
         (self._session_task, self._prompt_task) =
             Self::start_session(self.profile.clone(), false, geometry, window, cx);
         self.focus.focus(window, cx);
+        window.refresh();
         cx.notify();
     }
 
@@ -461,11 +481,25 @@ impl TerminalView {
             return;
         };
         self.snapshot_dirty = false;
+        let theme = cx
+            .try_global::<TerminalTheme>()
+            .copied()
+            .unwrap_or_default();
+        let palette = if self.profile.color_scheme.is_none() && theme != self.applied_theme {
+            self.applied_theme = theme;
+            Some(theme.palette())
+        } else {
+            None
+        };
         let revision = self.frame.borrow().viewport.map(|view| view.revision);
         // Preserve the displayed cells for paint and selection while the worker fills the spare.
         let mut cells = std::mem::take(&mut self.spare_cells);
         let snapshot = cx.background_executor().spawn(async move {
-            let result = session.upgrade()?.snapshot(revision, &mut cells);
+            let session = session.upgrade()?;
+            if let Some(palette) = palette {
+                session.set_palette(palette);
+            }
+            let result = session.snapshot(revision, &mut cells);
             Some((result, cells))
         });
         self.snapshot_task = Some(cx.spawn(async move |view, cx| {
@@ -889,6 +923,10 @@ impl Render for TerminalView {
             .focus(|style| style.border_1().border_color(rgb(0x48546b)))
             .border_1()
             .border_color(rgb(crate::appearance::TERMINAL_BACKGROUND))
+            .when(self.disconnected, |pane| {
+                pane.border_color(rgb(crate::appearance::DISCONNECTED))
+                    .focus(|style| style.border_color(rgb(crate::appearance::DISCONNECTED)))
+            })
             .size_full()
             .overflow_hidden()
             .on_key_down(cx.listener(Self::key_down))
