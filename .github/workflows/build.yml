@@ -11,26 +11,35 @@ jobs:
     name: Format Check
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: cargo fmt --all -- --check
 
   test:
     name: Workspace Tests
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: cargo test --locked --workspace
 
   build:
-    name: Build Release
+    name: Build (${{ matrix.target }})
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            artifact: relay-windows-x64
+          - target: aarch64-pc-windows-msvc
+            artifact: relay-windows-arm64
     steps:
-      - uses: actions/checkout@v5
-      - run: cargo build --release --locked -p relay
-      - uses: actions/upload-artifact@v6
+      - uses: actions/checkout@v7
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p relay --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
         with:
-          name: relay-windows-x64
-          path: target/release/relay.exe
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/relay.exe
           if-no-files-found: error
 
   release:
@@ -40,15 +49,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
-          name: relay-windows-x64
+          pattern: relay-windows-*
           path: release
+          merge-multiple: true
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" release/relay.exe \
+          gh release create "$RELEASE_TAG" release/* \
             --verify-tag --title "Relay $RELEASE_TAG" --generate-notes
