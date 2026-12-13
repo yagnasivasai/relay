@@ -1406,6 +1406,29 @@ impl Workspace {
                                                 }
                                             }),
                                         )
+                                        .submenu("Terminal theme", window, cx, |mut menu, _, cx| {
+                                            use appearance::TerminalTheme;
+                                            let selected = *cx.global::<TerminalTheme>();
+                                            for theme in TerminalTheme::ALL {
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(theme.label())
+                                                        .checked(theme == selected)
+                                                        .on_click(move |_, _, cx| {
+                                                            let saved = storage::directory()
+                                                                .map_err(Into::into)
+                                                                .and_then(|directory| {
+                                                                    std::fs::create_dir_all(&directory)?;
+                                                                    write_json(&directory.join("terminal-theme.json"), &theme)
+                                                                });
+                                                            if let Err(error) = saved {
+                                                                eprintln!("Could not save terminal theme: {error}");
+                                                            }
+                                                            cx.set_global(theme);
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        })
                                         .submenu(
                                             "Default profile",
                                             window,
@@ -2400,6 +2423,17 @@ fn main() {
             gpui_component::init(cx);
             sftp_menu::init(cx);
             appearance::install(cx);
+            let terminal_theme = if smoke || workspace_smoke {
+                appearance::TerminalTheme::default()
+            } else {
+                preference_path("terminal-theme.json")
+                    .and_then(|path| read_json(&path))
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not load terminal theme: {error}");
+                        appearance::TerminalTheme::default()
+                    })
+            };
+            cx.set_global(terminal_theme);
             cx.bind_keys([
                 KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),

@@ -1,6 +1,6 @@
 use crate::profiles::Transport;
 use gpui_kit::component::{Icon, Theme, ThemeMode};
-use gpui_kit::{App, AssetSource, Result, SharedString, px, rgb};
+use gpui_kit::{App, AssetSource, Global, Result, SharedString, px, rgb};
 use relay_terminal_core::Palette;
 use std::borrow::Cow;
 
@@ -27,11 +27,14 @@ gpui_kit::assets::icon_assets!(
         Clipboard,
         Download,
         EthernetPort,
+        File,
         FileUp,
+        Folder,
         FolderPlus,
         FolderUp,
         GitBranch,
         KeyRound,
+        Link,
         Lock,
         MonitorCloud,
         Pencil,
@@ -125,6 +128,59 @@ pub fn palette() -> Palette {
             0x64738b, 0xff9ca6, 0xa9e0b5, 0xffd99a, 0x9dcbff, 0xe1b6ff, 0xa0e7ed, 0xf3f6fc,
         ]
         .map(Some),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalTheme {
+    #[default]
+    Relay,
+    Midnight,
+    Ember,
+}
+
+impl Global for TerminalTheme {}
+
+impl TerminalTheme {
+    pub const ALL: [Self; 3] = [Self::Relay, Self::Midnight, Self::Ember];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Relay => "Relay Dark",
+            Self::Midnight => "Midnight Blue",
+            Self::Ember => "Ember",
+        }
+    }
+
+    pub fn palette(self) -> Palette {
+        let (background, foreground, cursor, ansi) = match self {
+            Self::Relay => return palette(),
+            Self::Midnight => (
+                0x101725,
+                0xe1eafb,
+                0x8dd6ff,
+                [
+                    0x18243a, 0xf17892, 0x83d9ae, 0xf4cd7b, 0x74afff, 0xc1a3fa, 0x6ad6ed, 0xd3dff4,
+                    0x7289ae, 0xffa1b5, 0xabefc9, 0xffe3ad, 0xa4caff, 0xddc4ff, 0x9cecff, 0xf3f7ff,
+                ],
+            ),
+            Self::Ember => (
+                0x201917,
+                0xf5e8d8,
+                0xffce8a,
+                [
+                    0x2e2320, 0xf38378, 0xa8cc80, 0xeec276, 0x8ab9ef, 0xdba2cf, 0x7ecfc1, 0xe6d4c1,
+                    0x927e70, 0xffa79d, 0xc5e5a3, 0xffdda2, 0xb3d4ff, 0xf3c3e9, 0xa7eadb, 0xfff4e7,
+                ],
+            ),
+        };
+        Palette {
+            foreground: Some(foreground),
+            background: Some(background),
+            cursor: Some(cursor),
+            ansi: ansi.map(Some),
+        }
     }
 }
 

@@ -689,6 +689,36 @@ fn upload_paths(
     })
 }
 
+fn permission_label(mode: u32) -> String {
+    let mut label = String::with_capacity(9);
+    for (shift, special, marker) in [(6, 0o4000, 's'), (3, 0o2000, 's'), (0, 0o1000, 't')] {
+        let bits = (mode >> shift) & 7;
+        label.push(if bits & 4 != 0 { 'r' } else { '-' });
+        label.push(if bits & 2 != 0 { 'w' } else { '-' });
+        label.push(match (mode & special != 0, bits & 1 != 0) {
+            (true, true) => marker,
+            (true, false) => marker.to_ascii_uppercase(),
+            (false, true) => 'x',
+            (false, false) => '-',
+        });
+    }
+    label
+}
+
+#[cfg(test)]
+mod tests {
+    use super::permission_label;
+
+    #[test]
+    fn permission_labels_preserve_special_bits_and_ignore_file_type() {
+        assert_eq!(permission_label(0o100644), "rw-r--r--");
+        assert_eq!(permission_label(0o040755), "rwxr-xr-x");
+        assert_eq!(permission_label(0o104755), "rwsr-xr-x");
+        assert_eq!(permission_label(0o102640), "rw-r-S---");
+        assert_eq!(permission_label(0o041777), "rwxrwxrwt");
+    }
+}
+
 impl SftpBrowser {
     #[inline(never)]
     fn entry_row(
@@ -702,6 +732,15 @@ impl SftpBrowser {
         let name = entry.name.clone();
         let is_directory = entry.directory;
         let recursive = is_directory && !entry.symlink;
+        let (icon, kind_color) = if entry.symlink {
+            ("icons/link.svg", rgb(0xc9a7f2))
+        } else if is_directory {
+            ("icons/folder.svg", rgb(0x89c4ff))
+        } else if entry.file && entry.permissions.is_some_and(|mode| mode & 0o111 != 0) {
+            ("icons/file.svg", rgb(0xa6dc98))
+        } else {
+            ("icons/file.svg", rgb(0xc5cedb))
+        };
         let size = (entry.file && !entry.symlink).then(|| display_size(entry.bytes));
         let mut details = name.clone();
         if entry.symlink {
@@ -736,11 +775,7 @@ impl SftpBrowser {
             .w_full()
             .min_w_0()
             .justify_start()
-            .icon(Icon::default().path(if is_directory {
-                "icons/folder.svg"
-            } else {
-                "icons/file.svg"
-            }))
+            .icon(Icon::default().path(icon).text_color(kind_color))
             .label(name.clone())
             .tooltip(details)
             .disabled(!available || !(entry.directory || entry.file))
@@ -782,6 +817,18 @@ impl SftpBrowser {
             .gap_1()
             .hover(|style| style.bg(rgb(0x242730)))
             .child(div().min_w_0().flex_1().child(entry_name))
+            .children(entry.permissions.map(|mode| {
+                div()
+                    .flex_none()
+                    .font_family("Consolas")
+                    .text_xs()
+                    .text_color(if mode & 0o6022 != 0 {
+                        rgb(0xf0c580).into()
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(permission_label(mode))
+            }))
             .children(size.map(|size| {
                 div()
                     .flex_none()
