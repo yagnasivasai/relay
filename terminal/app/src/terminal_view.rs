@@ -1,6 +1,8 @@
 use crate::profiles::{Profile, Transport};
 use crate::sftp_browser::SftpBrowser;
-use crate::terminal_element::{CELL_WIDTH, Frame, ROW_HEIGHT, TerminalElement, grid_size};
+use crate::terminal_element::{
+    CELL_WIDTH, Frame, ROW_HEIGHT, TerminalGrid, TerminalOverlay, grid_size,
+};
 use crate::{ClosePane, CopySelection, DismissSearch, Find, Paste};
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable,
@@ -12,7 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use relay_terminal_core::ssh::{AuthChallenge, SshConnection};
-use relay_terminal_core::{CellFlags, Session, TermMode};
+use relay_terminal_core::{CellFlags, DisplayCell, Session, TermMode};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 pub(crate) const PANEL_NAME: &str = "RelayTerminal";
@@ -48,8 +50,10 @@ struct ScrollQueue {
 }
 
 impl ScrollQueue {
-    fn new(session: &Arc<Session>, cx: &App) -> Self {
+    fn new(session: &Arc<Session>, cx: &App) -> (Self, async_channel::Receiver<()>) {
         let (requests, pending) = async_channel::unbounded();
+        let (completed, scrolled) = async_channel::bounded(1);
+        let output = session.notifications();
         let session = Arc::downgrade(session);
         let task = cx.background_executor().spawn(async move {
             while let Ok(request) = pending.recv().await {
@@ -60,20 +64,29 @@ impl ScrollQueue {
                     ScrollRequest::Lines(lines) => session.scroll(lines),
                     ScrollRequest::Offset(offset) => session.scroll_to(offset),
                 }
+                if output.is_closed() {
+                    let _ = completed.try_send(());
+                }
             }
         });
-        Self {
-            requests,
-            _task: task,
-        }
+        (
+            Self {
+                requests,
+                _task: task,
+            },
+            scrolled,
+        )
     }
 }
 
 pub struct TerminalView {
     profile: Profile,
-    smoke: bool,
     focus: FocusHandle,
     frame: Rc<RefCell<Frame>>,
+    grid: Entity<TerminalGrid>,
+    snapshot_dirty: bool,
+    snapshot_task: Option<Task<()>>,
+    spare_cells: Vec<DisplayCell>,
     initial_size: async_channel::Sender<relay_terminal_core::Size>,
     session: Option<Arc<Session>>,
     ssh: Option<SshConnection>,
@@ -112,11 +125,20 @@ impl TerminalView {
         let (initial_size, geometry) = async_channel::bounded(1);
         let (session_task, prompt_task) =
             Self::start_session(profile.clone(), smoke, geometry, window, cx);
+        let frame = Rc::new(RefCell::new(Frame::default()));
+        let grid = cx.new(|_| TerminalGrid {
+            frame: frame.clone(),
+            selection: None,
+            smoke,
+        });
         Self {
             profile,
-            smoke,
             focus: cx.focus_handle(),
-            frame: Rc::default(),
+            frame,
+            grid,
+            snapshot_dirty: false,
+            snapshot_task: None,
+            spare_cells: Vec::new(),
             initial_size,
             session: None,
             ssh: None,
@@ -291,24 +313,24 @@ impl TerminalView {
             match launch.await {
                 Ok((session, ssh, log_notice)) => {
                     let updates = session.notifications();
-                    if view
-                        .update(cx, |view, cx| {
-                            view.ssh_prompt = None;
-                            view.scroll_queue = Some(ScrollQueue::new(&session, cx));
-                            view.session = Some(session);
-                            view.status = ssh
-                                .as_ref()
-                                .and_then(SshConnection::authentication_notice)
-                                .map(str::to_owned)
-                                .or(log_notice)
-                                .map(Into::into);
-                            view.ssh = ssh;
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
+                    let Ok(scrolled) = view.update(cx, |view, cx| {
+                        view.ssh_prompt = None;
+                        let (scroll_queue, scrolled) = ScrollQueue::new(&session, cx);
+                        view.scroll_queue = Some(scroll_queue);
+                        view.session = Some(session);
+                        view.snapshot_dirty = true;
+                        view.status = ssh
+                            .as_ref()
+                            .and_then(SshConnection::authentication_notice)
+                            .map(str::to_owned)
+                            .or(log_notice)
+                            .map(Into::into);
+                        view.ssh = ssh;
+                        cx.notify();
+                        scrolled
+                    }) else {
                         return;
-                    }
+                    };
                     while updates.recv().await.is_ok() {
                         if view
                             .update(cx, |view, cx| {
@@ -322,7 +344,10 @@ impl TerminalView {
                                         browser.shell_directory_changed(path, cx)
                                     });
                                 }
-                                cx.notify();
+                                view.snapshot_dirty = true;
+                                if view.snapshot_task.is_none() {
+                                    cx.notify();
+                                }
                             })
                             .is_err()
                         {
@@ -334,8 +359,22 @@ impl TerminalView {
                     let _ = view.update(cx, |view, cx| {
                         view.disconnected = true;
                         view.status = Some("Session ended".into());
+                        view.snapshot_dirty = true;
                         cx.notify();
                     });
+                    while scrolled.recv().await.is_ok() {
+                        if view
+                            .update(cx, |view, cx| {
+                                view.snapshot_dirty = true;
+                                if view.snapshot_task.is_none() {
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
                 }
                 Err(error) => {
                     let _ = view.update(cx, |view, cx| {
@@ -358,7 +397,15 @@ impl TerminalView {
         self.scroll_remainder = 0.;
         self.session = None;
         self.frame = Rc::default();
+        self.snapshot_dirty = false;
+        self.snapshot_task = None;
+        self.spare_cells = Vec::new();
         self.selection = None;
+        self.grid.update(cx, |grid, cx| {
+            grid.frame = self.frame.clone();
+            grid.selection = None;
+            cx.notify();
+        });
         self.selection_anchor = None;
         self.reset_cursor_blink();
         self.search_task = None;
@@ -404,6 +451,47 @@ impl TerminalView {
     fn reset_cursor_blink(&mut self) {
         self.cursor_visible = true;
         self.cursor_timer = None;
+    }
+
+    fn request_snapshot(&mut self, cx: &mut Context<Self>) {
+        if !self.snapshot_dirty || self.snapshot_task.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_ref().map(Arc::downgrade) else {
+            return;
+        };
+        self.snapshot_dirty = false;
+        let revision = self.frame.borrow().viewport.map(|view| view.revision);
+        // Preserve the displayed cells for paint and selection while the worker fills the spare.
+        let mut cells = std::mem::take(&mut self.spare_cells);
+        let snapshot = cx.background_executor().spawn(async move {
+            let result = session.upgrade()?.snapshot(revision, &mut cells);
+            Some((result, cells))
+        });
+        self.snapshot_task = Some(cx.spawn(async move |view, cx| {
+            let Some((result, mut cells)) = snapshot.await else {
+                return;
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.snapshot_task = None;
+                let mut changed = false;
+                match result {
+                    Ok(viewport) if Some(viewport.revision) != revision => {
+                        let mut frame = view.frame.borrow_mut();
+                        frame.viewport = Some(viewport);
+                        std::mem::swap(&mut frame.cells, &mut cells);
+                        changed = true;
+                        App::notify(cx, view.grid.entity_id());
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Terminal snapshot: {error}"),
+                }
+                view.spare_cells = cells;
+                if changed || view.snapshot_dirty {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -468,6 +556,18 @@ impl TerminalView {
     fn selected_range(&self) -> Option<(usize, usize)> {
         self.selection
             .map(|(start, end)| (start.min(end), start.max(end)))
+    }
+
+    fn set_selection(&mut self, selection: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        if self.selection == selection {
+            return;
+        }
+        self.selection = selection;
+        let range = self.selected_range();
+        self.grid.update(cx, |grid, cx| {
+            grid.selection = range;
+            cx.notify();
+        });
     }
 
     fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
@@ -536,7 +636,7 @@ impl TerminalView {
     }
 
     fn scroll(&mut self, request: ScrollRequest, cx: &mut Context<Self>) {
-        self.selection = None;
+        self.set_selection(None, cx);
         self.selection_anchor = None;
         self.scrollbar_visible = true;
         let hide = cx.background_executor().timer(Duration::from_millis(1000));
@@ -606,6 +706,7 @@ impl TerminalView {
         let top = (1.
             - view.display_offset.min(view.history_size) as f32 / view.history_size as f32)
             * (1. - thumb);
+        let color = cx.theme().muted_foreground.opacity(0.48);
         Some(
             div()
                 .id("terminal-scrollbar")
@@ -642,14 +743,21 @@ impl TerminalView {
                     }),
                 )
                 .child(
-                    div()
-                        .absolute()
-                        .right_0()
-                        .w(px(5.))
-                        .top(relative(top))
-                        .h(relative(thumb))
-                        .rounded_full()
-                        .bg(cx.theme().muted_foreground.opacity(0.48)),
+                    canvas(
+                        |_, _, _| (),
+                        move |track, (), window, _| {
+                            let width = px(5.);
+                            let bounds = Bounds::new(
+                                point(
+                                    track.origin.x + track.size.width - width,
+                                    track.origin.y + track.size.height * top,
+                                ),
+                                size(width, track.size.height * thumb),
+                            );
+                            window.paint_quad(fill(bounds, color).corner_radii(px(2.5)));
+                        },
+                    )
+                    .size_full(),
                 )
                 .into_any_element(),
         )
@@ -753,6 +861,7 @@ impl Panel for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.request_snapshot(cx);
         if !self.disconnected
             && self.frame.borrow().has_blinking_cursor()
             && self.focus.is_focused(window)
@@ -796,7 +905,7 @@ impl Render for TerminalView {
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
                     view.focus.focus(window, cx);
                     view.reset_cursor_blink();
-                    view.selection = None;
+                    view.set_selection(None, cx);
                     view.selection_anchor = view.cell_at(event.position);
                     cx.notify();
                 }),
@@ -808,8 +917,7 @@ impl Render for TerminalView {
                     && (start != end || view.selection.is_some())
                     && view.selection != Some((start, end))
                 {
-                    view.selection = Some((start, end));
-                    cx.notify();
+                    view.set_selection(Some((start, end)), cx);
                 }
             }))
             .on_mouse_up(
@@ -832,13 +940,21 @@ impl Render for TerminalView {
                 }
             }));
         if let Some(session) = self.session.clone() {
-            terminal = terminal.child(TerminalElement {
-                session,
-                frame: self.frame.clone(),
-                selection: self.selected_range(),
-                cursor_visible: self.cursor_visible,
-                smoke: self.smoke,
-            });
+            terminal = terminal.child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        self.grid
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                    )
+                    .child(div().absolute().inset_0().child(TerminalOverlay {
+                        session,
+                        frame: self.frame.clone(),
+                        cursor_visible: self.cursor_visible,
+                    })),
+            );
         } else if matches!(self.profile.transport, Transport::Ssh(_)) {
             let initial_size = self.initial_size.clone();
             terminal = terminal.child(

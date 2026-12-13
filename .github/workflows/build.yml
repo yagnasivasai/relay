@@ -69,5 +69,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          for executable in release/*.exe; do
+            mv -- "$executable" "${executable%.exe}-$RELEASE_TAG.exe"
+          done
           gh release create "$RELEASE_TAG" release/*.exe LICENSE LICENSE-LUCIDE \
             --verify-tag --title "Relay $RELEASE_TAG" --generate-notes

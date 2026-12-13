@@ -2436,6 +2436,16 @@ fn main() {
             // Kit wraps the workspace in gpui-base's Root, shared by the components.
             gpui_kit::open_window(options, cx, move |window, cx| {
                 #[cfg(windows)]
+                if smoke || workspace_smoke {
+                    match window.gpu_specs() {
+                        Some(gpu) => println!(
+                            "GPUI Direct3D 11 adapter: {} (software emulation: {})",
+                            gpu.device_name, gpu.is_software_emulated,
+                        ),
+                        None => println!("GPUI did not report Direct3D 11 adapter information"),
+                    }
+                }
+                #[cfg(windows)]
                 if let Err(error) = explorer_drop::install(window, cx) {
                     eprintln!("Could not register native Explorer drops: {error:#}");
                 }
