@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod appearance;
 mod credentials;
 #[cfg(windows)]
@@ -2336,7 +2338,36 @@ fn check_visible_active_tab(
     visible && resized
 }
 
+#[cfg(windows)]
+fn attach_parent_console() {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        SetStdHandle,
+    };
+
+    // SAFETY: these calls only read and update this process's console state.
+    unsafe {
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        for std_handle in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            if !GetStdHandle(std_handle).is_null() {
+                continue;
+            }
+            if let Ok(console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+                // The handle stays open for the life of the process.
+                SetStdHandle(std_handle, console.into_raw_handle());
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
 fn main() {
+    attach_parent_console();
     let smoke = std::env::args().any(|arg| arg == "--smoke");
     let workspace_smoke = std::env::args().any(|arg| arg == "--workspace-smoke");
     let migration = if smoke || workspace_smoke {
