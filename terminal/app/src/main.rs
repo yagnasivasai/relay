@@ -2148,7 +2148,7 @@ fn workspace_smoke_test(
             choice.family()
         );
     }
-    println!("GPUI loaded all five bundled terminal fonts");
+    println!("GPUI loaded all four bundled terminal fonts");
 
     let profile = workspace.profiles.default_profile().clone();
     workspace.open(profile.clone(), None, window, cx);

@@ -99,7 +99,7 @@ Local profiles can set `cwd` and `env`. All profiles can set `scrollback` (5,000
 
 Choose **Settings > Terminal theme** to switch between Relay Dark, Midnight Blue, and Ember. The choice is saved and applies to open panes that use the default palette. A profile's `color_scheme` takes precedence. In a GNU/Linux shell, run `ls -l --color=auto` to see file-type colors and permission strings. Terminal programs supply their own color codes.
 
-Choose **Settings > Terminal font** to change the font in all open terminal panes. Relay remembers the selection and adjusts the grid to the chosen font. It bundles Cascadia Mono and Cascadia Mono NF 2407.24, JetBrains Mono NL 2.304, Hack 3.003, and Iosevka Fixed 34.9.2. Cascadia Mono is the default. The bundled fonts and their copyright notices are covered by [LICENSE-FONTS](LICENSE-FONTS).
+Choose **Settings > Terminal font** to change the font in all open terminal panes. Relay remembers the selection and adjusts the grid to the chosen font. It bundles the regular faces of Cascadia Mono 2407.24, JetBrains Mono 2.304, Hack 3.003, and Iosevka Fixed 34.9.2. Cascadia Mono is the default. The bundled fonts and their copyright notices are covered by [LICENSE-FONTS](LICENSE-FONTS).
 
 In the SFTP browser, blue icons mark folders, purple marks symbolic links, and green marks executable files. Symbolic permissions such as `rwxr-xr-x` appear next to each entry when the server supplies them. Amber highlights group or other write access and set-ID permissions.
 

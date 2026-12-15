@@ -298,6 +298,7 @@ fn paint_row(
         }
     }
 
+    let ignored_font_styles = CellFlags::BOLD | CellFlags::ITALIC;
     let mut column = 0;
     while let Some(cell) = cells.get(column).copied() {
         let start = column;
@@ -312,7 +313,8 @@ fn paint_row(
                 if !next.character.is_ascii()
                     || next.combining[0] != '\0'
                     || next.foreground != cell.foreground
-                    || next.flags != cell.flags
+                    || next.flags.difference(ignored_font_styles)
+                        != cell.flags.difference(ignored_font_styles)
                 {
                     break;
                 }
@@ -323,17 +325,10 @@ fn paint_row(
                 text.truncate(text.trim_end_matches(' ').len());
             }
         }
-        let mut font = base_font.clone();
-        if cell.flags.contains(CellFlags::BOLD) {
-            font.weight = FontWeight::BOLD;
-        }
-        if cell.flags.contains(CellFlags::ITALIC) {
-            font.style = FontStyle::Italic;
-        }
         let color = rgb(cell.foreground).into();
         let run = TextRun {
             len: text.len(),
-            font,
+            font: base_font.clone(),
             color,
             background_color: None,
             underline: cell

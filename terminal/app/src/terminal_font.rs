@@ -7,19 +7,18 @@ pub const FONT_SIZE: Pixels = px(14.);
 #[serde(rename_all = "snake_case")]
 pub enum TerminalFont {
     #[default]
-    #[serde(alias = "consolas")]
+    #[serde(alias = "consolas", alias = "cascadia_mono_nf")]
     CascadiaMono,
-    CascadiaMonoNf,
-    JetBrainsMonoNl,
+    #[serde(alias = "jet_brains_mono_nl", alias = "jetbrains_mono_nl")]
+    JetBrainsMono,
     Hack,
     IosevkaFixed,
 }
 
 impl TerminalFont {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::CascadiaMono,
-        Self::CascadiaMonoNf,
-        Self::JetBrainsMonoNl,
+        Self::JetBrainsMono,
         Self::Hack,
         Self::IosevkaFixed,
     ];
@@ -27,37 +26,20 @@ impl TerminalFont {
     pub fn family(self) -> &'static str {
         match self {
             Self::CascadiaMono => "Cascadia Mono",
-            Self::CascadiaMonoNf => "Cascadia Mono NF",
-            Self::JetBrainsMonoNl => "JetBrains Mono NL",
+            Self::JetBrainsMono => "JetBrains Mono",
             Self::Hack => "Hack",
             Self::IosevkaFixed => "Iosevka Fixed",
         }
     }
 
-    fn faces(self) -> &'static [&'static [u8]] {
-        macro_rules! faces {
-            ($directory:literal) => {
-                &[
-                    include_bytes!(concat!("../assets/fonts/", $directory, "/Regular.ttf")),
-                    include_bytes!(concat!("../assets/fonts/", $directory, "/Bold.ttf")),
-                    include_bytes!(concat!("../assets/fonts/", $directory, "/Italic.ttf")),
-                    include_bytes!(concat!("../assets/fonts/", $directory, "/BoldItalic.ttf")),
-                ]
-            };
-        }
-
+    fn regular_face(self) -> Option<&'static [u8]> {
         match self {
-            Self::CascadiaMono => &[
-                include_bytes!("../assets/fonts/cascadia-mono/Regular.ttf"),
-                include_bytes!("../assets/fonts/cascadia-mono/Italic.ttf"),
-            ],
-            Self::CascadiaMonoNf => &[
-                include_bytes!("../assets/fonts/cascadia-mono-nf/Regular.ttf"),
-                include_bytes!("../assets/fonts/cascadia-mono-nf/Italic.ttf"),
-            ],
-            Self::JetBrainsMonoNl => faces!("jetbrains-mono-nl"),
-            Self::Hack => faces!("hack"),
-            Self::IosevkaFixed => &[],
+            Self::CascadiaMono => Some(include_bytes!("../assets/fonts/cascadia-mono/Regular.ttf")),
+            Self::JetBrainsMono => {
+                Some(include_bytes!("../assets/fonts/jetbrains-mono/Regular.ttf"))
+            }
+            Self::Hack => Some(include_bytes!("../assets/fonts/hack/Regular.ttf")),
+            Self::IosevkaFixed => None,
         }
     }
 }
@@ -85,8 +67,8 @@ impl Default for TerminalTypography {
 impl TerminalTypography {
     pub fn register_fonts(cx: &App) -> Result<()> {
         let fonts = TerminalFont::ALL
-            .iter()
-            .flat_map(|choice| choice.faces().iter().copied())
+            .into_iter()
+            .filter_map(TerminalFont::regular_face)
             .map(Cow::Borrowed)
             .collect();
         cx.text_system().add_fonts(fonts)
@@ -98,23 +80,13 @@ impl TerminalTypography {
 
     pub fn measure(choice: TerminalFont, cx: &mut App) -> Result<Self> {
         if choice == TerminalFont::IosevkaFixed && cx.try_global::<IosevkaRegistered>().is_none() {
-            let compressed: [&[u8]; 4] = [
-                include_bytes!("../assets/fonts/iosevka-fixed/Regular.ttf.deflate"),
-                include_bytes!("../assets/fonts/iosevka-fixed/Bold.ttf.deflate"),
-                include_bytes!("../assets/fonts/iosevka-fixed/Italic.ttf.deflate"),
-                include_bytes!("../assets/fonts/iosevka-fixed/BoldItalic.ttf.deflate"),
-            ];
-            let fonts = compressed
-                .into_iter()
-                .map(|data| {
-                    miniz_oxide::inflate::decompress_to_vec_with_limit(data, 12 * 1024 * 1024)
-                        .map(Cow::Owned)
-                        .map_err(|error| {
-                            std::io::Error::other(format!("Invalid Iosevka font: {error:?}"))
-                        })
-                })
-                .collect::<std::io::Result<_>>()?;
-            cx.text_system().add_fonts(fonts)?;
+            let compressed = include_bytes!("../assets/fonts/iosevka-fixed/Regular.ttf.deflate");
+            let font =
+                miniz_oxide::inflate::decompress_to_vec_with_limit(compressed, 12 * 1024 * 1024)
+                    .map_err(|error| {
+                        std::io::Error::other(format!("Invalid Iosevka font: {error:?}"))
+                    })?;
+            cx.text_system().add_fonts(vec![Cow::Owned(font)])?;
             cx.set_global(IosevkaRegistered);
         }
         let text = cx.text_system();
@@ -140,8 +112,17 @@ mod tests {
 
     #[test]
     fn migrated_font_preference_uses_cascadia_mono() {
-        let font = serde_json::from_str::<TerminalFont>(r#""consolas""#).unwrap();
-        assert_eq!(font, TerminalFont::CascadiaMono);
-        assert_eq!(serde_json::to_string(&font).unwrap(), r#""cascadia_mono""#);
+        for saved in [r#""consolas""#, r#""cascadia_mono_nf""#] {
+            let font = serde_json::from_str::<TerminalFont>(saved).unwrap();
+            assert_eq!(font, TerminalFont::CascadiaMono);
+            assert_eq!(serde_json::to_string(&font).unwrap(), r#""cascadia_mono""#);
+        }
+    }
+
+    #[test]
+    fn migrated_jetbrains_preference_uses_regular_family() {
+        let font = serde_json::from_str::<TerminalFont>(r#""jet_brains_mono_nl""#).unwrap();
+        assert_eq!(font, TerminalFont::JetBrainsMono);
+        assert_eq!(font.family(), "JetBrains Mono");
     }
 }
