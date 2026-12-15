@@ -1144,10 +1144,7 @@ impl Workspace {
             let split = split.clone();
             menu = menu.item(
                 PopupMenuItem::new(profile.name.clone())
-                    .when_some(
-                        appearance::profile_icon(&profile.transport),
-                        PopupMenuItem::icon,
-                    )
+                    .icon(appearance::profile_icon(&profile.transport))
                     .on_click(move |_, window, cx| {
                         let _ = workspace.update(cx, |workspace, cx| {
                             if let Some((_, Some(focus))) = &split {
@@ -1280,9 +1277,10 @@ impl Workspace {
                     .when(disconnected, |tab| {
                         tab.child(div().size(px(5.)).flex_none().rounded_full().bg(accent))
                     })
-                    .children(
+                    .child(
                         appearance::profile_icon(&tab.profile.transport)
-                            .map(|icon| icon.size(px(13.)).flex_none()),
+                            .size(px(13.))
+                            .flex_none(),
                     )
                     .child(div().min_w_0().truncate().child(tab.profile.name.clone()))
                     .child(
@@ -1515,7 +1513,7 @@ impl Workspace {
                                                     let target = startup.clone();
                                                     menu = menu.item(
                                                         PopupMenuItem::new(profile.name.clone())
-                                                            .when_some(appearance::profile_icon(&profile.transport), PopupMenuItem::icon)
+                                                            .icon(appearance::profile_icon(&profile.transport))
                                                             .checked(selected)
                                                             .on_click(move |_, window, cx| {
                                                                 let _ = target.update(
@@ -1629,7 +1627,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .justify_start()
-                    .when_some(appearance::profile_icon(&profile.transport), Button::icon)
+                    .icon(appearance::profile_icon(&profile.transport))
                     .label(profile.name.clone())
                     .tooltip("Open in a new tab")
                     .on_click(cx.listener(move |workspace, _, window, cx| {

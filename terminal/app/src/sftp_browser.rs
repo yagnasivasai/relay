@@ -1281,16 +1281,18 @@ impl Render for SftpBrowser {
                 panel = panel.child(Input::new(&self.input).small());
             }
             let query = self.filter.read(cx).value().trim().to_lowercase();
-            let matching: Vec<_> = directory
-                .entries
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| {
-                    (query.is_empty() || entry.name.to_lowercase().contains(&query))
-                        .then_some(index)
-                })
-                .collect();
-            if matching.is_empty() {
+            let matching = (!query.is_empty()).then(|| {
+                directory
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, entry)| {
+                        entry.name.to_lowercase().contains(&query).then_some(index)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let item_count = matching.as_ref().map_or(directory.entries.len(), Vec::len);
+            if item_count == 0 {
                 panel = panel.child(
                     div()
                         .px_2()
@@ -1305,14 +1307,14 @@ impl Render for SftpBrowser {
                 );
             } else {
                 let browser = cx.entity();
-                let list = uniform_list("sftp-list", matching.len(), move |range, _, cx| {
+                let list = uniform_list("sftp-list", item_count, move |range, _, cx| {
                     browser.update(cx, |browser, cx| {
                         let Some(directory) = browser.directory.as_ref() else {
                             return Vec::new();
                         };
-                        matching[range]
-                            .iter()
-                            .filter_map(|&index| {
+                        range
+                            .filter_map(|item| {
+                                let index = matching.as_ref().map_or(item, |indices| indices[item]);
                                 let entry = directory.entries.get(index)?;
                                 Some(browser.entry_row(index, entry, &directory.path, cx))
                             })

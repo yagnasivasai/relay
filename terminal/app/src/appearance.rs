@@ -27,10 +27,8 @@ gpui_kit::assets::icon_assets!(
         Folder,
         FolderPlus,
         FolderUp,
-        GitBranch,
         KeyRound,
         Link,
-        Lock,
         MonitorCloud,
         Pencil,
         SquareTerminal,
@@ -117,7 +115,6 @@ pub fn install(cx: &mut App) {
 #[serde(rename_all = "snake_case")]
 pub enum TerminalTheme {
     #[default]
-    #[serde(alias = "relay", alias = "midnight", alias = "ember")]
     DraculaDefault,
     GitHubDark,
     GruvboxLight,
@@ -226,15 +223,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn removed_theme_preferences_load_dracula() {
-        for saved in [r#""relay""#, r#""midnight""#, r#""ember""#] {
-            let theme: TerminalTheme = serde_json::from_str(saved).unwrap();
-            assert_eq!(theme, TerminalTheme::default());
-            assert_eq!(theme, TerminalTheme::DraculaDefault);
-        }
-    }
-
-    #[test]
     fn ssh_and_ec2_icons_are_distinct_and_embedded() {
         let ssh = ssh_icon_path(false);
         let ec2 = ssh_icon_path(true);
@@ -246,7 +234,7 @@ mod tests {
     }
 }
 
-pub fn profile_icon(transport: &Transport) -> Option<Icon> {
+pub fn profile_icon(transport: &Transport) -> Icon {
     let path = match transport {
         Transport::Local { command, .. } => {
             let program = command
@@ -263,11 +251,9 @@ pub fn profile_icon(transport: &Transport) -> Option<Icon> {
         }
         Transport::Serial { .. } => "icons/usb.svg",
         Transport::Ssh(ssh) => {
-            return Some(ssh_icon(
-                ssh.ec2_key_pair || ssh.ec2_instance_connect.is_some(),
-            ));
+            ssh_icon_path(ssh.ec2_key_pair || ssh.ec2_instance_connect.is_some())
         }
         Transport::Telnet { .. } => "icons/ethernet-port.svg",
     };
-    Some(Icon::default().path(path))
+    Icon::default().path(path)
 }

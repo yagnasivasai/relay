@@ -867,10 +867,7 @@ impl TerminalView {
             .bg(cx.theme().sidebar)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .children(
-                crate::appearance::profile_icon(&self.profile.transport)
-                    .map(|icon| icon.size(px(12.))),
-            )
+            .child(crate::appearance::profile_icon(&self.profile.transport).size(px(12.)))
             .child(div().flex_1().min_w_0().truncate().child(connection))
             .when(self.sftp_visible, |bar| {
                 let sync = self

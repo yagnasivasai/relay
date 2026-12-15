@@ -30,6 +30,7 @@ pub struct Frame {
     pub viewport: Option<Viewport>,
     pub cells: Vec<DisplayCell>,
     pub bounds: Option<Bounds<Pixels>>,
+    paint_text: String,
     resizing: bool,
     requested_size: Option<(u16, u16)>,
     smoke_reported: bool,
@@ -294,7 +295,7 @@ fn paint_grid(
             };
             (background, foreground)
         });
-        let mut text = String::with_capacity(view.columns);
+        let text = &mut frame.paint_text;
         for (row, cells) in frame.cells.chunks_exact(view.columns).enumerate() {
             let index = row * view.columns;
             let y = bounds.origin.y + typography.cell.height * row as f32;
@@ -305,7 +306,7 @@ fn paint_grid(
                 cells,
                 &font,
                 typography,
-                &mut text,
+                text,
                 default_background,
                 index,
                 selection,
@@ -332,17 +333,21 @@ fn paint_row(
     // Keep selection visible on terminal content without coloring its empty padding.
     // The selection range itself still includes blank lines when copied.
     let selection = selection.filter(|&(start, end)| start < first + cells.len() && end >= first);
-    let text_end = selection.and_then(|_| {
-        cells.iter().rposition(|cell| {
+    let selection = selection.and_then(|(start, end)| {
+        let text_end = cells.iter().rposition(|cell| {
             cell.character != ' '
                 || cell.combining[0] != '\0'
                 || cell.background != default_background
                 || cell.flags.contains(CellFlags::UNDERLINE)
-        })
+        })?;
+        let start = start.saturating_sub(first);
+        let end = (end - first).min(text_end);
+        (start <= end).then_some(start..=end)
     });
     let is_selected = |column: usize| {
-        text_end.is_some_and(|end| column <= end)
-            && selection.is_some_and(|(start, end)| (start..=end).contains(&(first + column)))
+        selection
+            .as_ref()
+            .is_some_and(|range| range.contains(&column))
     };
     let background = |column: usize| {
         if is_selected(column) {
@@ -390,13 +395,13 @@ fn paint_row(
         text.clear();
         cell.append_text(text);
         let foreground_color = foreground(start);
+        let flags = cell.flags.difference(ignored_font_styles);
         if cell.character.is_ascii() && cell.combining[0] == '\0' {
             while let Some(next) = cells.get(column).copied() {
                 if !next.character.is_ascii()
                     || next.combining[0] != '\0'
                     || foreground(column) != foreground_color
-                    || next.flags.difference(ignored_font_styles)
-                        != cell.flags.difference(ignored_font_styles)
+                    || next.flags.difference(ignored_font_styles) != flags
                 {
                     break;
                 }

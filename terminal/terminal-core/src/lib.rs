@@ -524,6 +524,9 @@ impl Session {
         let columns = state.term.columns();
         let rows = state.term.screen_lines();
         let content = state.term.renderable_content();
+        let foreground_color = Color::Named(NamedColor::Foreground);
+        let background_color = Color::Named(NamedColor::Background);
+        let default_background = rgb(content.colors, background_color, &state.palette);
         let cursor_row = content.cursor.point.line.0 + content.display_offset as i32;
         let cursor = (content.cursor.shape != CursorShape::Hidden
             && (0..rows as i32).contains(&cursor_row))
@@ -533,13 +536,22 @@ impl Session {
             content.cursor.shape,
         ));
         if previous_revision != Some(state.revision) {
+            let default_foreground = rgb(content.colors, foreground_color, &state.palette);
             cells.clear();
             cells.reserve(columns * rows);
             for row in 0..rows {
                 let line = Line(row as i32 - content.display_offset as i32);
                 for cell in &state.term.grid()[line][..] {
-                    let mut foreground = rgb(content.colors, cell.fg, &state.palette);
-                    let mut background = rgb(content.colors, cell.bg, &state.palette);
+                    let mut foreground = if cell.fg == foreground_color {
+                        default_foreground
+                    } else {
+                        rgb(content.colors, cell.fg, &state.palette)
+                    };
+                    let mut background = if cell.bg == background_color {
+                        default_background
+                    } else {
+                        rgb(content.colors, cell.bg, &state.palette)
+                    };
                     if cell.flags.contains(CellFlags::INVERSE) {
                         std::mem::swap(&mut foreground, &mut background);
                     }
@@ -569,11 +581,7 @@ impl Session {
             history_size: state.term.grid().history_size(),
             ended: state.ended,
             mode: content.mode,
-            background: rgb(
-                content.colors,
-                Color::Named(NamedColor::Background),
-                &state.palette,
-            ),
+            background: default_background,
             selection_color: state.palette.selection,
             cursor_color: rgb(
                 content.colors,
