@@ -96,6 +96,7 @@ pub struct Palette {
     pub foreground: Option<u32>,
     pub background: Option<u32>,
     pub cursor: Option<u32>,
+    pub selection: Option<u32>,
     pub ansi: [Option<u32>; 16],
 }
 
@@ -143,6 +144,7 @@ pub struct Viewport {
     pub mode: TermMode,
     pub background: u32,
     pub cursor_color: u32,
+    pub selection_color: Option<u32>,
 }
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
@@ -572,6 +574,7 @@ impl Session {
                 Color::Named(NamedColor::Background),
                 &state.palette,
             ),
+            selection_color: state.palette.selection,
             cursor_color: rgb(
                 content.colors,
                 Color::Named(NamedColor::Cursor),

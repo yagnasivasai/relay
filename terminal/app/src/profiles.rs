@@ -846,7 +846,7 @@ impl Profile {
 
     pub fn palette(&self) -> gpui_kit::Result<relay_terminal_core::Palette> {
         let Some(path) = &self.color_scheme else {
-            return Ok(crate::appearance::palette());
+            return Ok(crate::appearance::TerminalTheme::default().palette());
         };
         let source = std::fs::read_to_string(path)?;
         let scheme: ColorScheme = match path.extension().and_then(|extension| extension.to_str()) {
