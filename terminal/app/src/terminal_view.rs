@@ -530,6 +530,24 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        let modifiers = &key.modifiers;
+        if !modifiers.platform && !modifiers.alt {
+            let copy_key = modifiers.control && !modifiers.shift && key.key == "c"
+                || modifiers.control && !modifiers.shift && key.key == "insert";
+            let paste_key = modifiers.control && !modifiers.shift && key.key == "v"
+                || modifiers.shift && !modifiers.control && key.key == "insert";
+            if copy_key && self.selected_range().is_some() {
+                self.copy_selection(cx);
+                self.set_selection(None, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if paste_key {
+                self.paste_clipboard(cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         if key.modifiers.platform
             || key.modifiers.alt
             || key.modifiers.control && key.modifiers.shift
@@ -605,6 +623,12 @@ impl TerminalView {
     }
 
     fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
+    }
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(cx);
+    }
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let Some((start, end)) = self.selected_range() else {
             return;
         };
@@ -631,7 +655,7 @@ impl TerminalView {
         }
     }
 
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
             if self.mode().contains(TermMode::BRACKETED_PASTE) {
@@ -946,6 +970,20 @@ impl Render for TerminalView {
                     view.set_selection(None, cx);
                     view.selection_anchor = view.cell_at(event.position);
                     cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                    view.focus.focus(window, cx);
+                    view.reset_cursor_blink();
+                    if view.selected_range().is_some() {
+                        view.copy_selection(cx);
+                        view.set_selection(None, cx);
+                    } else {
+                        view.paste_clipboard(cx);
+                    }
+                    cx.stop_propagation();
                 }),
             )
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
