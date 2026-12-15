@@ -26,7 +26,7 @@ On Windows, the smoke run prints the Direct3D 11 adapter selected by GPUI and wh
 
 Relay uses a dark theme, Cascadia Mono, and GPUI Kit icons. Tabs share one top strip, and splits stay inside the active tab. Set a profile's color_scheme to override its terminal palette.
 
-The app opens **cmd** (Command Prompt) by default. A single click focuses the pane and clears any selection. Drag across cells to select text, then use **Ctrl+Shift+C** to copy or **Ctrl+Shift+V** to paste. The cursor blinks by default in the focused pane of the active window and reappears immediately when you type. Terminal programs can request a steady cursor or change its shape.
+The app opens **cmd** (Command Prompt) by default. A single click focuses the pane and clears any selection. Double-click a word or filename to select it, or drag across cells to select a range. Use **Ctrl+Shift+C** to copy or **Ctrl+Shift+V** to paste. The cursor blinks by default in the focused pane of the active window and reappears immediately when you type. Terminal programs can request a steady cursor or change its shape.
 
 **Ctrl+F** or **Ctrl+Shift+F** opens scrollback search. **Enter** goes to the newest matching row, and **Esc** returns focus to the terminal. The wheel scrolls history. **Ctrl+Shift+W** closes the current tab, and **Ctrl+Shift+Q** quits.
 

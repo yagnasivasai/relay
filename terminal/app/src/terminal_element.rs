@@ -171,17 +171,17 @@ pub struct TerminalGrid {
 }
 
 impl Render for TerminalGrid {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.frame.clone();
         let selection = self.selection;
-        let smoke = self.smoke;
+        let smoke = self.smoke.then(|| cx.entity().downgrade());
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 paint_grid(
                     &mut frame.borrow_mut(),
                     selection,
-                    smoke,
+                    smoke.as_ref(),
                     bounds,
                     window,
                     cx,
@@ -195,15 +195,15 @@ impl Render for TerminalGrid {
 fn paint_grid(
     frame: &mut Frame,
     selection: Option<(usize, usize)>,
-    smoke: bool,
+    smoke: Option<&WeakEntity<TerminalGrid>>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if smoke
+    if let Some(grid) = smoke
         && !frame.smoke_reported
         && let Some(view) = frame.viewport
-        && frame.cells.chunks_exact(view.columns).any(|row| {
+        && let Some(row) = frame.cells.chunks_exact(view.columns).position(|row| {
             row.iter()
                 .take(SMOKE_MARKER.len())
                 .map(|cell| cell.character)
@@ -211,7 +211,36 @@ fn paint_grid(
         })
     {
         frame.smoke_reported = true;
-        window.on_next_frame(|_, cx| {
+        let cell = frame.typography.cell;
+        let origin = grid_bounds(bounds).origin;
+        let position = point(
+            origin.x + cell.width * 0.5,
+            origin.y + cell.height * (row as f32 + 0.5),
+        );
+        let start = row * view.columns;
+        let expected = Some((start, start + SMOKE_MARKER.len() - 1));
+        let grid = grid.clone();
+        window.on_next_frame(move |window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::none(),
+                    click_count: 2,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            match grid.read_with(cx, |grid, _| grid.selection) {
+                Ok(selection) if selection == expected => {
+                    println!("GPUI double-click selected the ConPTY smoke marker");
+                }
+                result => {
+                    eprintln!("GPUI double-click selection failed: {result:?}");
+                    cx.quit();
+                    return;
+                }
+            }
             println!("GPUI painted the ConPTY smoke marker");
             cx.quit();
         });
