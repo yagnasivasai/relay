@@ -2820,6 +2820,8 @@ fn main() {
                                 window.on_next_frame(move |window, cx| {
                                     if !check_visible_active_tab(test_workspace.read(cx), window, wide) {
                                         eprintln!("GPUI wide workspace smoke failed");
+                                    } else {
+                                        println!("GPUI workspace smoke completed");
                                     }
                                     cx.quit();
                                 });
