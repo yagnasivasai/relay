@@ -820,7 +820,7 @@ impl SftpBrowser {
             .children(entry.permissions.map(|mode| {
                 div()
                     .flex_none()
-                    .font_family("Consolas")
+                    .font_family(crate::terminal_font::TerminalFont::CascadiaMono.family())
                     .text_xs()
                     .text_color(if mode & 0o6022 != 0 {
                         rgb(0xf0c580).into()

@@ -1,9 +1,8 @@
 use crate::appearance::TerminalTheme;
 use crate::profiles::{Profile, Transport};
 use crate::sftp_browser::SftpBrowser;
-use crate::terminal_element::{
-    CELL_WIDTH, Frame, ROW_HEIGHT, TerminalGrid, TerminalOverlay, grid_size,
-};
+use crate::terminal_element::{Frame, TerminalGrid, TerminalOverlay, grid_size};
+use crate::terminal_font::TerminalTypography;
 use crate::{ClosePane, CopySelection, DismissSearch, Find, Paste};
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable,
@@ -107,6 +106,7 @@ pub struct TerminalView {
     _prompt_task: Task<()>,
     _search_subscription: Subscription,
     _theme_subscription: Subscription,
+    _font_subscription: Subscription,
     applied_theme: TerminalTheme,
     search_task: Option<Task<()>>,
     scroll_queue: Option<ScrollQueue>,
@@ -132,9 +132,17 @@ impl TerminalView {
                 cx.notify();
             }
         });
+        let font_subscription = cx.observe_global::<TerminalTypography>(|view, cx| {
+            view.frame.borrow_mut().typography = TerminalTypography::current(cx);
+            view.selection_anchor = None;
+            view.scroll_remainder = 0.;
+            view.set_selection(None, cx);
+            App::notify(cx, view.grid.entity_id());
+            cx.notify();
+        });
         let (session_task, prompt_task) =
             Self::start_session(profile.clone(), smoke, geometry, window, cx);
-        let frame = Rc::new(RefCell::new(Frame::default()));
+        let frame = Rc::new(RefCell::new(Frame::new(TerminalTypography::current(cx))));
         let grid = cx.new(|_| TerminalGrid {
             frame: frame.clone(),
             selection: None,
@@ -167,6 +175,7 @@ impl TerminalView {
             ssh_prompt: None,
             _search_subscription: subscription,
             _theme_subscription: theme_subscription,
+            _font_subscription: font_subscription,
             applied_theme: TerminalTheme::default(),
             search_task: None,
             scroll_queue: None,
@@ -217,8 +226,10 @@ impl TerminalView {
             }
         });
         let executor = cx.background_executor().clone();
-        let initial_fallback =
-            grid_size(Bounds::new(point(px(0.), px(0.)), window.viewport_size()));
+        let initial_fallback = grid_size(
+            Bounds::new(point(px(0.), px(0.)), window.viewport_size()),
+            TerminalTypography::current(cx).cell,
+        );
         let sizing = executor.clone();
         let launch = executor.spawn(async move {
             let palette = profile.palette()?;
@@ -414,7 +425,7 @@ impl TerminalView {
         self.scroll_queue = None;
         self.scroll_remainder = 0.;
         self.session = None;
-        self.frame = Rc::default();
+        self.frame = Rc::new(RefCell::new(Frame::new(TerminalTypography::current(cx))));
         self.snapshot_dirty = false;
         self.snapshot_task = None;
         self.applied_theme = TerminalTheme::default();
@@ -600,8 +611,9 @@ impl TerminalView {
         let frame = self.frame.borrow();
         let viewport = frame.viewport?;
         let origin = frame.bounds?.origin;
-        let column = ((position.x - origin.x) / CELL_WIDTH) as usize;
-        let row = ((position.y - origin.y) / ROW_HEIGHT) as usize;
+        let cell = frame.typography.cell;
+        let column = ((position.x - origin.x) / cell.width) as usize;
+        let row = ((position.y - origin.y) / cell.height) as usize;
         Some(row.min(viewport.rows - 1) * viewport.columns + column.min(viewport.columns - 1))
     }
 
@@ -1005,7 +1017,9 @@ impl Render for TerminalView {
             )
             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                 let delta = match event.delta {
-                    ScrollDelta::Pixels(delta) => delta.y / ROW_HEIGHT,
+                    ScrollDelta::Pixels(delta) => {
+                        delta.y / view.frame.borrow().typography.cell.height
+                    }
                     ScrollDelta::Lines(delta) => delta.y,
                 };
                 let total = view.scroll_remainder + delta;
@@ -1033,11 +1047,12 @@ impl Render for TerminalView {
             );
         } else if matches!(self.profile.transport, Transport::Ssh(_)) {
             let initial_size = self.initial_size.clone();
+            let cell = self.frame.borrow().typography.cell;
             terminal = terminal.child(
                 canvas(
                     move |bounds, _, _| {
                         if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                            let _ = initial_size.force_send(grid_size(bounds));
+                            let _ = initial_size.force_send(grid_size(bounds, cell));
                         }
                     },
                     |_, (), _, _| {},

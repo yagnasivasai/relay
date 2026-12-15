@@ -24,7 +24,7 @@ cargo build --release --locked -p relay
 
 On Windows, the smoke run prints the Direct3D 11 adapter selected by GPUI and whether DXGI reports it as software-emulated.
 
-Relay uses a dark theme, Consolas, and GPUI Kit icons. Tabs share one top strip, and splits stay inside the active tab. Set a profile's color_scheme to override its terminal palette.
+Relay uses a dark theme, Cascadia Mono, and GPUI Kit icons. Tabs share one top strip, and splits stay inside the active tab. Set a profile's color_scheme to override its terminal palette.
 
 The app opens **cmd** (Command Prompt) by default. A single click focuses the pane and clears any selection. Drag across cells to select text, then use **Ctrl+Shift+C** to copy or **Ctrl+Shift+V** to paste. The cursor blinks by default in the focused pane of the active window and reappears immediately when you type. Terminal programs can request a steady cursor or change its shape.
 
@@ -98,6 +98,8 @@ baud_rate = 115200
 Local profiles can set `cwd` and `env`. All profiles can set `scrollback` (5,000 by default, up to 25,000) and `color_scheme`, a path relative to the profiles file. The color importer accepts a JSON or YAML scheme with `foreground`, `background`, 16 `colors`, and an optional `cursor`, using `#RRGGBB` values.
 
 Choose **Settings > Terminal theme** to switch between Relay Dark, Midnight Blue, and Ember. The choice is saved and applies to open panes that use the default palette. A profile's `color_scheme` takes precedence. In a GNU/Linux shell, run `ls -l --color=auto` to see file-type colors and permission strings. Terminal programs supply their own color codes.
+
+Choose **Settings > Terminal font** to change the font in all open terminal panes. Relay remembers the selection and adjusts the grid to the chosen font. It bundles Cascadia Mono and Cascadia Mono NF 2407.24, JetBrains Mono NL 2.304, Hack 3.003, and Iosevka Fixed 34.9.2. Cascadia Mono is the default. The bundled fonts and their copyright notices are covered by [LICENSE-FONTS](LICENSE-FONTS).
 
 In the SFTP browser, blue icons mark folders, purple marks symbolic links, and green marks executable files. Symbolic permissions such as `rwxr-xr-x` appear next to each entry when the server supplies them. Amber highlights group or other write access and set-ID permissions.
 

@@ -14,6 +14,7 @@ mod sftp_browser;
 pub mod sftp_menu;
 mod storage;
 mod terminal_element;
+mod terminal_font;
 mod terminal_view;
 
 use gpui_kit::base::Placement;
@@ -1431,6 +1432,30 @@ impl Workspace {
                                             }
                                             menu
                                         })
+                                        .submenu("Terminal font", window, cx, |mut menu, _, cx| {
+                                            use terminal_font::{TerminalFont, TerminalTypography};
+                                            let selected = TerminalTypography::current(cx).choice;
+                                            for choice in TerminalFont::ALL {
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(choice.family())
+                                                        .checked(choice == selected)
+                                                        .on_click(move |_, _, cx| {
+                                                            let result = TerminalTypography::measure(choice, cx)
+                                                                .and_then(|typography| {
+                                                                    let directory = storage::directory()?;
+                                                                    std::fs::create_dir_all(&directory)?;
+                                                                    write_json(&directory.join("terminal-font.json"), &choice)?;
+                                                                    cx.set_global(typography);
+                                                                    Ok(())
+                                                                });
+                                                            if let Err(error) = result {
+                                                                eprintln!("Could not change terminal font: {error}");
+                                                            }
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        })
                                         .submenu(
                                             "Default profile",
                                             window,
@@ -2106,6 +2131,25 @@ fn workspace_smoke_test(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::Result<()> {
+    for choice in terminal_font::TerminalFont::ALL {
+        let typography = terminal_font::TerminalTypography::measure(choice, cx)?;
+        let text = cx.text_system();
+        anyhow::ensure!(
+            text.all_font_names()
+                .iter()
+                .any(|name| name == choice.family()),
+            "Bundled terminal font was not registered: {}",
+            choice.family()
+        );
+        let id = text.resolve_font(&typography.font());
+        anyhow::ensure!(
+            text.em_advance(id, terminal_font::FONT_SIZE)? == typography.cell.width,
+            "Bundled terminal font is not monospaced: {}",
+            choice.family()
+        );
+    }
+    println!("GPUI loaded all five bundled terminal fonts");
+
     let profile = workspace.profiles.default_profile().clone();
     workspace.open(profile.clone(), None, window, cx);
     let second_shell = quick_shells()
@@ -2465,6 +2509,23 @@ fn main() {
                     })
             };
             cx.set_global(terminal_theme);
+            let terminal_font = if smoke || workspace_smoke {
+                terminal_font::TerminalFont::default()
+            } else {
+                preference_path("terminal-font.json")
+                    .and_then(|path| read_json(&path))
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not load terminal font preference: {error}");
+                        terminal_font::TerminalFont::default()
+                    })
+            };
+            let typography = terminal_font::TerminalTypography::register_fonts(cx)
+                .and_then(|()| terminal_font::TerminalTypography::measure(terminal_font, cx))
+                .unwrap_or_else(|error| {
+                    eprintln!("Could not initialize terminal fonts: {error}");
+                    terminal_font::TerminalTypography::default()
+                });
+            cx.set_global(typography);
             cx.bind_keys([
                 KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),

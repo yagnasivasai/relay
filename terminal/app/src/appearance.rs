@@ -4,10 +4,6 @@ use gpui_kit::{App, AssetSource, Global, Result, SharedString, px, rgb};
 use relay_terminal_core::Palette;
 use std::borrow::Cow;
 
-pub fn terminal_font() -> gpui_kit::Font {
-    gpui_kit::font("Consolas")
-}
-
 pub const TERMINAL_BACKGROUND: u32 = 0x16191f;
 pub const DISCONNECTED: u32 = 0xf29b9b;
 const FOREGROUND: u32 = 0xdce3ee;

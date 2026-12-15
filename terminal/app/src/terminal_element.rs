@@ -1,10 +1,8 @@
+use crate::terminal_font::{FONT_SIZE, TerminalTypography};
 use gpui_kit::*;
 use relay_terminal_core::{CellFlags, CursorShape, DisplayCell, Session, Viewport};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-pub const CELL_WIDTH: Pixels = px(8.4);
-pub const ROW_HEIGHT: Pixels = px(17.5);
-const FONT_SIZE: Pixels = px(14.);
 const HORIZONTAL_GUTTER: Pixels = px(5.);
 const VERTICAL_GUTTER: Pixels = px(2.);
 
@@ -16,11 +14,11 @@ fn grid_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         size(bounds.size.width - x * 2., bounds.size.height - y * 2.),
     )
 }
-pub(crate) fn grid_size(bounds: Bounds<Pixels>) -> relay_terminal_core::Size {
+pub(crate) fn grid_size(bounds: Bounds<Pixels>, cell: Size<Pixels>) -> relay_terminal_core::Size {
     let bounds = grid_bounds(bounds);
     relay_terminal_core::Size {
-        columns: ((bounds.size.width / CELL_WIDTH) as u16).clamp(2, 500),
-        rows: ((bounds.size.height / ROW_HEIGHT) as u16).clamp(1, 300),
+        columns: ((bounds.size.width / cell.width) as u16).clamp(2, 500),
+        rows: ((bounds.size.height / cell.height) as u16).clamp(1, 300),
     }
 }
 
@@ -28,6 +26,7 @@ pub const SMOKE_MARKER: &str = "__RELAY_GPUI_SMOKE__";
 
 #[derive(Default)]
 pub struct Frame {
+    pub typography: TerminalTypography,
     pub viewport: Option<Viewport>,
     pub cells: Vec<DisplayCell>,
     pub bounds: Option<Bounds<Pixels>>,
@@ -37,6 +36,13 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub fn new(typography: TerminalTypography) -> Self {
+        Self {
+            typography,
+            ..Self::default()
+        }
+    }
+
     pub fn has_blinking_cursor(&self) -> bool {
         self.viewport
             .is_some_and(|view| view.cursor.is_some() && view.cursor_blinking && !view.ended)
@@ -85,7 +91,7 @@ impl Element for TerminalOverlay {
         cx: &mut App,
     ) {
         let mut frame = self.frame.borrow_mut();
-        let size = grid_size(bounds);
+        let size = grid_size(bounds, frame.typography.cell);
         let bounds = grid_bounds(bounds);
         frame.bounds = Some(bounds);
         let desired = (size.columns, size.rows);
@@ -130,24 +136,26 @@ impl Element for TerminalOverlay {
         window: &mut Window,
         _: &mut App,
     ) {
-        let Some(view) = self.frame.borrow().viewport else {
+        let frame = self.frame.borrow();
+        let Some(view) = frame.viewport else {
             return;
         };
+        let cell = frame.typography.cell;
         if let Some((row, col, shape)) = view.cursor
             && (self.cursor_visible || !view.cursor_blinking)
         {
             let grid = grid_bounds(bounds);
             let origin = point(
-                grid.origin.x + CELL_WIDTH * col as f32,
-                grid.origin.y + ROW_HEIGHT * row as f32,
+                grid.origin.x + cell.width * col as f32,
+                grid.origin.y + cell.height * row as f32,
             );
             let cursor = match shape {
-                CursorShape::Beam => Bounds::new(origin, size(px(2.), ROW_HEIGHT)),
+                CursorShape::Beam => Bounds::new(origin, size(px(2.), cell.height)),
                 CursorShape::Underline => Bounds::new(
-                    point(origin.x, origin.y + ROW_HEIGHT - px(2.)),
-                    size(CELL_WIDTH, px(2.)),
+                    point(origin.x, origin.y + cell.height - px(2.)),
+                    size(cell.width, px(2.)),
                 ),
-                _ => Bounds::new(origin, size(CELL_WIDTH, ROW_HEIGHT)),
+                _ => Bounds::new(origin, cell),
             };
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 window.paint_quad(fill(cursor, rgba((view.cursor_color << 8) | 0x80)));
@@ -217,17 +225,19 @@ fn paint_grid(
         window.paint_quad(fill(bounds, rgb(default_background)));
         let bounds = grid_bounds(bounds);
         let Some(view) = frame.viewport else { return };
-        let font = crate::appearance::terminal_font();
+        let font = frame.typography.font();
+        let cell_size = frame.typography.cell;
         let mut text = String::with_capacity(view.columns);
         for (row, cells) in frame.cells.chunks_exact(view.columns).enumerate() {
             let index = row * view.columns;
-            let y = bounds.origin.y + ROW_HEIGHT * row as f32;
+            let y = bounds.origin.y + cell_size.height * row as f32;
             paint_row(
                 window,
                 cx,
                 point(bounds.origin.x, y),
                 cells,
                 &font,
+                cell_size,
                 &mut text,
                 default_background,
                 index,
@@ -243,6 +253,7 @@ fn paint_row(
     origin: Point<Pixels>,
     cells: &[DisplayCell],
     base_font: &Font,
+    cell_size: Size<Pixels>,
     text: &mut String,
     default_background: u32,
     first: usize,
@@ -279,8 +290,8 @@ fn paint_row(
         if color != default_background {
             window.paint_quad(fill(
                 Bounds::new(
-                    point(origin.x + CELL_WIDTH * start as f32, origin.y),
-                    size(CELL_WIDTH * (column - start) as f32, ROW_HEIGHT),
+                    point(origin.x + cell_size.width * start as f32, origin.y),
+                    size(cell_size.width * (column - start) as f32, cell_size.height),
                 ),
                 rgb(color),
             ));
@@ -339,11 +350,11 @@ fn paint_row(
             text.as_str().into(),
             FONT_SIZE,
             &[run],
-            text.is_ascii().then_some(CELL_WIDTH),
+            text.is_ascii().then_some(cell_size.width),
         );
         let _ = line.paint(
-            point(origin.x + CELL_WIDTH * start as f32, origin.y),
-            ROW_HEIGHT,
+            point(origin.x + cell_size.width * start as f32, origin.y),
+            cell_size.height,
             TextAlign::Left,
             None,
             window,
