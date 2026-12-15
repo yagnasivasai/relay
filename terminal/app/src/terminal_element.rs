@@ -1,4 +1,5 @@
 use crate::terminal_font::TerminalTypography;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use relay_terminal_core::{CellFlags, CursorShape, DisplayCell, Session, Viewport};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -274,14 +275,13 @@ fn paint_grid(
         });
     }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let default_background = frame
+        let background = frame
             .viewport
-            .map_or(crate::appearance::TERMINAL_BACKGROUND, |view| {
-                view.background
-            });
-        window.paint_quad(fill(bounds, rgb(default_background)));
+            .map_or(cx.theme().background, |view| rgb(view.background).into());
+        window.paint_quad(fill(bounds, background));
         let bounds = grid_bounds(bounds);
         let Some(view) = frame.viewport else { return };
+        let default_background = view.background;
         let typography = frame.typography;
         let font = typography.font();
         let selection_colors = view.selection_color.map(|background| {

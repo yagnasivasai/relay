@@ -97,7 +97,7 @@ baud_rate = 115200
 
 Local profiles can set `cwd` and `env`. All profiles can set `scrollback` (5,000 by default, up to 25,000) and `color_scheme`, a path relative to the profiles file. The color importer accepts a JSON or YAML scheme with `foreground`, `background`, 16 `colors`, and an optional `cursor`, using `#RRGGBB` values.
 
-Choose **Settings > Terminal theme** to switch between Dracula Default, GitHub Dark, Gruvbox Light, Miasma Default, and Tomorrow Default. Dracula Default is the default. Relay saves your choice and applies it to open panes that use the default palette. A profile's `color_scheme` takes precedence. In a GNU/Linux shell, run `ls -l --color=auto` to see file-type colors and permission strings. Terminal programs supply their own color codes.
+Choose **Settings > Terminal theme** to switch between Dracula Default, GitHub Dark, Gruvbox Light, Miasma Default, and Tomorrow Default. Dracula Default is the default. Relay saves your choice and applies it to the window bars and open panes that use the default palette. A profile's `color_scheme` takes precedence for its terminal text and background. In a GNU/Linux shell, run `ls -l --color=auto` to see file-type colors and permission strings. Terminal programs supply their own color codes.
 
 Choose **Settings > Terminal font** to change the font in all open terminal panes. Relay remembers the selection and adjusts the grid to the chosen font. It bundles the regular faces of Cascadia Mono 2407.24, JetBrains Mono 2.304, Hack 3.003, and Iosevka Fixed 34.9.2. Cascadia Mono is the default. The bundled fonts and their copyright notices are covered by [LICENSE-FONTS](LICENSE-FONTS).
 

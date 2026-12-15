@@ -4,16 +4,6 @@ use gpui_kit::{App, AssetSource, Global, Result, SharedString, px, rgb};
 use relay_terminal_core::Palette;
 use std::borrow::Cow;
 
-pub const TERMINAL_BACKGROUND: u32 = 0x16191f;
-pub const DISCONNECTED: u32 = 0xf29b9b;
-const FOREGROUND: u32 = 0xdce3ee;
-const BAR: u32 = 0x11151c;
-const SURFACE: u32 = 0x202631;
-const HOVER: u32 = 0x2a3443;
-const BORDER: u32 = 0x384455;
-const MUTED: u32 = 0xa6b3c4;
-const BLUE: u32 = 0x6fb3ff;
-
 pub const NEW_TAB: &str = "icons/plus.svg";
 
 gpui_kit::assets::icon_assets!(
@@ -75,40 +65,61 @@ impl AssetSource for Assets {
     }
 }
 
-pub fn install(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
+pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
+    let palette = choice.palette();
+    let background = gpui_kit::Hsla::from(rgb(palette.background.unwrap_or(0x282a36)));
+    let foreground = gpui_kit::Hsla::from(rgb(palette.foreground.unwrap_or(0xf8f8f2)));
+    let accent = gpui_kit::Hsla::from(rgb(palette.ansi[4].unwrap_or(0xbd93f9)));
+    let bar = background.blend(foreground.opacity(0.07));
+    let surface = background.blend(foreground.opacity(0.10));
+    let hover = background.blend(foreground.opacity(0.15));
+    let border = background.blend(foreground.opacity(0.24));
+    let muted = foreground.blend(background.opacity(0.20));
+    let mode = if background.l >= 0.5 {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
         let colors = &mut theme.colors;
-        colors.background = rgb(TERMINAL_BACKGROUND).into();
-        colors.foreground = rgb(FOREGROUND).into();
-        colors.title_bar = rgb(BAR).into();
-        colors.title_bar_border = rgb(BORDER).into();
-        colors.border = rgb(BORDER).into();
-        colors.input = rgb(BORDER).into();
-        colors.muted = rgb(SURFACE).into();
-        colors.muted_foreground = rgb(MUTED).into();
-        colors.accent = rgb(HOVER).into();
-        colors.accent_foreground = rgb(FOREGROUND).into();
-        colors.popover = rgb(SURFACE).into();
-        colors.popover_foreground = rgb(FOREGROUND).into();
-        colors.sidebar = rgb(SURFACE).into();
-        colors.sidebar_border = rgb(BORDER).into();
-        colors.sidebar_foreground = rgb(FOREGROUND).into();
-        colors.secondary = rgb(SURFACE).into();
-        colors.secondary_hover = rgb(HOVER).into();
-        colors.secondary_active = rgb(BORDER).into();
-        colors.secondary_foreground = rgb(FOREGROUND).into();
-        colors.primary = rgb(BLUE).into();
-        colors.primary_foreground = rgb(BAR).into();
-        colors.ring = rgb(BLUE).into();
-        colors.tab = rgb(BAR).into();
-        colors.tab_bar = rgb(BAR).into();
-        colors.tab_bar_segmented = rgb(BAR).into();
-        colors.tab_active = rgb(TERMINAL_BACKGROUND).into();
-        colors.tab_active_foreground = rgb(0xf1f1f1).into();
-        colors.tab_foreground = rgb(MUTED).into();
+        colors.background = background;
+        colors.foreground = foreground;
+        colors.title_bar = bar;
+        colors.title_bar_border = border;
+        colors.status_bar = bar;
+        colors.status_bar_border = border;
+        colors.border = border;
+        colors.input = border;
+        colors.muted = surface;
+        colors.muted_foreground = muted;
+        colors.accent = hover;
+        colors.accent_foreground = foreground;
+        colors.popover = surface;
+        colors.popover_foreground = foreground;
+        colors.sidebar = surface;
+        colors.sidebar_border = border;
+        colors.sidebar_foreground = foreground;
+        colors.secondary = surface;
+        colors.secondary_hover = hover;
+        colors.secondary_active = border;
+        colors.secondary_foreground = foreground;
+        colors.primary = accent;
+        colors.primary_foreground = if accent.l >= 0.5 {
+            rgb(0x101010).into()
+        } else {
+            rgb(0xffffff).into()
+        };
+        colors.ring = accent;
+        colors.tab = bar;
+        colors.tab_bar = bar;
+        colors.tab_bar_segmented = bar;
+        colors.tab_active = bar.blend(accent.opacity(0.20));
+        colors.tab_active_foreground = foreground;
+        colors.tab_foreground = muted;
         theme.radius = px(4.);
     });
+    cx.set_global(choice);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

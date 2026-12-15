@@ -863,8 +863,8 @@ impl TerminalView {
             .h(px(24.))
             .px_2()
             .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
+            .border_color(cx.theme().status_bar_border)
+            .bg(cx.theme().status_bar)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(crate::appearance::profile_icon(&self.profile.transport).size(px(12.)))
@@ -962,12 +962,12 @@ impl Render for TerminalView {
             .id("terminal-canvas")
             .key_context("Terminal")
             .track_focus(&self.focus)
-            .focus(|style| style.border_1().border_color(rgb(0x48546b)))
+            .focus(|style| style.border_1().border_color(cx.theme().ring))
             .border_1()
-            .border_color(rgb(crate::appearance::TERMINAL_BACKGROUND))
+            .border_color(cx.theme().background)
             .when(self.disconnected, |pane| {
-                pane.border_color(rgb(crate::appearance::DISCONNECTED))
-                    .focus(|style| style.border_color(rgb(crate::appearance::DISCONNECTED)))
+                pane.border_color(cx.theme().danger)
+                    .focus(|style| style.border_color(cx.theme().danger))
             })
             .size_full()
             .overflow_hidden()
@@ -1081,7 +1081,7 @@ impl Render for TerminalView {
         let mut pane = div()
             .relative()
             .size_full()
-            .bg(rgb(crate::appearance::TERMINAL_BACKGROUND))
+            .bg(cx.theme().background)
             .child(terminal)
             .children(self.scrollbar(cx));
         if self.ssh.is_some() {
@@ -1104,8 +1104,8 @@ impl Render for TerminalView {
                     .occlude()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0x363d4c))
-                    .bg(rgb(0x222733))
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover)
                     .shadow_sm()
                     .child(
                         Button::new("floating-sftp-toggle")
@@ -1144,8 +1144,8 @@ impl Render for TerminalView {
                             .occlude()
                             .rounded_lg()
                             .border_1()
-                            .border_color(rgb(0x2a2d37))
-                            .bg(rgb(0x181a1f))
+                            .border_color(cx.theme().sidebar_border)
+                            .bg(cx.theme().sidebar)
                             .p_1()
                             .shadow_lg()
                             .child(Input::new(&self.search)),
@@ -1269,8 +1269,8 @@ impl Render for TerminalView {
                         .max_w(relative(0.55))
                         .h_full()
                         .border_l_1()
-                        .border_color(rgb(0x2a2d37))
-                        .bg(rgb(0x181a1f))
+                        .border_color(cx.theme().sidebar_border)
+                        .bg(cx.theme().sidebar)
                         .child(browser.clone())
                         .child(
                             div()
@@ -1282,7 +1282,7 @@ impl Render for TerminalView {
                                 .w(px(4.))
                                 .occlude()
                                 .cursor_col_resize()
-                                .hover(|style| style.bg(rgb(0x48546b)))
+                                .hover(|style| style.bg(cx.theme().secondary_hover))
                                 .on_drag(width, move |width, _, window, cx| {
                                     cx.new(|_| SftpResize {
                                         width: *width,

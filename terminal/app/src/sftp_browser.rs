@@ -732,14 +732,24 @@ impl SftpBrowser {
         let name = entry.name.clone();
         let is_directory = entry.directory;
         let recursive = is_directory && !entry.symlink;
+        let dark = cx.theme().mode.is_dark();
         let (icon, kind_color) = if entry.symlink {
-            ("icons/link.svg", rgb(0xc9a7f2))
+            (
+                "icons/link.svg",
+                rgb(if dark { 0xc9a7f2 } else { 0x674094 }).into(),
+            )
         } else if is_directory {
-            ("icons/folder.svg", rgb(0x89c4ff))
+            (
+                "icons/folder.svg",
+                rgb(if dark { 0x89c4ff } else { 0x255d9a }).into(),
+            )
         } else if entry.file && entry.permissions.is_some_and(|mode| mode & 0o111 != 0) {
-            ("icons/file.svg", rgb(0xa6dc98))
+            (
+                "icons/file.svg",
+                rgb(if dark { 0xa6dc98 } else { 0x326b39 }).into(),
+            )
         } else {
-            ("icons/file.svg", rgb(0xc5cedb))
+            ("icons/file.svg", cx.theme().foreground)
         };
         let size = (entry.file && !entry.symlink).then(|| display_size(entry.bytes));
         let mut details = name.clone();
@@ -815,7 +825,7 @@ impl SftpBrowser {
             .flex()
             .items_center()
             .gap_1()
-            .hover(|style| style.bg(rgb(0x242730)))
+            .hover(|style| style.bg(cx.theme().secondary_hover))
             .child(div().min_w_0().flex_1().child(entry_name))
             .children(entry.permissions.map(|mode| {
                 div()
@@ -823,7 +833,7 @@ impl SftpBrowser {
                     .font_family(crate::terminal_font::TerminalFont::CascadiaMono.family())
                     .text_xs()
                     .text_color(if mode & 0o6022 != 0 {
-                        rgb(0xf0c580).into()
+                        rgb(if dark { 0xf0c580 } else { 0x805115 }).into()
                     } else {
                         cx.theme().muted_foreground
                     })
@@ -846,7 +856,7 @@ impl SftpBrowser {
                     .flex()
                     .items_center()
                     .rounded_sm()
-                    .bg(rgb(0x242730))
+                    .bg(cx.theme().secondary_hover)
                     .opacity(0.)
                     .group_hover("sftp-entry", |style| style.opacity(1.))
                     .when(regular || recursive, |row| {
@@ -970,7 +980,7 @@ impl Render for SftpBrowser {
             .size_full()
             .gap_1()
             .p_2()
-            .bg(rgb(0x181a1f))
+            .bg(cx.theme().sidebar)
             .drag_over::<ExternalPaths>(move |style, _, _, cx| {
                 if accepting_uploads {
                     style.bg(cx.theme().muted)

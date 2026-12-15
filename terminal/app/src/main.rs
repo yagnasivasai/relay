@@ -1214,7 +1214,7 @@ impl Workspace {
                 .and_then(|panel| panel.view().downcast::<TerminalView>().ok())
                 .is_some_and(|terminal| terminal.read(cx).is_disconnected());
             let accent = if disconnected {
-                rgb(appearance::DISCONNECTED).into()
+                cx.theme().danger
             } else {
                 cx.theme().ring
             };
@@ -1232,7 +1232,7 @@ impl Workspace {
                     .px_1()
                     .gap_1()
                     .border_r_1()
-                    .border_color(rgb(0x2a2d37))
+                    .border_color(cx.theme().title_bar_border)
                     .text_sm()
                     .cursor_pointer()
                     .tab_index(0)
@@ -1246,7 +1246,7 @@ impl Workspace {
                         cx.theme().tab_foreground
                     })
                     .when(active, |tab| {
-                        tab.bg(rgb(0x29374d)).child(
+                        tab.bg(cx.theme().tab_active).child(
                             div()
                                 .absolute()
                                 .left_0()
@@ -1312,7 +1312,7 @@ impl Workspace {
                 .tooltip(label)
                 .accessibility_label(label)
         };
-        TitleBar::new().h(px(30.)).pl_0().bg(rgb(0x20232b)).child(
+        TitleBar::new().h(px(30.)).pl_0().child(
             div()
                 .flex()
                 .items_center()
@@ -1427,7 +1427,7 @@ impl Workspace {
                                                             if let Err(error) = saved {
                                                                 eprintln!("Could not save terminal theme: {error}");
                                                             }
-                                                            cx.set_global(theme);
+                                                            appearance::apply_theme(theme, cx);
                                                         }),
                                                 );
                                             }
@@ -1619,7 +1619,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .rounded_md()
-            .bg(rgb(0x252830))
+            .bg(cx.theme().secondary)
             .child(
                 Button::new(SharedString::from(format!("connect-{}", profile.id)))
                     .ghost()
@@ -2158,6 +2158,26 @@ fn workspace_smoke_test(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::Result<()> {
+    let current_theme = *cx.global::<appearance::TerminalTheme>();
+    let dark_bar = cx.theme().title_bar;
+    let dark_status = cx.theme().status_bar;
+    appearance::apply_theme(appearance::TerminalTheme::TomorrowDefault, cx);
+    let light_bar = cx.theme().title_bar;
+    let light_status = cx.theme().status_bar;
+    let light_controls = !cx.theme().mode.is_dark() && cx.theme().foreground.l < light_bar.l;
+    appearance::apply_theme(appearance::TerminalTheme::GruvboxLight, cx);
+    let distinct_palette =
+        cx.theme().title_bar != light_bar && cx.theme().status_bar != light_status;
+    appearance::apply_theme(current_theme, cx);
+    anyhow::ensure!(
+        light_controls
+            && distinct_palette
+            && light_bar.l > dark_bar.l
+            && light_status.l > dark_status.l,
+        "Terminal theme must update the top and bottom bars and their contrast"
+    );
+    println!("GPUI terminal themes update the top and bottom bars");
+
     for choice in terminal_font::TerminalFont::ALL {
         let typography = terminal_font::TerminalTypography::measure(
             choice,
@@ -2539,7 +2559,6 @@ fn main() {
         .run(move |cx| {
             gpui_component::init(cx);
             sftp_menu::init(cx);
-            appearance::install(cx);
             let terminal_theme = if smoke || workspace_smoke {
                 appearance::TerminalTheme::default()
             } else {
@@ -2550,7 +2569,7 @@ fn main() {
                         appearance::TerminalTheme::default()
                     })
             };
-            cx.set_global(terminal_theme);
+            appearance::apply_theme(terminal_theme, cx);
             let terminal_font = if smoke || workspace_smoke {
                 terminal_font::TerminalFont::default()
             } else {
