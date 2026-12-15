@@ -1,4 +1,4 @@
-use crate::terminal_font::{FONT_SIZE, TerminalTypography};
+use crate::terminal_font::TerminalTypography;
 use gpui_kit::*;
 use relay_terminal_core::{CellFlags, CursorShape, DisplayCell, Session, Viewport};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -225,19 +225,19 @@ fn paint_grid(
         window.paint_quad(fill(bounds, rgb(default_background)));
         let bounds = grid_bounds(bounds);
         let Some(view) = frame.viewport else { return };
-        let font = frame.typography.font();
-        let cell_size = frame.typography.cell;
+        let typography = frame.typography;
+        let font = typography.font();
         let mut text = String::with_capacity(view.columns);
         for (row, cells) in frame.cells.chunks_exact(view.columns).enumerate() {
             let index = row * view.columns;
-            let y = bounds.origin.y + cell_size.height * row as f32;
+            let y = bounds.origin.y + typography.cell.height * row as f32;
             paint_row(
                 window,
                 cx,
                 point(bounds.origin.x, y),
                 cells,
                 &font,
-                cell_size,
+                typography,
                 &mut text,
                 default_background,
                 index,
@@ -253,12 +253,13 @@ fn paint_row(
     origin: Point<Pixels>,
     cells: &[DisplayCell],
     base_font: &Font,
-    cell_size: Size<Pixels>,
+    typography: TerminalTypography,
     text: &mut String,
     default_background: u32,
     first: usize,
     selection: Option<(usize, usize)>,
 ) {
+    let cell_size = typography.cell;
     // Keep selection visible on terminal content without coloring its empty padding.
     // The selection range itself still includes blank lines when copied.
     let selection = selection.filter(|&(start, end)| start < first + cells.len() && end >= first);
@@ -343,7 +344,7 @@ fn paint_row(
         };
         let line = window.text_system().shape_line(
             text.as_str().into(),
-            FONT_SIZE,
+            typography.font_size_px(),
             &[run],
             text.is_ascii().then_some(cell_size.width),
         );

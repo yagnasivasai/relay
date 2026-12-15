@@ -45,6 +45,9 @@ actions!(
     [
         CopySelection,
         Paste,
+        IncreaseTerminalFontSize,
+        DecreaseTerminalFontSize,
+        ResetTerminalFontSize,
         Find,
         DismissSearch,
         Quit,
@@ -1434,13 +1437,15 @@ impl Workspace {
                                         })
                                         .submenu("Terminal font", window, cx, |mut menu, _, cx| {
                                             use terminal_font::{TerminalFont, TerminalTypography};
-                                            let selected = TerminalTypography::current(cx).choice;
+                                            let current = TerminalTypography::current(cx);
                                             for choice in TerminalFont::ALL {
                                                 menu = menu.item(
                                                     PopupMenuItem::new(choice.family())
-                                                        .checked(choice == selected)
+                                                        .checked(choice == current.choice)
                                                         .on_click(move |_, _, cx| {
-                                                            let result = TerminalTypography::measure(choice, cx)
+                                                            let result = TerminalTypography::measure(
+                                                                choice, TerminalTypography::current(cx).font_size, cx,
+                                                            )
                                                                 .and_then(|typography| {
                                                                     let directory = storage::directory()?;
                                                                     std::fs::create_dir_all(&directory)?;
@@ -1455,6 +1460,30 @@ impl Workspace {
                                                 );
                                             }
                                             menu
+                                        })
+                                        .submenu("Terminal font size", window, cx, |menu, _, cx| {
+                                            use terminal_font::{
+                                                DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE,
+                                                TerminalTypography, set_font_size,
+                                            };
+                                            let current = TerminalTypography::current(cx).font_size;
+                                            let larger = (current + 1).min(MAX_FONT_SIZE);
+                                            let smaller = (current - 1).max(MIN_FONT_SIZE);
+                                            menu.item(
+                                                PopupMenuItem::new(format!("Increase to {larger} px"))
+                                                    .disabled(larger == current)
+                                                    .on_click(move |_, _, cx| set_font_size(larger, cx)),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!("Decrease to {smaller} px"))
+                                                    .disabled(smaller == current)
+                                                    .on_click(move |_, _, cx| set_font_size(smaller, cx)),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new("Reset to 14 px")
+                                                    .disabled(current == DEFAULT_FONT_SIZE)
+                                                    .on_click(|_, _, cx| set_font_size(DEFAULT_FONT_SIZE, cx)),
+                                            )
                                         })
                                         .submenu(
                                             "Default profile",
@@ -2132,7 +2161,11 @@ fn workspace_smoke_test(
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::Result<()> {
     for choice in terminal_font::TerminalFont::ALL {
-        let typography = terminal_font::TerminalTypography::measure(choice, cx)?;
+        let typography = terminal_font::TerminalTypography::measure(
+            choice,
+            terminal_font::DEFAULT_FONT_SIZE,
+            cx,
+        )?;
         let text = cx.text_system();
         anyhow::ensure!(
             text.all_font_names()
@@ -2143,12 +2176,23 @@ fn workspace_smoke_test(
         );
         let id = text.resolve_font(&typography.font());
         anyhow::ensure!(
-            text.em_advance(id, terminal_font::FONT_SIZE)? == typography.cell.width,
+            text.em_advance(id, typography.font_size_px())? == typography.cell.width,
             "Bundled terminal font is not monospaced: {}",
             choice.family()
         );
     }
     println!("GPUI loaded all four bundled terminal fonts");
+    let choice = terminal_font::TerminalFont::default();
+    let smaller = terminal_font::TerminalTypography::measure(choice, 0, cx)?;
+    let larger = terminal_font::TerminalTypography::measure(choice, u16::MAX, cx)?;
+    anyhow::ensure!(
+        smaller.font_size == terminal_font::MIN_FONT_SIZE
+            && larger.font_size == terminal_font::MAX_FONT_SIZE
+            && smaller.cell.width < larger.cell.width
+            && smaller.cell.height < larger.cell.height,
+        "Terminal font sizing must clamp to the supported range and resize the grid"
+    );
+    println!("GPUI terminal font size limits and cell metrics passed");
 
     let profile = workspace.profiles.default_profile().clone();
     workspace.open(profile.clone(), None, window, cx);
@@ -2519,8 +2563,19 @@ fn main() {
                         terminal_font::TerminalFont::default()
                     })
             };
+            let font_size = if smoke || workspace_smoke {
+                terminal_font::DEFAULT_FONT_SIZE
+            } else {
+                preference_path("terminal-font-size.json")
+                    .and_then(|path| read_json::<Option<u16>>(&path))
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not load terminal font size: {error}");
+                        None
+                    })
+                    .unwrap_or(terminal_font::DEFAULT_FONT_SIZE)
+            };
             let typography = terminal_font::TerminalTypography::register_fonts(cx)
-                .and_then(|()| terminal_font::TerminalTypography::measure(terminal_font, cx))
+                .and_then(|()| terminal_font::TerminalTypography::measure(terminal_font, font_size, cx))
                 .unwrap_or_else(|error| {
                     eprintln!("Could not initialize terminal fonts: {error}");
                     terminal_font::TerminalTypography::default()
@@ -2529,6 +2584,10 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),
+                KeyBinding::new("ctrl-=", IncreaseTerminalFontSize, Some("Terminal")),
+                KeyBinding::new("ctrl-+", IncreaseTerminalFontSize, Some("Terminal")),
+                KeyBinding::new("ctrl--", DecreaseTerminalFontSize, Some("Terminal")),
+                KeyBinding::new("ctrl-0", ResetTerminalFontSize, Some("Terminal")),
                 KeyBinding::new("ctrl-f", Find, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-f", Find, Some("Terminal")),
                 KeyBinding::new("escape", DismissSearch, Some("TerminalSearch")),

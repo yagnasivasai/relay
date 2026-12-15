@@ -1,7 +1,9 @@
 use gpui_kit::{App, Font, Global, Pixels, Result, Size, font, px, size};
 use std::borrow::Cow;
 
-pub const FONT_SIZE: Pixels = px(14.);
+pub const DEFAULT_FONT_SIZE: u16 = 14;
+pub const MIN_FONT_SIZE: u16 = 8;
+pub const MAX_FONT_SIZE: u16 = 36;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +49,7 @@ impl TerminalFont {
 #[derive(Clone, Copy)]
 pub struct TerminalTypography {
     pub choice: TerminalFont,
+    pub font_size: u16,
     pub cell: Size<Pixels>,
 }
 
@@ -59,6 +62,7 @@ impl Default for TerminalTypography {
     fn default() -> Self {
         Self {
             choice: TerminalFont::default(),
+            font_size: DEFAULT_FONT_SIZE,
             cell: size(px(8.4), px(17.5)),
         }
     }
@@ -78,7 +82,7 @@ impl TerminalTypography {
         cx.try_global::<Self>().copied().unwrap_or_default()
     }
 
-    pub fn measure(choice: TerminalFont, cx: &mut App) -> Result<Self> {
+    pub fn measure(choice: TerminalFont, font_size: u16, cx: &mut App) -> Result<Self> {
         if choice == TerminalFont::IosevkaFixed && cx.try_global::<IosevkaRegistered>().is_none() {
             let compressed = include_bytes!("../assets/fonts/iosevka-fixed/Regular.ttf.deflate");
             let font =
@@ -91,18 +95,47 @@ impl TerminalTypography {
         }
         let text = cx.text_system();
         let id = text.resolve_font(&font(choice.family()));
-        let width = text.ch_advance(id, FONT_SIZE)?;
+        let font_size = font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        let pixels = px(f32::from(font_size));
+        let width = text.ch_advance(id, pixels)?;
         anyhow::ensure!(width > px(0.), "Invalid terminal font advance");
-        let height =
-            (text.ascent(id, FONT_SIZE) + text.descent(id, FONT_SIZE)).max(FONT_SIZE * 1.25);
+        let height = (text.ascent(id, pixels) + text.descent(id, pixels)).max(pixels * 1.25);
         Ok(Self {
             choice,
+            font_size,
             cell: size(width, height),
         })
     }
 
+    pub fn font_size_px(self) -> Pixels {
+        px(f32::from(self.font_size))
+    }
+
     pub fn font(self) -> Font {
         font(self.choice.family())
+    }
+}
+
+pub fn set_font_size(requested: u16, cx: &mut App) {
+    let current = TerminalTypography::current(cx);
+    let font_size = requested.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    if font_size == current.font_size {
+        return;
+    }
+    match TerminalTypography::measure(current.choice, font_size, cx) {
+        Ok(typography) => {
+            let saved = crate::storage::directory()
+                .map_err(Into::into)
+                .and_then(|directory| {
+                    std::fs::create_dir_all(&directory)?;
+                    crate::write_json(&directory.join("terminal-font-size.json"), &font_size)
+                });
+            if let Err(error) = saved {
+                eprintln!("Could not save terminal font size: {error}");
+            }
+            cx.set_global(typography);
+        }
+        Err(error) => eprintln!("Could not change terminal font size: {error}"),
     }
 }
 

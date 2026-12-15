@@ -2,8 +2,11 @@ use crate::appearance::TerminalTheme;
 use crate::profiles::{Profile, Transport};
 use crate::sftp_browser::SftpBrowser;
 use crate::terminal_element::{Frame, TerminalGrid, TerminalOverlay, grid_size};
-use crate::terminal_font::TerminalTypography;
-use crate::{ClosePane, CopySelection, DismissSearch, Find, Paste};
+use crate::terminal_font::{DEFAULT_FONT_SIZE, TerminalTypography, set_font_size};
+use crate::{
+    ClosePane, CopySelection, DecreaseTerminalFontSize, DismissSearch, Find,
+    IncreaseTerminalFontSize, Paste, ResetTerminalFontSize,
+};
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
@@ -968,6 +971,13 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_action(|_: &IncreaseTerminalFontSize, _, cx| {
+                set_font_size(TerminalTypography::current(cx).font_size + 1, cx);
+            })
+            .on_action(|_: &DecreaseTerminalFontSize, _, cx| {
+                set_font_size(TerminalTypography::current(cx).font_size - 1, cx);
+            })
+            .on_action(|_: &ResetTerminalFontSize, _, cx| set_font_size(DEFAULT_FONT_SIZE, cx))
             .on_action(cx.listener(|view, _: &Find, window, cx| {
                 view.search_open = true;
                 cx.notify();

@@ -101,6 +101,8 @@ Choose **Settings > Terminal theme** to switch between Relay Dark, Midnight Blue
 
 Choose **Settings > Terminal font** to change the font in all open terminal panes. Relay remembers the selection and adjusts the grid to the chosen font. It bundles the regular faces of Cascadia Mono 2407.24, JetBrains Mono 2.304, Hack 3.003, and Iosevka Fixed 34.9.2. Cascadia Mono is the default. The bundled fonts and their copyright notices are covered by [LICENSE-FONTS](LICENSE-FONTS).
 
+Choose **Settings > Terminal font size**, or press **Ctrl+=** to grow the text and **Ctrl+-** to shrink it while a terminal has focus. **Ctrl+0** resets the font size to 14 px. Relay saves the size and applies it to all open panes.
+
 In the SFTP browser, blue icons mark folders, purple marks symbolic links, and green marks executable files. Symbolic permissions such as `rwxr-xr-x` appear next to each entry when the server supplies them. Amber highlights group or other write access and set-ID permissions.
 
 Open **Connections > Add connection > SSH login** to save a host, port, username, and verification settings. **Edit login** updates saved connection settings. **Remove login** removes the managed profile and its saved credential after confirmation. Managed logins are stored in `%LOCALAPPDATA%/Relay/ssh-logins.toml`. Relay migrates existing logins and trusted host keys on startup. Previously saved passwords remain available through Windows Credential Manager. Profiles loaded with `--profiles` remain separate.
