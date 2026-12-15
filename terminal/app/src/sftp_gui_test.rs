@@ -396,7 +396,7 @@ fn run_fixture(download: bool, embedded: bool) -> anyhow::Result<()> {
                     .iter()
                     .any(|action| action.label.as_ref() == "Fixture file action")
             );
-            crate::appearance::install(cx);
+            crate::appearance::apply_theme(crate::appearance::TerminalTheme::default(), cx);
             let target = std::rc::Rc::new(std::cell::OnceCell::new());
             let installed = target.clone();
             let embedded_browser = std::rc::Rc::new(std::cell::OnceCell::new());

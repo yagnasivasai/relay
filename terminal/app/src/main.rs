@@ -14,6 +14,7 @@ mod sftp_browser;
 pub mod sftp_menu;
 mod storage;
 mod terminal_element;
+mod terminal_font;
 mod terminal_view;
 
 use gpui_kit::base::Placement;
@@ -44,6 +45,9 @@ actions!(
     [
         CopySelection,
         Paste,
+        IncreaseTerminalFontSize,
+        DecreaseTerminalFontSize,
+        ResetTerminalFontSize,
         Find,
         DismissSearch,
         Quit,
@@ -1140,10 +1144,7 @@ impl Workspace {
             let split = split.clone();
             menu = menu.item(
                 PopupMenuItem::new(profile.name.clone())
-                    .when_some(
-                        appearance::profile_icon(&profile.transport),
-                        PopupMenuItem::icon,
-                    )
+                    .icon(appearance::profile_icon(&profile.transport))
                     .on_click(move |_, window, cx| {
                         let _ = workspace.update(cx, |workspace, cx| {
                             if let Some((_, Some(focus))) = &split {
@@ -1213,7 +1214,7 @@ impl Workspace {
                 .and_then(|panel| panel.view().downcast::<TerminalView>().ok())
                 .is_some_and(|terminal| terminal.read(cx).is_disconnected());
             let accent = if disconnected {
-                rgb(appearance::DISCONNECTED).into()
+                cx.theme().danger
             } else {
                 cx.theme().ring
             };
@@ -1231,7 +1232,7 @@ impl Workspace {
                     .px_1()
                     .gap_1()
                     .border_r_1()
-                    .border_color(rgb(0x2a2d37))
+                    .border_color(cx.theme().title_bar_border)
                     .text_sm()
                     .cursor_pointer()
                     .tab_index(0)
@@ -1245,7 +1246,7 @@ impl Workspace {
                         cx.theme().tab_foreground
                     })
                     .when(active, |tab| {
-                        tab.bg(rgb(0x29374d)).child(
+                        tab.bg(cx.theme().tab_active).child(
                             div()
                                 .absolute()
                                 .left_0()
@@ -1276,9 +1277,10 @@ impl Workspace {
                     .when(disconnected, |tab| {
                         tab.child(div().size(px(5.)).flex_none().rounded_full().bg(accent))
                     })
-                    .children(
+                    .child(
                         appearance::profile_icon(&tab.profile.transport)
-                            .map(|icon| icon.size(px(13.)).flex_none()),
+                            .size(px(13.))
+                            .flex_none(),
                     )
                     .child(div().min_w_0().truncate().child(tab.profile.name.clone()))
                     .child(
@@ -1310,7 +1312,7 @@ impl Workspace {
                 .tooltip(label)
                 .accessibility_label(label)
         };
-        TitleBar::new().h(px(30.)).pl_0().bg(rgb(0x20232b)).child(
+        TitleBar::new().h(px(30.)).pl_0().child(
             div()
                 .flex()
                 .items_center()
@@ -1425,11 +1427,61 @@ impl Workspace {
                                                             if let Err(error) = saved {
                                                                 eprintln!("Could not save terminal theme: {error}");
                                                             }
-                                                            cx.set_global(theme);
+                                                            appearance::apply_theme(theme, cx);
                                                         }),
                                                 );
                                             }
                                             menu
+                                        })
+                                        .submenu("Terminal font", window, cx, |mut menu, _, cx| {
+                                            use terminal_font::{TerminalFont, TerminalTypography};
+                                            let current = TerminalTypography::current(cx);
+                                            for choice in TerminalFont::ALL {
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(choice.family())
+                                                        .checked(choice == current.choice)
+                                                        .on_click(move |_, _, cx| {
+                                                            let result = TerminalTypography::measure(
+                                                                choice, TerminalTypography::current(cx).font_size, cx,
+                                                            )
+                                                                .and_then(|typography| {
+                                                                    let directory = storage::directory()?;
+                                                                    std::fs::create_dir_all(&directory)?;
+                                                                    write_json(&directory.join("terminal-font.json"), &choice)?;
+                                                                    cx.set_global(typography);
+                                                                    Ok(())
+                                                                });
+                                                            if let Err(error) = result {
+                                                                eprintln!("Could not change terminal font: {error}");
+                                                            }
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        })
+                                        .submenu("Terminal font size", window, cx, |menu, _, cx| {
+                                            use terminal_font::{
+                                                DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE,
+                                                TerminalTypography, set_font_size,
+                                            };
+                                            let current = TerminalTypography::current(cx).font_size;
+                                            let larger = (current + 1).min(MAX_FONT_SIZE);
+                                            let smaller = (current - 1).max(MIN_FONT_SIZE);
+                                            menu.item(
+                                                PopupMenuItem::new(format!("Increase to {larger} px"))
+                                                    .disabled(larger == current)
+                                                    .on_click(move |_, _, cx| set_font_size(larger, cx)),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!("Decrease to {smaller} px"))
+                                                    .disabled(smaller == current)
+                                                    .on_click(move |_, _, cx| set_font_size(smaller, cx)),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new("Reset to 14 px")
+                                                    .disabled(current == DEFAULT_FONT_SIZE)
+                                                    .on_click(|_, _, cx| set_font_size(DEFAULT_FONT_SIZE, cx)),
+                                            )
                                         })
                                         .submenu(
                                             "Default profile",
@@ -1461,7 +1513,7 @@ impl Workspace {
                                                     let target = startup.clone();
                                                     menu = menu.item(
                                                         PopupMenuItem::new(profile.name.clone())
-                                                            .when_some(appearance::profile_icon(&profile.transport), PopupMenuItem::icon)
+                                                            .icon(appearance::profile_icon(&profile.transport))
                                                             .checked(selected)
                                                             .on_click(move |_, window, cx| {
                                                                 let _ = target.update(
@@ -1567,7 +1619,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .rounded_md()
-            .bg(rgb(0x252830))
+            .bg(cx.theme().secondary)
             .child(
                 Button::new(SharedString::from(format!("connect-{}", profile.id)))
                     .ghost()
@@ -1575,7 +1627,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .justify_start()
-                    .when_some(appearance::profile_icon(&profile.transport), Button::icon)
+                    .icon(appearance::profile_icon(&profile.transport))
                     .label(profile.name.clone())
                     .tooltip("Open in a new tab")
                     .on_click(cx.listener(move |workspace, _, window, cx| {
@@ -2106,6 +2158,60 @@ fn workspace_smoke_test(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::Result<()> {
+    let current_theme = *cx.global::<appearance::TerminalTheme>();
+    let dark_bar = cx.theme().title_bar;
+    let dark_status = cx.theme().status_bar;
+    appearance::apply_theme(appearance::TerminalTheme::TomorrowDefault, cx);
+    let light_bar = cx.theme().title_bar;
+    let light_status = cx.theme().status_bar;
+    let light_controls = !cx.theme().mode.is_dark() && cx.theme().foreground.l < light_bar.l;
+    appearance::apply_theme(appearance::TerminalTheme::GruvboxLight, cx);
+    let distinct_palette =
+        cx.theme().title_bar != light_bar && cx.theme().status_bar != light_status;
+    appearance::apply_theme(current_theme, cx);
+    anyhow::ensure!(
+        light_controls
+            && distinct_palette
+            && light_bar.l > dark_bar.l
+            && light_status.l > dark_status.l,
+        "Terminal theme must update the top and bottom bars and their contrast"
+    );
+    println!("GPUI terminal themes update the top and bottom bars");
+
+    for choice in terminal_font::TerminalFont::ALL {
+        let typography = terminal_font::TerminalTypography::measure(
+            choice,
+            terminal_font::DEFAULT_FONT_SIZE,
+            cx,
+        )?;
+        let text = cx.text_system();
+        anyhow::ensure!(
+            text.all_font_names()
+                .iter()
+                .any(|name| name == choice.family()),
+            "Bundled terminal font was not registered: {}",
+            choice.family()
+        );
+        let id = text.resolve_font(&typography.font());
+        anyhow::ensure!(
+            text.em_advance(id, typography.font_size_px())? == typography.cell.width,
+            "Bundled terminal font is not monospaced: {}",
+            choice.family()
+        );
+    }
+    println!("GPUI loaded all four bundled terminal fonts");
+    let choice = terminal_font::TerminalFont::default();
+    let smaller = terminal_font::TerminalTypography::measure(choice, 0, cx)?;
+    let larger = terminal_font::TerminalTypography::measure(choice, u16::MAX, cx)?;
+    anyhow::ensure!(
+        smaller.font_size == terminal_font::MIN_FONT_SIZE
+            && larger.font_size == terminal_font::MAX_FONT_SIZE
+            && smaller.cell.width < larger.cell.width
+            && smaller.cell.height < larger.cell.height,
+        "Terminal font sizing must clamp to the supported range and resize the grid"
+    );
+    println!("GPUI terminal font size limits and cell metrics passed");
+
     let profile = workspace.profiles.default_profile().clone();
     workspace.open(profile.clone(), None, window, cx);
     let second_shell = quick_shells()
@@ -2453,7 +2559,6 @@ fn main() {
         .run(move |cx| {
             gpui_component::init(cx);
             sftp_menu::init(cx);
-            appearance::install(cx);
             let terminal_theme = if smoke || workspace_smoke {
                 appearance::TerminalTheme::default()
             } else {
@@ -2464,10 +2569,42 @@ fn main() {
                         appearance::TerminalTheme::default()
                     })
             };
-            cx.set_global(terminal_theme);
+            appearance::apply_theme(terminal_theme, cx);
+            let terminal_font = if smoke || workspace_smoke {
+                terminal_font::TerminalFont::default()
+            } else {
+                preference_path("terminal-font.json")
+                    .and_then(|path| read_json(&path))
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not load terminal font preference: {error}");
+                        terminal_font::TerminalFont::default()
+                    })
+            };
+            let font_size = if smoke || workspace_smoke {
+                terminal_font::DEFAULT_FONT_SIZE
+            } else {
+                preference_path("terminal-font-size.json")
+                    .and_then(|path| read_json::<Option<u16>>(&path))
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not load terminal font size: {error}");
+                        None
+                    })
+                    .unwrap_or(terminal_font::DEFAULT_FONT_SIZE)
+            };
+            let typography = terminal_font::TerminalTypography::register_fonts(cx)
+                .and_then(|()| terminal_font::TerminalTypography::measure(terminal_font, font_size, cx))
+                .unwrap_or_else(|error| {
+                    eprintln!("Could not initialize terminal fonts: {error}");
+                    terminal_font::TerminalTypography::default()
+                });
+            cx.set_global(typography);
             cx.bind_keys([
                 KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),
+                KeyBinding::new("ctrl-=", IncreaseTerminalFontSize, Some("Terminal")),
+                KeyBinding::new("ctrl-+", IncreaseTerminalFontSize, Some("Terminal")),
+                KeyBinding::new("ctrl--", DecreaseTerminalFontSize, Some("Terminal")),
+                KeyBinding::new("ctrl-0", ResetTerminalFontSize, Some("Terminal")),
                 KeyBinding::new("ctrl-f", Find, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-f", Find, Some("Terminal")),
                 KeyBinding::new("escape", DismissSearch, Some("TerminalSearch")),

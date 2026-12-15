@@ -4,21 +4,6 @@ use gpui_kit::{App, AssetSource, Global, Result, SharedString, px, rgb};
 use relay_terminal_core::Palette;
 use std::borrow::Cow;
 
-pub fn terminal_font() -> gpui_kit::Font {
-    gpui_kit::font("Consolas")
-}
-
-pub const TERMINAL_BACKGROUND: u32 = 0x16191f;
-pub const DISCONNECTED: u32 = 0xf29b9b;
-const FOREGROUND: u32 = 0xdce3ee;
-const CURSOR: u32 = 0xc2d8ee;
-const BAR: u32 = 0x11151c;
-const SURFACE: u32 = 0x202631;
-const HOVER: u32 = 0x2a3443;
-const BORDER: u32 = 0x384455;
-const MUTED: u32 = 0xa6b3c4;
-const BLUE: u32 = 0x6fb3ff;
-
 pub const NEW_TAB: &str = "icons/plus.svg";
 
 gpui_kit::assets::icon_assets!(
@@ -32,10 +17,8 @@ gpui_kit::assets::icon_assets!(
         Folder,
         FolderPlus,
         FolderUp,
-        GitBranch,
         KeyRound,
         Link,
-        Lock,
         MonitorCloud,
         Pencil,
         SquareTerminal,
@@ -82,96 +65,145 @@ impl AssetSource for Assets {
     }
 }
 
-pub fn install(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
+pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
+    let palette = choice.palette();
+    let background = gpui_kit::Hsla::from(rgb(palette.background.unwrap_or(0x282a36)));
+    let foreground = gpui_kit::Hsla::from(rgb(palette.foreground.unwrap_or(0xf8f8f2)));
+    let accent = gpui_kit::Hsla::from(rgb(palette.ansi[4].unwrap_or(0xbd93f9)));
+    let bar = background.blend(foreground.opacity(0.07));
+    let surface = background.blend(foreground.opacity(0.10));
+    let hover = background.blend(foreground.opacity(0.15));
+    let border = background.blend(foreground.opacity(0.24));
+    let muted = foreground.blend(background.opacity(0.20));
+    let mode = if background.l >= 0.5 {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
         let colors = &mut theme.colors;
-        colors.background = rgb(TERMINAL_BACKGROUND).into();
-        colors.foreground = rgb(FOREGROUND).into();
-        colors.title_bar = rgb(BAR).into();
-        colors.title_bar_border = rgb(BORDER).into();
-        colors.border = rgb(BORDER).into();
-        colors.input = rgb(BORDER).into();
-        colors.muted = rgb(SURFACE).into();
-        colors.muted_foreground = rgb(MUTED).into();
-        colors.accent = rgb(HOVER).into();
-        colors.accent_foreground = rgb(FOREGROUND).into();
-        colors.popover = rgb(SURFACE).into();
-        colors.popover_foreground = rgb(FOREGROUND).into();
-        colors.sidebar = rgb(SURFACE).into();
-        colors.sidebar_border = rgb(BORDER).into();
-        colors.sidebar_foreground = rgb(FOREGROUND).into();
-        colors.secondary = rgb(SURFACE).into();
-        colors.secondary_hover = rgb(HOVER).into();
-        colors.secondary_active = rgb(BORDER).into();
-        colors.secondary_foreground = rgb(FOREGROUND).into();
-        colors.primary = rgb(BLUE).into();
-        colors.primary_foreground = rgb(BAR).into();
-        colors.ring = rgb(BLUE).into();
-        colors.tab = rgb(BAR).into();
-        colors.tab_bar = rgb(BAR).into();
-        colors.tab_bar_segmented = rgb(BAR).into();
-        colors.tab_active = rgb(TERMINAL_BACKGROUND).into();
-        colors.tab_active_foreground = rgb(0xf1f1f1).into();
-        colors.tab_foreground = rgb(MUTED).into();
+        colors.background = background;
+        colors.foreground = foreground;
+        colors.title_bar = bar;
+        colors.title_bar_border = border;
+        colors.status_bar = bar;
+        colors.status_bar_border = border;
+        colors.border = border;
+        colors.input = border;
+        colors.muted = surface;
+        colors.muted_foreground = muted;
+        colors.accent = hover;
+        colors.accent_foreground = foreground;
+        colors.popover = surface;
+        colors.popover_foreground = foreground;
+        colors.sidebar = surface;
+        colors.sidebar_border = border;
+        colors.sidebar_foreground = foreground;
+        colors.secondary = surface;
+        colors.secondary_hover = hover;
+        colors.secondary_active = border;
+        colors.secondary_foreground = foreground;
+        colors.primary = accent;
+        colors.primary_foreground = if accent.l >= 0.5 {
+            rgb(0x101010).into()
+        } else {
+            rgb(0xffffff).into()
+        };
+        colors.ring = accent;
+        colors.tab = bar;
+        colors.tab_bar = bar;
+        colors.tab_bar_segmented = bar;
+        colors.tab_active = bar.blend(accent.opacity(0.20));
+        colors.tab_active_foreground = foreground;
+        colors.tab_foreground = muted;
         theme.radius = px(4.);
     });
-}
-
-pub fn palette() -> Palette {
-    Palette {
-        foreground: Some(FOREGROUND),
-        background: Some(TERMINAL_BACKGROUND),
-        cursor: Some(CURSOR),
-        ansi: [
-            0x1a202b, 0xe77783, 0x85be9c, 0xe2bd76, 0x74aff2, 0xc39ae4, 0x70c6ce, 0xd0d8e5,
-            0x64738b, 0xff9ca6, 0xa9e0b5, 0xffd99a, 0x9dcbff, 0xe1b6ff, 0xa0e7ed, 0xf3f6fc,
-        ]
-        .map(Some),
-    }
+    cx.set_global(choice);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalTheme {
     #[default]
-    Relay,
-    Midnight,
-    Ember,
+    DraculaDefault,
+    GitHubDark,
+    GruvboxLight,
+    MiasmaDefault,
+    TomorrowDefault,
 }
 
 impl Global for TerminalTheme {}
 
 impl TerminalTheme {
-    pub const ALL: [Self; 3] = [Self::Relay, Self::Midnight, Self::Ember];
+    pub const ALL: [Self; 5] = [
+        Self::DraculaDefault,
+        Self::GitHubDark,
+        Self::GruvboxLight,
+        Self::MiasmaDefault,
+        Self::TomorrowDefault,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Relay => "Relay Dark",
-            Self::Midnight => "Midnight Blue",
-            Self::Ember => "Ember",
+            Self::DraculaDefault => "Dracula Default",
+            Self::GitHubDark => "GitHub Dark",
+            Self::GruvboxLight => "Gruvbox Light",
+            Self::MiasmaDefault => "Miasma Default",
+            Self::TomorrowDefault => "Tomorrow Default",
         }
     }
 
     pub fn palette(self) -> Palette {
-        let (background, foreground, cursor, ansi) = match self {
-            Self::Relay => return palette(),
-            Self::Midnight => (
-                0x101725,
-                0xe1eafb,
-                0x8dd6ff,
+        let (background, foreground, cursor, selection, ansi) = match self {
+            Self::DraculaDefault => (
+                0x282a36,
+                0xf8f8f2,
+                0xff79c6,
+                Some(0x44475a),
                 [
-                    0x18243a, 0xf17892, 0x83d9ae, 0xf4cd7b, 0x74afff, 0xc1a3fa, 0x6ad6ed, 0xd3dff4,
-                    0x7289ae, 0xffa1b5, 0xabefc9, 0xffe3ad, 0xa4caff, 0xddc4ff, 0x9cecff, 0xf3f7ff,
+                    0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2,
+                    0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff,
                 ],
             ),
-            Self::Ember => (
-                0x201917,
-                0xf5e8d8,
-                0xffce8a,
+            Self::GitHubDark => (
+                0x010409,
+                0xe6edf3,
+                0xf78166,
+                Some(0x264f78),
                 [
-                    0x2e2320, 0xf38378, 0xa8cc80, 0xeec276, 0x8ab9ef, 0xdba2cf, 0x7ecfc1, 0xe6d4c1,
-                    0x927e70, 0xffa79d, 0xc5e5a3, 0xffdda2, 0xb3d4ff, 0xf3c3e9, 0xa7eadb, 0xfff4e7,
+                    0x484f58, 0xff7b72, 0x3fb950, 0xd29922, 0x58a6ff, 0xbc8cff, 0x39c5cf, 0xb1bac4,
+                    0x6e7681, 0xffa198, 0x56d364, 0xe3b341, 0x79c0ff, 0xd2a8ff, 0x56d4dd, 0xffffff,
+                ],
+            ),
+            Self::GruvboxLight => (
+                0xfbf1c7,
+                0x3c3836,
+                0xd65d0e,
+                Some(0x3c3836),
+                [
+                    0xfbf1c7, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
+                    0x928374, 0x9d0006, 0x79740e, 0xb57614, 0x076678, 0x8f3f71, 0x427b58, 0x3c3836,
+                ],
+            ),
+            Self::MiasmaDefault => (
+                0x222222,
+                0xc2c2b0,
+                0xb36d43,
+                Some(0xe5c47b),
+                [
+                    0x000000, 0x685742, 0x5f875f, 0xb36d43, 0x78824b, 0xbb7744, 0xc9a554, 0xd7c483,
+                    0x666666, 0x685742, 0x5f875f, 0xb36d43, 0x78824b, 0xbb7744, 0xc9a554, 0xd7c483,
+                ],
+            ),
+            Self::TomorrowDefault => (
+                0xffffff,
+                0x4d4d4c,
+                0xeab700,
+                Some(0xd6d6d6),
+                [
+                    0x000000, 0xc82829, 0x718c00, 0xeab700, 0x4271ae, 0x8959a8, 0x3e999f, 0xffffff,
+                    0x000000, 0xc82829, 0x718c00, 0xeab700, 0x4271ae, 0x8959a8, 0x3e999f, 0xffffff,
                 ],
             ),
         };
@@ -179,6 +211,7 @@ impl TerminalTheme {
             foreground: Some(foreground),
             background: Some(background),
             cursor: Some(cursor),
+            selection,
             ansi: ansi.map(Some),
         }
     }
@@ -212,7 +245,7 @@ mod tests {
     }
 }
 
-pub fn profile_icon(transport: &Transport) -> Option<Icon> {
+pub fn profile_icon(transport: &Transport) -> Icon {
     let path = match transport {
         Transport::Local { command, .. } => {
             let program = command
@@ -229,11 +262,9 @@ pub fn profile_icon(transport: &Transport) -> Option<Icon> {
         }
         Transport::Serial { .. } => "icons/usb.svg",
         Transport::Ssh(ssh) => {
-            return Some(ssh_icon(
-                ssh.ec2_key_pair || ssh.ec2_instance_connect.is_some(),
-            ));
+            ssh_icon_path(ssh.ec2_key_pair || ssh.ec2_instance_connect.is_some())
         }
         Transport::Telnet { .. } => "icons/ethernet-port.svg",
     };
-    Some(Icon::default().path(path))
+    Icon::default().path(path)
 }

@@ -1,10 +1,9 @@
+use crate::terminal_font::TerminalTypography;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use relay_terminal_core::{CellFlags, CursorShape, DisplayCell, Session, Viewport};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-pub const CELL_WIDTH: Pixels = px(8.4);
-pub const ROW_HEIGHT: Pixels = px(17.5);
-const FONT_SIZE: Pixels = px(14.);
 const HORIZONTAL_GUTTER: Pixels = px(5.);
 const VERTICAL_GUTTER: Pixels = px(2.);
 
@@ -16,11 +15,11 @@ fn grid_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         size(bounds.size.width - x * 2., bounds.size.height - y * 2.),
     )
 }
-pub(crate) fn grid_size(bounds: Bounds<Pixels>) -> relay_terminal_core::Size {
+pub(crate) fn grid_size(bounds: Bounds<Pixels>, cell: Size<Pixels>) -> relay_terminal_core::Size {
     let bounds = grid_bounds(bounds);
     relay_terminal_core::Size {
-        columns: ((bounds.size.width / CELL_WIDTH) as u16).clamp(2, 500),
-        rows: ((bounds.size.height / ROW_HEIGHT) as u16).clamp(1, 300),
+        columns: ((bounds.size.width / cell.width) as u16).clamp(2, 500),
+        rows: ((bounds.size.height / cell.height) as u16).clamp(1, 300),
     }
 }
 
@@ -28,18 +27,38 @@ pub const SMOKE_MARKER: &str = "__RELAY_GPUI_SMOKE__";
 
 #[derive(Default)]
 pub struct Frame {
+    pub typography: TerminalTypography,
     pub viewport: Option<Viewport>,
     pub cells: Vec<DisplayCell>,
     pub bounds: Option<Bounds<Pixels>>,
+    paint_text: String,
     resizing: bool,
     requested_size: Option<(u16, u16)>,
     smoke_reported: bool,
 }
 
 impl Frame {
+    pub fn new(typography: TerminalTypography) -> Self {
+        Self {
+            typography,
+            ..Self::default()
+        }
+    }
+
     pub fn has_blinking_cursor(&self) -> bool {
         self.viewport
             .is_some_and(|view| view.cursor.is_some() && view.cursor_blinking && !view.ended)
+    }
+
+    fn smoke_marker_row(&self) -> Option<usize> {
+        self.cells
+            .chunks_exact(self.viewport?.columns)
+            .position(|row| {
+                row.iter()
+                    .take(SMOKE_MARKER.len())
+                    .map(|cell| cell.character)
+                    .eq(SMOKE_MARKER.chars())
+            })
     }
 }
 
@@ -85,7 +104,7 @@ impl Element for TerminalOverlay {
         cx: &mut App,
     ) {
         let mut frame = self.frame.borrow_mut();
-        let size = grid_size(bounds);
+        let size = grid_size(bounds, frame.typography.cell);
         let bounds = grid_bounds(bounds);
         frame.bounds = Some(bounds);
         let desired = (size.columns, size.rows);
@@ -130,24 +149,26 @@ impl Element for TerminalOverlay {
         window: &mut Window,
         _: &mut App,
     ) {
-        let Some(view) = self.frame.borrow().viewport else {
+        let frame = self.frame.borrow();
+        let Some(view) = frame.viewport else {
             return;
         };
+        let cell = frame.typography.cell;
         if let Some((row, col, shape)) = view.cursor
             && (self.cursor_visible || !view.cursor_blinking)
         {
             let grid = grid_bounds(bounds);
             let origin = point(
-                grid.origin.x + CELL_WIDTH * col as f32,
-                grid.origin.y + ROW_HEIGHT * row as f32,
+                grid.origin.x + cell.width * col as f32,
+                grid.origin.y + cell.height * row as f32,
             );
             let cursor = match shape {
-                CursorShape::Beam => Bounds::new(origin, size(px(2.), ROW_HEIGHT)),
+                CursorShape::Beam => Bounds::new(origin, size(px(2.), cell.height)),
                 CursorShape::Underline => Bounds::new(
-                    point(origin.x, origin.y + ROW_HEIGHT - px(2.)),
-                    size(CELL_WIDTH, px(2.)),
+                    point(origin.x, origin.y + cell.height - px(2.)),
+                    size(cell.width, px(2.)),
                 ),
-                _ => Bounds::new(origin, size(CELL_WIDTH, ROW_HEIGHT)),
+                _ => Bounds::new(origin, cell),
             };
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 window.paint_quad(fill(cursor, rgba((view.cursor_color << 8) | 0x80)));
@@ -163,17 +184,17 @@ pub struct TerminalGrid {
 }
 
 impl Render for TerminalGrid {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.frame.clone();
         let selection = self.selection;
-        let smoke = self.smoke;
+        let smoke = self.smoke.then(|| cx.entity().downgrade());
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 paint_grid(
                     &mut frame.borrow_mut(),
                     selection,
-                    smoke,
+                    smoke.as_ref(),
                     bounds,
                     window,
                     cx,
@@ -187,51 +208,109 @@ impl Render for TerminalGrid {
 fn paint_grid(
     frame: &mut Frame,
     selection: Option<(usize, usize)>,
-    smoke: bool,
+    smoke: Option<&WeakEntity<TerminalGrid>>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if smoke
+    if let Some(grid) = smoke
         && !frame.smoke_reported
-        && let Some(view) = frame.viewport
-        && frame.cells.chunks_exact(view.columns).any(|row| {
-            row.iter()
-                .take(SMOKE_MARKER.len())
-                .map(|cell| cell.character)
-                .eq(SMOKE_MARKER.chars())
-        })
+        && frame.smoke_marker_row().is_some()
     {
         frame.smoke_reported = true;
-        window.on_next_frame(|_, cx| {
+        let grid = grid.clone();
+        window.on_next_frame(move |window, cx| {
+            // The first viewport resize can change cell indices between paint and this callback.
+            let position = grid
+                .read_with(cx, |grid, _| {
+                    let frame = grid.frame.borrow();
+                    let row = frame.smoke_marker_row()?;
+                    let origin = frame.bounds?.origin;
+                    let cell = frame.typography.cell;
+                    Some(point(
+                        origin.x + cell.width * 0.5,
+                        origin.y + cell.height * (row as f32 + 0.5),
+                    ))
+                })
+                .ok()
+                .flatten();
+            let Some(position) = position else {
+                eprintln!("GPUI smoke marker is no longer visible");
+                cx.quit();
+                return;
+            };
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::none(),
+                    click_count: 2,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            match grid.read_with(cx, |grid, _| {
+                grid.selection
+                    .and_then(|(start, end)| {
+                        grid.frame.borrow().cells.get(start..=end).map(|cells| {
+                            cells
+                                .iter()
+                                .map(|cell| cell.character)
+                                .eq(SMOKE_MARKER.chars())
+                        })
+                    })
+                    .unwrap_or(false)
+            }) {
+                Ok(true) => {
+                    println!("GPUI double-click selected the ConPTY smoke marker");
+                }
+                result => {
+                    eprintln!("GPUI double-click selection failed: {result:?}");
+                    cx.quit();
+                    return;
+                }
+            }
             println!("GPUI painted the ConPTY smoke marker");
             cx.quit();
         });
     }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let default_background = frame
+        let background = frame
             .viewport
-            .map_or(crate::appearance::TERMINAL_BACKGROUND, |view| {
-                view.background
-            });
-        window.paint_quad(fill(bounds, rgb(default_background)));
+            .map_or(cx.theme().background, |view| rgb(view.background).into());
+        window.paint_quad(fill(bounds, background));
         let bounds = grid_bounds(bounds);
         let Some(view) = frame.viewport else { return };
-        let font = crate::appearance::terminal_font();
-        let mut text = String::with_capacity(view.columns);
+        let default_background = view.background;
+        let typography = frame.typography;
+        let font = typography.font();
+        let selection_colors = view.selection_color.map(|background| {
+            let red = background >> 16 & 0xff;
+            let green = background >> 8 & 0xff;
+            let blue = background & 0xff;
+            let foreground = if 299 * red + 587 * green + 114 * blue >= 145_000 {
+                0x000000
+            } else {
+                0xffffff
+            };
+            (background, foreground)
+        });
+        let text = &mut frame.paint_text;
         for (row, cells) in frame.cells.chunks_exact(view.columns).enumerate() {
             let index = row * view.columns;
-            let y = bounds.origin.y + ROW_HEIGHT * row as f32;
+            let y = bounds.origin.y + typography.cell.height * row as f32;
             paint_row(
                 window,
                 cx,
                 point(bounds.origin.x, y),
                 cells,
                 &font,
-                &mut text,
+                typography,
+                text,
                 default_background,
                 index,
                 selection,
+                selection_colors,
             );
         }
     });
@@ -243,29 +322,47 @@ fn paint_row(
     origin: Point<Pixels>,
     cells: &[DisplayCell],
     base_font: &Font,
+    typography: TerminalTypography,
     text: &mut String,
     default_background: u32,
     first: usize,
     selection: Option<(usize, usize)>,
+    selection_colors: Option<(u32, u32)>,
 ) {
+    let cell_size = typography.cell;
     // Keep selection visible on terminal content without coloring its empty padding.
     // The selection range itself still includes blank lines when copied.
     let selection = selection.filter(|&(start, end)| start < first + cells.len() && end >= first);
-    let text_end = selection.and_then(|_| {
-        cells.iter().rposition(|cell| {
+    let selection = selection.and_then(|(start, end)| {
+        let text_end = cells.iter().rposition(|cell| {
             cell.character != ' '
                 || cell.combining[0] != '\0'
                 || cell.background != default_background
                 || cell.flags.contains(CellFlags::UNDERLINE)
-        })
+        })?;
+        let start = start.saturating_sub(first);
+        let end = (end - first).min(text_end);
+        (start <= end).then_some(start..=end)
     });
+    let is_selected = |column: usize| {
+        selection
+            .as_ref()
+            .is_some_and(|range| range.contains(&column))
+    };
     let background = |column: usize| {
-        if text_end.is_some_and(|end| column <= end)
-            && selection.is_some_and(|(start, end)| (start..=end).contains(&(first + column)))
-        {
-            0x294969
+        if is_selected(column) {
+            selection_colors.map_or(0x294969, |(background, _)| background)
         } else {
             cells[column].background
+        }
+    };
+    let foreground = |column: usize| {
+        if let Some((_, foreground)) = selection_colors
+            && is_selected(column)
+        {
+            foreground
+        } else {
+            cells[column].foreground
         }
     };
     let mut column = 0;
@@ -279,14 +376,15 @@ fn paint_row(
         if color != default_background {
             window.paint_quad(fill(
                 Bounds::new(
-                    point(origin.x + CELL_WIDTH * start as f32, origin.y),
-                    size(CELL_WIDTH * (column - start) as f32, ROW_HEIGHT),
+                    point(origin.x + cell_size.width * start as f32, origin.y),
+                    size(cell_size.width * (column - start) as f32, cell_size.height),
                 ),
                 rgb(color),
             ));
         }
     }
 
+    let ignored_font_styles = CellFlags::BOLD | CellFlags::ITALIC;
     let mut column = 0;
     while let Some(cell) = cells.get(column).copied() {
         let start = column;
@@ -296,12 +394,14 @@ fn paint_row(
         }
         text.clear();
         cell.append_text(text);
+        let foreground_color = foreground(start);
+        let flags = cell.flags.difference(ignored_font_styles);
         if cell.character.is_ascii() && cell.combining[0] == '\0' {
             while let Some(next) = cells.get(column).copied() {
                 if !next.character.is_ascii()
                     || next.combining[0] != '\0'
-                    || next.foreground != cell.foreground
-                    || next.flags != cell.flags
+                    || foreground(column) != foreground_color
+                    || next.flags.difference(ignored_font_styles) != flags
                 {
                     break;
                 }
@@ -312,17 +412,10 @@ fn paint_row(
                 text.truncate(text.trim_end_matches(' ').len());
             }
         }
-        let mut font = base_font.clone();
-        if cell.flags.contains(CellFlags::BOLD) {
-            font.weight = FontWeight::BOLD;
-        }
-        if cell.flags.contains(CellFlags::ITALIC) {
-            font.style = FontStyle::Italic;
-        }
-        let color = rgb(cell.foreground).into();
+        let color = rgb(foreground_color).into();
         let run = TextRun {
             len: text.len(),
-            font,
+            font: base_font.clone(),
             color,
             background_color: None,
             underline: cell
@@ -337,13 +430,13 @@ fn paint_row(
         };
         let line = window.text_system().shape_line(
             text.as_str().into(),
-            FONT_SIZE,
+            typography.font_size_px(),
             &[run],
-            text.is_ascii().then_some(CELL_WIDTH),
+            text.is_ascii().then_some(cell_size.width),
         );
         let _ = line.paint(
-            point(origin.x + CELL_WIDTH * start as f32, origin.y),
-            ROW_HEIGHT,
+            point(origin.x + cell_size.width * start as f32, origin.y),
+            cell_size.height,
             TextAlign::Left,
             None,
             window,

@@ -9,6 +9,7 @@ anyhow = "1"
 glob = "0.3"
 async-channel.workspace = true
 gpui-kit.workspace = true
+miniz_oxide = "0.8"
 relay-terminal-core = { path = "../terminal-core", features = ["ssh"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "1.3"

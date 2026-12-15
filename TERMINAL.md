@@ -24,9 +24,9 @@ cargo build --release --locked -p relay
 
 On Windows, the smoke run prints the Direct3D 11 adapter selected by GPUI and whether DXGI reports it as software-emulated.
 
-Relay uses a dark theme, Consolas, and GPUI Kit icons. Tabs share one top strip, and splits stay inside the active tab. Set a profile's color_scheme to override its terminal palette.
+Relay uses a dark theme, Cascadia Mono, and GPUI Kit icons. Tabs share one top strip, and splits stay inside the active tab. Set a profile's color_scheme to override its terminal palette.
 
-The app opens **cmd** (Command Prompt) by default. A single click focuses the pane and clears any selection. Drag across cells to select text, then use **Ctrl+Shift+C** to copy or **Ctrl+Shift+V** to paste. The cursor blinks by default in the focused pane of the active window and reappears immediately when you type. Terminal programs can request a steady cursor or change its shape.
+The app opens **cmd** (Command Prompt) by default. A single click focuses the pane and clears any selection. Double-click a word or filename to select it, or drag across cells to select a range. Use **Ctrl+Shift+C** to copy or **Ctrl+Shift+V** to paste. The cursor blinks by default in the focused pane of the active window and reappears immediately when you type. Terminal programs can request a steady cursor or change its shape.
 
 **Ctrl+F** or **Ctrl+Shift+F** opens scrollback search. **Enter** goes to the newest matching row, and **Esc** returns focus to the terminal. The wheel scrolls history. **Ctrl+Shift+W** closes the current tab, and **Ctrl+Shift+Q** quits.
 
@@ -97,7 +97,11 @@ baud_rate = 115200
 
 Local profiles can set `cwd` and `env`. All profiles can set `scrollback` (5,000 by default, up to 25,000) and `color_scheme`, a path relative to the profiles file. The color importer accepts a JSON or YAML scheme with `foreground`, `background`, 16 `colors`, and an optional `cursor`, using `#RRGGBB` values.
 
-Choose **Settings > Terminal theme** to switch between Relay Dark, Midnight Blue, and Ember. The choice is saved and applies to open panes that use the default palette. A profile's `color_scheme` takes precedence. In a GNU/Linux shell, run `ls -l --color=auto` to see file-type colors and permission strings. Terminal programs supply their own color codes.
+Choose **Settings > Terminal theme** to switch between Dracula Default, GitHub Dark, Gruvbox Light, Miasma Default, and Tomorrow Default. Dracula Default is the default. Relay saves your choice and applies it to the window bars and open panes that use the default palette. A profile's `color_scheme` takes precedence for its terminal text and background. In a GNU/Linux shell, run `ls -l --color=auto` to see file-type colors and permission strings. Terminal programs supply their own color codes.
+
+Choose **Settings > Terminal font** to change the font in all open terminal panes. Relay remembers the selection and adjusts the grid to the chosen font. It bundles the regular faces of Cascadia Mono 2407.24, JetBrains Mono 2.304, Hack 3.003, and Iosevka Fixed 34.9.2. Cascadia Mono is the default. The bundled fonts and their copyright notices are covered by [LICENSE-FONTS](LICENSE-FONTS).
+
+Choose **Settings > Terminal font size**, or press **Ctrl+=** to grow the text and **Ctrl+-** to shrink it while a terminal has focus. **Ctrl+0** resets the font size to 14 px. Relay saves the size and applies it to all open panes.
 
 In the SFTP browser, blue icons mark folders, purple marks symbolic links, and green marks executable files. Symbolic permissions such as `rwxr-xr-x` appear next to each entry when the server supplies them. Amber highlights group or other write access and set-ID permissions.
 

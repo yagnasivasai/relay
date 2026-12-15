@@ -1,10 +1,12 @@
 use crate::appearance::TerminalTheme;
 use crate::profiles::{Profile, Transport};
 use crate::sftp_browser::SftpBrowser;
-use crate::terminal_element::{
-    CELL_WIDTH, Frame, ROW_HEIGHT, TerminalGrid, TerminalOverlay, grid_size,
+use crate::terminal_element::{Frame, TerminalGrid, TerminalOverlay, grid_size};
+use crate::terminal_font::{DEFAULT_FONT_SIZE, TerminalTypography, set_font_size};
+use crate::{
+    ClosePane, CopySelection, DecreaseTerminalFontSize, DismissSearch, Find,
+    IncreaseTerminalFontSize, Paste, ResetTerminalFontSize,
 };
-use crate::{ClosePane, CopySelection, DismissSearch, Find, Paste};
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
@@ -107,6 +109,7 @@ pub struct TerminalView {
     _prompt_task: Task<()>,
     _search_subscription: Subscription,
     _theme_subscription: Subscription,
+    _font_subscription: Subscription,
     applied_theme: TerminalTheme,
     search_task: Option<Task<()>>,
     scroll_queue: Option<ScrollQueue>,
@@ -132,9 +135,17 @@ impl TerminalView {
                 cx.notify();
             }
         });
+        let font_subscription = cx.observe_global::<TerminalTypography>(|view, cx| {
+            view.frame.borrow_mut().typography = TerminalTypography::current(cx);
+            view.selection_anchor = None;
+            view.scroll_remainder = 0.;
+            view.set_selection(None, cx);
+            App::notify(cx, view.grid.entity_id());
+            cx.notify();
+        });
         let (session_task, prompt_task) =
             Self::start_session(profile.clone(), smoke, geometry, window, cx);
-        let frame = Rc::new(RefCell::new(Frame::default()));
+        let frame = Rc::new(RefCell::new(Frame::new(TerminalTypography::current(cx))));
         let grid = cx.new(|_| TerminalGrid {
             frame: frame.clone(),
             selection: None,
@@ -167,6 +178,7 @@ impl TerminalView {
             ssh_prompt: None,
             _search_subscription: subscription,
             _theme_subscription: theme_subscription,
+            _font_subscription: font_subscription,
             applied_theme: TerminalTheme::default(),
             search_task: None,
             scroll_queue: None,
@@ -217,8 +229,10 @@ impl TerminalView {
             }
         });
         let executor = cx.background_executor().clone();
-        let initial_fallback =
-            grid_size(Bounds::new(point(px(0.), px(0.)), window.viewport_size()));
+        let initial_fallback = grid_size(
+            Bounds::new(point(px(0.), px(0.)), window.viewport_size()),
+            TerminalTypography::current(cx).cell,
+        );
         let sizing = executor.clone();
         let launch = executor.spawn(async move {
             let palette = profile.palette()?;
@@ -414,7 +428,7 @@ impl TerminalView {
         self.scroll_queue = None;
         self.scroll_remainder = 0.;
         self.session = None;
-        self.frame = Rc::default();
+        self.frame = Rc::new(RefCell::new(Frame::new(TerminalTypography::current(cx))));
         self.snapshot_dirty = false;
         self.snapshot_task = None;
         self.applied_theme = TerminalTheme::default();
@@ -530,6 +544,24 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        let modifiers = &key.modifiers;
+        if !modifiers.platform && !modifiers.alt {
+            let copy_key = modifiers.control && !modifiers.shift && key.key == "c"
+                || modifiers.control && !modifiers.shift && key.key == "insert";
+            let paste_key = modifiers.control && !modifiers.shift && key.key == "v"
+                || modifiers.shift && !modifiers.control && key.key == "insert";
+            if copy_key && self.selected_range().is_some() {
+                self.copy_selection(cx);
+                self.set_selection(None, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if paste_key {
+                self.paste_clipboard(cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         if key.modifiers.platform
             || key.modifiers.alt
             || key.modifiers.control && key.modifiers.shift
@@ -582,9 +614,16 @@ impl TerminalView {
         let frame = self.frame.borrow();
         let viewport = frame.viewport?;
         let origin = frame.bounds?.origin;
-        let column = ((position.x - origin.x) / CELL_WIDTH) as usize;
-        let row = ((position.y - origin.y) / ROW_HEIGHT) as usize;
+        let cell = frame.typography.cell;
+        let column = ((position.x - origin.x) / cell.width) as usize;
+        let row = ((position.y - origin.y) / cell.height) as usize;
         Some(row.min(viewport.rows - 1) * viewport.columns + column.min(viewport.columns - 1))
+    }
+
+    fn word_at(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
+        let index = self.cell_at(position)?;
+        let frame = self.frame.borrow();
+        word_range(&frame.cells, frame.viewport?.columns, index)
     }
 
     fn selected_range(&self) -> Option<(usize, usize)> {
@@ -605,6 +644,12 @@ impl TerminalView {
     }
 
     fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
+    }
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(cx);
+    }
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let Some((start, end)) = self.selected_range() else {
             return;
         };
@@ -631,7 +676,7 @@ impl TerminalView {
         }
     }
 
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
             if self.mode().contains(TermMode::BRACKETED_PASTE) {
@@ -818,14 +863,11 @@ impl TerminalView {
             .h(px(24.))
             .px_2()
             .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
+            .border_color(cx.theme().status_bar_border)
+            .bg(cx.theme().status_bar)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .children(
-                crate::appearance::profile_icon(&self.profile.transport)
-                    .map(|icon| icon.size(px(12.))),
-            )
+            .child(crate::appearance::profile_icon(&self.profile.transport).size(px(12.)))
             .child(div().flex_1().min_w_0().truncate().child(connection))
             .when(self.sftp_visible, |bar| {
                 let sync = self
@@ -920,18 +962,25 @@ impl Render for TerminalView {
             .id("terminal-canvas")
             .key_context("Terminal")
             .track_focus(&self.focus)
-            .focus(|style| style.border_1().border_color(rgb(0x48546b)))
+            .focus(|style| style.border_1().border_color(cx.theme().ring))
             .border_1()
-            .border_color(rgb(crate::appearance::TERMINAL_BACKGROUND))
+            .border_color(cx.theme().background)
             .when(self.disconnected, |pane| {
-                pane.border_color(rgb(crate::appearance::DISCONNECTED))
-                    .focus(|style| style.border_color(rgb(crate::appearance::DISCONNECTED)))
+                pane.border_color(cx.theme().danger)
+                    .focus(|style| style.border_color(cx.theme().danger))
             })
             .size_full()
             .overflow_hidden()
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_action(|_: &IncreaseTerminalFontSize, _, cx| {
+                set_font_size(TerminalTypography::current(cx).font_size + 1, cx);
+            })
+            .on_action(|_: &DecreaseTerminalFontSize, _, cx| {
+                set_font_size(TerminalTypography::current(cx).font_size - 1, cx);
+            })
+            .on_action(|_: &ResetTerminalFontSize, _, cx| set_font_size(DEFAULT_FONT_SIZE, cx))
             .on_action(cx.listener(|view, _: &Find, window, cx| {
                 view.search_open = true;
                 cx.notify();
@@ -943,9 +992,28 @@ impl Render for TerminalView {
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
                     view.focus.focus(window, cx);
                     view.reset_cursor_blink();
-                    view.set_selection(None, cx);
-                    view.selection_anchor = view.cell_at(event.position);
+                    if event.click_count >= 2 {
+                        view.selection_anchor = None;
+                        view.set_selection(view.word_at(event.position), cx);
+                    } else {
+                        view.set_selection(None, cx);
+                        view.selection_anchor = view.cell_at(event.position);
+                    }
                     cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                    view.focus.focus(window, cx);
+                    view.reset_cursor_blink();
+                    if view.selected_range().is_some() {
+                        view.copy_selection(cx);
+                        view.set_selection(None, cx);
+                    } else {
+                        view.paste_clipboard(cx);
+                    }
+                    cx.stop_propagation();
                 }),
             )
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
@@ -967,7 +1035,9 @@ impl Render for TerminalView {
             )
             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                 let delta = match event.delta {
-                    ScrollDelta::Pixels(delta) => delta.y / ROW_HEIGHT,
+                    ScrollDelta::Pixels(delta) => {
+                        delta.y / view.frame.borrow().typography.cell.height
+                    }
                     ScrollDelta::Lines(delta) => delta.y,
                 };
                 let total = view.scroll_remainder + delta;
@@ -995,11 +1065,12 @@ impl Render for TerminalView {
             );
         } else if matches!(self.profile.transport, Transport::Ssh(_)) {
             let initial_size = self.initial_size.clone();
+            let cell = self.frame.borrow().typography.cell;
             terminal = terminal.child(
                 canvas(
                     move |bounds, _, _| {
                         if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                            let _ = initial_size.force_send(grid_size(bounds));
+                            let _ = initial_size.force_send(grid_size(bounds, cell));
                         }
                     },
                     |_, (), _, _| {},
@@ -1010,7 +1081,7 @@ impl Render for TerminalView {
         let mut pane = div()
             .relative()
             .size_full()
-            .bg(rgb(crate::appearance::TERMINAL_BACKGROUND))
+            .bg(cx.theme().background)
             .child(terminal)
             .children(self.scrollbar(cx));
         if self.ssh.is_some() {
@@ -1033,8 +1104,8 @@ impl Render for TerminalView {
                     .occlude()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0x363d4c))
-                    .bg(rgb(0x222733))
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover)
                     .shadow_sm()
                     .child(
                         Button::new("floating-sftp-toggle")
@@ -1073,8 +1144,8 @@ impl Render for TerminalView {
                             .occlude()
                             .rounded_lg()
                             .border_1()
-                            .border_color(rgb(0x2a2d37))
-                            .bg(rgb(0x181a1f))
+                            .border_color(cx.theme().sidebar_border)
+                            .bg(cx.theme().sidebar)
                             .p_1()
                             .shadow_lg()
                             .child(Input::new(&self.search)),
@@ -1198,8 +1269,8 @@ impl Render for TerminalView {
                         .max_w(relative(0.55))
                         .h_full()
                         .border_l_1()
-                        .border_color(rgb(0x2a2d37))
-                        .bg(rgb(0x181a1f))
+                        .border_color(cx.theme().sidebar_border)
+                        .bg(cx.theme().sidebar)
                         .child(browser.clone())
                         .child(
                             div()
@@ -1211,7 +1282,7 @@ impl Render for TerminalView {
                                 .w(px(4.))
                                 .occlude()
                                 .cursor_col_resize()
-                                .hover(|style| style.bg(rgb(0x48546b)))
+                                .hover(|style| style.bg(cx.theme().secondary_hover))
                                 .on_drag(width, move |width, _, window, cx| {
                                     cx.new(|_| SftpResize {
                                         width: *width,
@@ -1222,5 +1293,78 @@ impl Render for TerminalView {
                 );
         }
         root.child(row).child(self.status_bar(cx))
+    }
+}
+
+fn word_range(cells: &[DisplayCell], columns: usize, index: usize) -> Option<(usize, usize)> {
+    let flags = cells.get(index)?.flags;
+    let index = if flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+        index.checked_sub(1)?
+    } else if flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER) {
+        index + 1
+    } else {
+        index
+    };
+    let cell = *cells.get(index)?;
+    if cell.character.is_whitespace() {
+        return None;
+    }
+    let is_word = |cell: DisplayCell| {
+        cell.is_spacer()
+            || (!cell.character.is_whitespace() && !"\"'()[]{}<>|;,".contains(cell.character))
+    };
+    if !is_word(cell) {
+        return Some((index, index));
+    }
+
+    // A hard line break ends the word. A soft wrap only changes its visual row.
+    let adjacent =
+        |left: usize| (left + 1) % columns != 0 || cells[left].flags.contains(CellFlags::WRAPLINE);
+    let mut start = index;
+    while start > 0 && adjacent(start - 1) && is_word(cells[start - 1]) {
+        start -= 1;
+    }
+    let mut end = index;
+    while end + 1 < cells.len() && adjacent(end) && is_word(cells[end + 1]) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_range;
+    use relay_terminal_core::{CellFlags, DisplayCell};
+
+    fn cells(text: &str) -> Vec<DisplayCell> {
+        text.chars()
+            .map(|character| DisplayCell {
+                character,
+                foreground: 0,
+                background: 0,
+                flags: CellFlags::empty(),
+                combining: ['\0'; 4],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn selects_terminal_words_and_file_names() {
+        let row = cells("  build [relay.exe]");
+        assert_eq!(word_range(&row, row.len(), 4), Some((2, 6)));
+        assert_eq!(word_range(&row, row.len(), 12), Some((9, 17)));
+        assert_eq!(word_range(&row, row.len(), 8), Some((8, 8)));
+        assert_eq!(word_range(&row, row.len(), 0), None);
+    }
+
+    #[test]
+    fn selects_across_soft_wraps_and_wide_cells() {
+        let mut grid = cells("  語 路 徑 ");
+        for column in [3, 5, 7] {
+            grid[column].flags = CellFlags::WIDE_CHAR_SPACER;
+        }
+        assert_eq!(word_range(&grid, 4, 3), Some((2, 3)));
+        grid[3].flags.insert(CellFlags::WRAPLINE);
+        assert_eq!(word_range(&grid, 4, 3), Some((2, 7)));
     }
 }
