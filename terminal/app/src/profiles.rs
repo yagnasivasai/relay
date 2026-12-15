@@ -26,6 +26,10 @@ fn default_history() -> u32 {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep SSH profiles inline to avoid an extra allocation per profile"
+)]
 pub enum Transport {
     Local {
         command: String,
@@ -388,6 +392,10 @@ impl SshProfile {
             .unwrap_or_default()
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Apply the SSH editor fields together"
+    )]
     pub fn update_login(
         &mut self,
         host: String,
@@ -507,11 +515,12 @@ impl SshProfile {
             }
         }
         let mut options = self.options(id);
-        if let Some(first) = options.jump_hosts.first_mut() {
-            if options.outbound_proxy.is_none() && options.proxy_command.is_none() {
-                options.outbound_proxy = first.outbound_proxy.take();
-                options.proxy_command = first.proxy_command.take();
-            }
+        if let Some(first) = options.jump_hosts.first_mut()
+            && options.outbound_proxy.is_none()
+            && options.proxy_command.is_none()
+        {
+            options.outbound_proxy = first.outbound_proxy.take();
+            options.proxy_command = first.proxy_command.take();
         }
         if self.reuse_session {
             // Include the full destination and jump profile settings, so a changed

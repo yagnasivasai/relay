@@ -229,22 +229,6 @@ pub fn ssh_icon(ec2: bool) -> Icon {
     Icon::default().path(ssh_icon_path(ec2))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ssh_and_ec2_icons_are_distinct_and_embedded() {
-        let ssh = ssh_icon_path(false);
-        let ec2 = ssh_icon_path(true);
-        assert_ne!(ssh, ec2);
-        for path in [ssh, ec2] {
-            let svg = Assets.load(path).unwrap().expect(path);
-            assert!(std::str::from_utf8(&svg).unwrap().contains("<svg"));
-        }
-    }
-}
-
 pub fn profile_icon(transport: &Transport) -> Icon {
     let path = match transport {
         Transport::Local { command, .. } => {
@@ -268,3 +252,7 @@ pub fn profile_icon(transport: &Transport) -> Icon {
     };
     Icon::default().path(path)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/appearance.rs"]
+mod tests;

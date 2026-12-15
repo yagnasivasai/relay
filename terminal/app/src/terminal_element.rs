@@ -23,6 +23,9 @@ pub(crate) fn grid_size(bounds: Bounds<Pixels>, cell: Size<Pixels>) -> relay_ter
     }
 }
 
+#[path = "../tests/smoke/terminal.rs"]
+mod terminal_smoke;
+
 pub const SMOKE_MARKER: &str = "__RELAY_GPUI_SMOKE__";
 
 #[derive(Default)]
@@ -48,17 +51,6 @@ impl Frame {
     pub fn has_blinking_cursor(&self) -> bool {
         self.viewport
             .is_some_and(|view| view.cursor.is_some() && view.cursor_blinking && !view.ended)
-    }
-
-    fn smoke_marker_row(&self) -> Option<usize> {
-        self.cells
-            .chunks_exact(self.viewport?.columns)
-            .position(|row| {
-                row.iter()
-                    .take(SMOKE_MARKER.len())
-                    .map(|cell| cell.character)
-                    .eq(SMOKE_MARKER.chars())
-            })
     }
 }
 
@@ -213,66 +205,8 @@ fn paint_grid(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Some(grid) = smoke
-        && !frame.smoke_reported
-        && frame.smoke_marker_row().is_some()
-    {
-        frame.smoke_reported = true;
-        let grid = grid.clone();
-        window.on_next_frame(move |window, cx| {
-            // The first viewport resize can change cell indices between paint and this callback.
-            let position = grid
-                .read_with(cx, |grid, _| {
-                    let frame = grid.frame.borrow();
-                    let row = frame.smoke_marker_row()?;
-                    let origin = frame.bounds?.origin;
-                    let cell = frame.typography.cell;
-                    Some(point(
-                        origin.x + cell.width * 0.5,
-                        origin.y + cell.height * (row as f32 + 0.5),
-                    ))
-                })
-                .ok()
-                .flatten();
-            let Some(position) = position else {
-                eprintln!("GPUI smoke marker is no longer visible");
-                cx.quit();
-                return;
-            };
-            window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    modifiers: Modifiers::none(),
-                    click_count: 2,
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            match grid.read_with(cx, |grid, _| {
-                grid.selection
-                    .and_then(|(start, end)| {
-                        grid.frame.borrow().cells.get(start..=end).map(|cells| {
-                            cells
-                                .iter()
-                                .map(|cell| cell.character)
-                                .eq(SMOKE_MARKER.chars())
-                        })
-                    })
-                    .unwrap_or(false)
-            }) {
-                Ok(true) => {
-                    println!("GPUI double-click selected the ConPTY smoke marker");
-                }
-                result => {
-                    eprintln!("GPUI double-click selection failed: {result:?}");
-                    cx.quit();
-                    return;
-                }
-            }
-            println!("GPUI painted the ConPTY smoke marker");
-            cx.quit();
-        });
+    if let Some(grid) = smoke {
+        terminal_smoke::check_painted_marker(frame, grid, window);
     }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         let background = frame
@@ -316,6 +250,10 @@ fn paint_grid(
     });
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Pass the row's borrowed paint inputs directly"
+)]
 fn paint_row(
     window: &mut Window,
     cx: &mut App,

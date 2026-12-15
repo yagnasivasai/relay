@@ -7,15 +7,15 @@ permissions:
   contents: read
 
 jobs:
-  # Stage 1: Fast static analysis on Linux
+  # Stage 1: Static analysis for the Windows target
   lint:
     name: Stage 1 - Format & Clippy
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   # Stage 2: Standard workspace tests
   unit-test:
@@ -80,7 +80,7 @@ jobs:
           path: bin
       - name: Windows release smoke tests
         timeout-minutes: 3
-        run: ./scripts/windows-smoke.ps1 -Executable ./bin/relay-windows-x64.exe
+        run: ./tests/windows-smoke.ps1 -Executable ./bin/relay-windows-x64.exe
 
   # Stage 6: Tag-triggered release publishing
   release:

@@ -706,18 +706,8 @@ fn permission_label(mode: u32) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::permission_label;
-
-    #[test]
-    fn permission_labels_preserve_special_bits_and_ignore_file_type() {
-        assert_eq!(permission_label(0o100644), "rw-r--r--");
-        assert_eq!(permission_label(0o040755), "rwxr-xr-x");
-        assert_eq!(permission_label(0o104755), "rwsr-xr-x");
-        assert_eq!(permission_label(0o102640), "rw-r-S---");
-        assert_eq!(permission_label(0o041777), "rwxrwxrwt");
-    }
-}
+#[path = "../tests/unit/sftp_browser.rs"]
+mod tests;
 
 impl SftpBrowser {
     #[inline(never)]
@@ -1348,5 +1338,5 @@ impl Render for SftpBrowser {
 }
 
 #[cfg(all(test, windows))]
-#[path = "sftp_gui_test.rs"]
+#[path = "../tests/integration/sftp_gui.rs"]
 mod gui_test;

@@ -10,9 +10,11 @@ pub struct SftpMenuContext {
     pub is_symlink: bool,
 }
 
+type ActionHandler = dyn Fn(&SftpMenuContext, &mut Window, &mut App);
+
 pub struct SftpMenuAction {
     pub label: SharedString,
-    run: Rc<dyn Fn(&SftpMenuContext, &mut Window, &mut App)>,
+    run: Rc<ActionHandler>,
 }
 
 impl SftpMenuAction {

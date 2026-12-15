@@ -43,6 +43,7 @@ use session_forwarding::SessionForwarding;
 pub use session_forwarding::X11Options;
 
 #[cfg(test)]
+#[path = "../tests/unit/ssh.rs"]
 mod tests;
 
 const DEADLINE: Duration = Duration::from_secs(15);
