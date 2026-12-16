@@ -6,6 +6,7 @@ mod credentials;
 mod ec2_key_picker;
 #[cfg(windows)]
 mod explorer_drop;
+mod kubernetes;
 mod openssh_import;
 mod profiles;
 mod saved_logins;
@@ -34,6 +35,7 @@ use profiles::{Profile, Profiles, Transport};
 use saved_logins::{JUMP_FIELDS, LOGIN_FIELDS, LoginEditor, SavedLogins};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     time::Duration,
@@ -58,11 +60,19 @@ actions!(
         DismissProfiles,
         SaveWorkspace,
         CloseTab,
-        ClosePane
+        ClosePane,
+        DismissKubernetes
     ]
 );
 
 struct Workspace {
+    kubectl_executable: String,
+    kubernetes_selected: HashSet<String>,
+    kubernetes_input: Option<Entity<InputState>>,
+    kubernetes_run: Option<KubernetesRun>,
+    kubernetes_contexts: Option<anyhow::Result<Vec<String>>>,
+    kubernetes_load: Option<Task<()>>,
+    kubernetes_focus: FocusHandle,
     tabs: Vec<WorkspaceTab>,
     active: usize,
     tab_scroll: ScrollHandle,
@@ -90,6 +100,23 @@ struct Workspace {
     layout_status: Option<SharedString>,
     saving: bool,
     _watch: Option<Task<()>>,
+}
+
+struct KubernetesRun {
+    plan: kubernetes::RunPlan,
+    rows: Vec<KubernetesRunRow>,
+}
+
+struct KubernetesRunRow {
+    context: String,
+    checks: Option<Vec<kubernetes::CheckResult>>,
+    expanded: bool,
+}
+
+impl KubernetesRun {
+    fn running(&self) -> bool {
+        self.rows.iter().any(|row| row.checks.is_none())
+    }
 }
 
 fn quick_shells() -> &'static [Profile] {
@@ -529,8 +556,12 @@ impl Workspace {
                 .chain(&self.saved_logins.profiles)
                 .chain(quick_shells())
                 .find(|p| p.id == tab.profile)
-                .unwrap_or_else(|| self.profiles.default_profile());
-            let profile = self.profiles.configured_shell(profile);
+                .map(|profile| self.profiles.configured_shell(profile))
+                .or_else(|| kubernetes::saved_profile(&tab.profile, &self.kubectl_executable))
+                .unwrap_or_else(|| {
+                    self.profiles
+                        .configured_shell(self.profiles.default_profile())
+                });
             tabs.push(WorkspaceTab {
                 dock,
                 profile,
@@ -1120,7 +1151,15 @@ impl Workspace {
                 let right_workspace = workspace.clone();
                 let down_profiles = profiles.clone();
                 let down_workspace = workspace.clone();
-                menu.submenu("Split right", window, cx, move |menu, _, _| {
+                let kubernetes_workspace = workspace.clone();
+                menu.item(PopupMenuItem::new("Kubernetes contexts…").on_click(
+                    move |_, window, cx| {
+                        let _ = kubernetes_workspace.update(cx, |workspace, cx| {
+                            workspace.open_kubernetes(window, cx);
+                        });
+                    },
+                ))
+                .submenu("Split right", window, cx, move |menu, _, _| {
                     Self::shell_menu_items(
                         menu,
                         &right_profiles,
@@ -1142,6 +1181,545 @@ impl Workspace {
                     move |menu, _, _| Self::tab_switcher_items(menu, &tabs, active, &workspace)
                 })
             })
+    }
+
+    fn open_kubernetes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_focus(window, cx);
+        self.kubernetes_focus.focus(window, cx);
+        if self.kubernetes_input.is_none() {
+            self.kubernetes_input =
+                Some(cx.new(|cx| InputState::new(window, cx).placeholder("get pods -A")));
+        }
+        self.load_kubernetes_contexts(cx);
+    }
+
+    fn load_kubernetes_contexts(&mut self, cx: &mut Context<Self>) {
+        self.kubernetes_contexts = None;
+        let executable = self.kubectl_executable.clone();
+        let load = cx
+            .background_executor()
+            .spawn(async move { kubernetes::contexts(&executable) });
+        self.kubernetes_load = Some(cx.spawn(async move |workspace, cx| {
+            let result = load.await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                if let Ok(contexts) = &result {
+                    workspace
+                        .kubernetes_selected
+                        .retain(|context| contexts.contains(context));
+                }
+                workspace.kubernetes_contexts = Some(result);
+                workspace.kubernetes_load = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn choose_kubectl(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose your kubectl executable".into()),
+        });
+        cx.spawn_in(window, async move |workspace, cx| {
+            let result = async {
+                let Some(path) = selection.await??.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(None);
+                };
+                if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+                    anyhow::bail!("Choose the kubectl .exe file.");
+                }
+                let executable = path.into_os_string().into_string()
+                    .map_err(|_| anyhow::anyhow!("The executable path could not be read as Unicode."))?;
+                Ok::<_, anyhow::Error>(Some(executable))
+            }.await;
+            let _ = cx.update(|window, cx| workspace.update(cx, |workspace, cx| {
+                let result = match result {
+                    Ok(Some(executable)) => {
+                        let saved = preference_path(kubernetes::EXECUTABLE_PREFERENCE)
+                            .and_then(|path| write_json(&path, &executable));
+                        workspace.kubectl_executable = executable;
+                        if workspace.kubernetes_load.is_some() || workspace.kubernetes_contexts.is_some() {
+                            workspace.load_kubernetes_contexts(cx);
+                        }
+                        saved.map_err(|error| anyhow::anyhow!("Using the selected executable for this session. Could not save its path: {error}"))
+                    }
+                    Ok(None) => return,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    let _ = window.prompt(PromptLevel::Warning, "Kubernetes executable", Some(&error.to_string()), &["OK"], cx);
+                }
+            }));
+        }).detach();
+    }
+
+    fn dismiss_kubernetes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kubernetes_load = None;
+        self.kubernetes_contexts = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn kubernetes_targets(&self) -> Vec<String> {
+        match &self.kubernetes_contexts {
+            Some(Ok(contexts)) => contexts
+                .iter()
+                .filter(|context| self.kubernetes_selected.contains(*context))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn run_kubernetes(
+        &mut self,
+        plan: kubernetes::RunPlan,
+        targets: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty()
+            || self
+                .kubernetes_run
+                .as_ref()
+                .is_some_and(KubernetesRun::running)
+        {
+            return;
+        }
+        let workers = targets.len().min(4);
+        let (queue, tasks) = async_channel::unbounded();
+        let (results, updates) = async_channel::unbounded();
+        let rows = targets
+            .into_iter()
+            .map(|context| {
+                let _ = queue.try_send(context.clone());
+                KubernetesRunRow {
+                    context,
+                    checks: None,
+                    expanded: false,
+                }
+            })
+            .collect();
+        queue.close();
+        self.kubernetes_run = Some(KubernetesRun {
+            plan: plan.clone(),
+            rows,
+        });
+        for _ in 0..workers {
+            let (tasks, results) = (tasks.clone(), results.clone());
+            let (plan, executable) = (plan.clone(), self.kubectl_executable.clone());
+            cx.background_executor()
+                .spawn(async move {
+                    while let Ok(context) = tasks.recv().await {
+                        if results.is_closed() {
+                            break;
+                        }
+                        let checks = kubernetes::run(&executable, &context, &plan);
+                        if results.send((context, checks)).await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+        }
+        drop(results);
+        cx.spawn(async move |workspace, cx| {
+            while let Ok((context, checks)) = updates.recv().await {
+                if workspace
+                    .update(cx, |workspace, cx| {
+                        if let Some(run) = &mut workspace.kubernetes_run
+                            && let Some(row) =
+                                run.rows.iter_mut().find(|row| row.context == context)
+                        {
+                            row.checks = Some(checks);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_kubernetes_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = &self.kubernetes_input else {
+            return;
+        };
+        let targets = self.kubernetes_targets();
+        let plan = match kubernetes::custom_plan(&input.read(cx).value()) {
+            Ok(plan) => plan,
+            Err(error) => {
+                let _ = window.prompt(
+                    PromptLevel::Warning,
+                    "Check the kubectl command",
+                    Some(&error.to_string()),
+                    &["OK"],
+                    cx,
+                );
+                return;
+            }
+        };
+        let kubernetes::RunPlan::Custom { args, scope } = &plan else {
+            return;
+        };
+        let detail = format!(
+            "kubectl {}\n{}\n\n{}",
+            args.join(" "),
+            scope,
+            targets.join("\n")
+        );
+        let choice = window.prompt(
+            PromptLevel::Info,
+            "Run on the selected contexts?",
+            Some(&detail),
+            &["Cancel", "Run"],
+            cx,
+        );
+        cx.spawn(async move |workspace, cx| {
+            if matches!(choice.await, Ok(1)) {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.run_kubernetes(plan, targets, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn kubernetes_results(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let run = self.kubernetes_run.as_ref()?;
+        let failed_targets: Vec<_> = run
+            .rows
+            .iter()
+            .filter(|row| {
+                row.checks
+                    .as_ref()
+                    .is_some_and(|checks| checks.iter().any(|check| check.failed))
+            })
+            .map(|row| row.context.clone())
+            .collect();
+        let plan = run.plan.clone();
+        let mut results = div()
+            .id("kubernetes-results")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(run.plan.label().to_owned()),
+                    )
+                    .child(
+                        Button::new("retry-kubernetes")
+                            .small()
+                            .label("Retry failed targets")
+                            .disabled(run.running() || failed_targets.is_empty())
+                            .on_click(cx.listener(move |workspace, _, _, cx| {
+                                workspace.run_kubernetes(plan.clone(), failed_targets.clone(), cx);
+                            })),
+                    ),
+            )
+            .child(div().text_sm().child(run.plan.scope().to_owned()));
+        for (index, row) in run.rows.iter().enumerate() {
+            let summary = match &row.checks {
+                None => "Waiting for results…",
+                Some(checks) if checks.iter().any(|check| check.failed) => "Check failed",
+                Some(checks) if checks.iter().any(|check| check.issues) => "Needs attention",
+                Some(_) => "Completed",
+            };
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .py_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(row.context.clone()),
+                        )
+                        .child(
+                            Button::new(("kubernetes-details", index))
+                                .small()
+                                .ghost()
+                                .disabled(row.checks.is_none())
+                                .label(if row.expanded {
+                                    "Hide output"
+                                } else {
+                                    "Show output"
+                                })
+                                .on_click(cx.listener(move |workspace, _, _, cx| {
+                                    if let Some(row) = workspace
+                                        .kubernetes_run
+                                        .as_mut()
+                                        .and_then(|run| run.rows.get_mut(index))
+                                    {
+                                        row.expanded = !row.expanded;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .child(div().text_sm().child(summary));
+            if let Some(checks) = &row.checks {
+                for check in checks {
+                    card = card.child(
+                        div()
+                            .text_sm()
+                            .child(format!("{} · {}", check.label, check.summary)),
+                    );
+                    if row.expanded {
+                        card = card
+                            .child(div().text_xs().child(check.command.clone()))
+                            .child(div().text_xs().child(check.output.clone()));
+                    }
+                }
+            }
+            results = results.child(card);
+        }
+        Some(results.into_any_element())
+    }
+
+    fn kubernetes_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let targets = self.kubernetes_targets();
+        let running = self
+            .kubernetes_run
+            .as_ref()
+            .is_some_and(KubernetesRun::running);
+        let can_run = !targets.is_empty() && !running;
+        let mut list = div()
+            .id("kubernetes-context-list")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_h_0()
+            .max_h(px(170.))
+            .overflow_y_scroll();
+        match &self.kubernetes_contexts {
+            None => list = list.child("Reading kubeconfig…"),
+            Some(Err(error)) => list = list.child(error.to_string()),
+            Some(Ok(contexts)) if contexts.is_empty() => {
+                list = list.child("No supported Kubernetes contexts found.")
+            }
+            Some(Ok(contexts)) => {
+                let all_selected = targets.len() == contexts.len();
+                list = list.child(
+                    Checkbox::new("select-all-kubernetes")
+                        .label("Select all contexts")
+                        .checked(all_selected)
+                        .on_click(cx.listener(|workspace, checked, _, cx| {
+                            workspace.kubernetes_selected.clear();
+                            if *checked && let Some(Ok(contexts)) = &workspace.kubernetes_contexts {
+                                workspace
+                                    .kubernetes_selected
+                                    .extend(contexts.iter().cloned());
+                            }
+                            cx.notify();
+                        })),
+                );
+                for (index, context) in contexts.iter().enumerate() {
+                    let selected = self.kubernetes_selected.contains(context);
+                    let context = context.clone();
+                    let check_context = context.clone();
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                Checkbox::new(("select-kubernetes-context", index))
+                                    .label(check_context.clone())
+                                    .checked(selected)
+                                    .on_click(cx.listener(move |workspace, checked, _, cx| {
+                                        if *checked {
+                                            workspace
+                                                .kubernetes_selected
+                                                .insert(check_context.clone());
+                                        } else {
+                                            workspace.kubernetes_selected.remove(&check_context);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new(("kubernetes-context", index))
+                                    .small()
+                                    .ghost()
+                                    .label("Open terminal")
+                                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                                        workspace.dismiss_kubernetes(window, cx);
+                                        workspace.new_tab(
+                                            kubernetes::profile(
+                                                &context,
+                                                &workspace.kubectl_executable,
+                                            ),
+                                            false,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    );
+                }
+            }
+        }
+        div()
+            .id("kubernetes-picker")
+            .track_focus(&self.kubernetes_focus)
+            .key_context("KubernetesPicker")
+            .on_action(cx.listener(|workspace, _: &DismissKubernetes, window, cx| {
+                workspace.dismiss_kubernetes(window, cx);
+            }))
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(black().opacity(0.55))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(760.))
+                    .max_w(relative(0.90))
+                    .max_h(relative(0.85))
+                    .gap_2()
+                    .rounded_md()
+                    .bg(cx.theme().background)
+                    .p_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_lg().child("Kubernetes contexts"))
+                            .child(
+                                Button::new("close-kubernetes-picker")
+                                    .ghost()
+                                    .small()
+                                    .label("Close")
+                                    .on_click(cx.listener(|workspace, _, window, cx| {
+                                        workspace.dismiss_kubernetes(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("choose-kubectl")
+                                    .small()
+                                    .label("Choose kubectl.exe")
+                                    .disabled(running)
+                                    .on_click(cx.listener(|workspace, _, window, cx| {
+                                        workspace.choose_kubectl(window, cx);
+                                    })),
+                            )
+                            .child(div().min_w_0().truncate().text_sm().child(
+                                if self.kubectl_executable == kubernetes::DEFAULT_EXECUTABLE {
+                                    "Using kubectl.exe from PATH".to_owned()
+                                } else {
+                                    self.kubectl_executable.clone()
+                                },
+                            )),
+                    )
+                    .child(list)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("quick-kubernetes-health")
+                                    .label("Quick health")
+                                    .disabled(!can_run)
+                                    .on_click(cx.listener(|workspace, _, _, cx| {
+                                        workspace.run_kubernetes(
+                                            kubernetes::RunPlan::Health,
+                                            workspace.kubernetes_targets(),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new("kubernetes-presets")
+                                    .label("Health presets")
+                                    .disabled(!can_run)
+                                    .dropdown_menu({
+                                        let workspace = cx.entity().downgrade();
+                                        move |mut menu, _, _| {
+                                            for preset in kubernetes::Preset::ALL {
+                                                let workspace = workspace.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(preset.label()).on_click(
+                                                        move |_, _, cx| {
+                                                            let _ = workspace.update(
+                                                                cx,
+                                                                |workspace, cx| {
+                                                                    workspace.run_kubernetes(
+                                                                        kubernetes::RunPlan::Preset(
+                                                                            preset,
+                                                                        ),
+                                                                        workspace
+                                                                            .kubernetes_targets(),
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                    ),
+                                                );
+                                            }
+                                            menu
+                                        }
+                                    }),
+                            )
+                            .child(div().text_sm().child(format!("{} selected", targets.len()))),
+                    )
+                    .children(self.kubernetes_input.as_ref().map(|input| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(input).aria_label("Read-only kubectl command"),
+                                ),
+                            )
+                            .child(
+                                Button::new("run-kubernetes-command")
+                                    .label("Run command")
+                                    .disabled(!can_run)
+                                    .on_click(cx.listener(|workspace, _, window, cx| {
+                                        workspace.confirm_kubernetes_command(window, cx);
+                                    })),
+                            )
+                    }))
+                    .children(self.kubernetes_results(cx)),
+            )
     }
 
     fn shell_menu_items(
@@ -2168,6 +2746,9 @@ impl Render for Workspace {
         if self.profiles_open {
             root = root.child(self.profile_modal(cx));
         }
+        if self.kubernetes_load.is_some() || self.kubernetes_contexts.is_some() {
+            root = root.child(self.kubernetes_picker(cx));
+        }
         root
     }
 }
@@ -2226,6 +2807,17 @@ fn main() {
         return;
     }
     let split = std::env::args().any(|arg| arg == "--split");
+    let kubectl_executable = (!smoke && !workspace_smoke)
+        .then(|| {
+            preference_path(kubernetes::EXECUTABLE_PREFERENCE)
+                .and_then(|path| read_json(&path))
+                .unwrap_or_else(|error| {
+                    eprintln!("Could not read kubectl executable preference: {error}");
+                    String::new()
+                })
+        })
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| kubernetes::DEFAULT_EXECUTABLE.into());
     let config_path = (!smoke && !workspace_smoke)
         .then(|| {
             std::env::args_os()
@@ -2332,6 +2924,7 @@ fn main() {
                 });
             cx.set_global(typography);
             cx.bind_keys([
+                KeyBinding::new("escape", DismissKubernetes, Some("KubernetesPicker")),
                 KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),
                 KeyBinding::new("ctrl-=", IncreaseTerminalFontSize, Some("Terminal")),
@@ -2403,20 +2996,32 @@ fn main() {
                 );
                 for panel_name in [terminal_view::PANEL_NAME, "TabbyTerminal"] {
                     let startup_profiles = startup_profiles.clone();
+                    let kubectl_executable = kubectl_executable.clone();
                     register_panel(cx, panel_name, move |context, window, cx| {
                         let mut profile = match context.info() {
                             PanelInfo::Panel(value) => value.as_str().and_then(|id| {
-                                startup_profiles.profiles.iter().find(|p| p.id == id)
+                                startup_profiles
+                                    .profiles
+                                    .iter()
+                                    .find(|p| p.id == id)
+                                    .cloned()
+                                    .or_else(|| kubernetes::saved_profile(id, &kubectl_executable))
                             }),
                             _ => None,
                         }
-                        .cloned()
                         .unwrap_or_else(|| Profiles::default().default_profile().clone());
                         profile.resolve_route(startup_profiles.profiles.iter());
                         panel_handle(cx.new(|cx| TerminalView::new(profile, false, window, cx)))
                     });
                 }
                 let workspace = cx.new(|cx| Workspace {
+                    kubectl_executable: kubectl_executable.clone(),
+                    kubernetes_selected: HashSet::new(),
+                    kubernetes_input: None,
+                    kubernetes_run: None,
+                    kubernetes_contexts: None,
+                    kubernetes_load: None,
+                    kubernetes_focus: cx.focus_handle(),
                     tabs: Vec::new(),
                     active: 0,
                     tab_scroll: ScrollHandle::new(),
