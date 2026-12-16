@@ -1,4 +1,4 @@
-use super::{Preset, RunPlan, custom_plan};
+use super::{CheckResult, Preset, RunPlan, Status, custom_plan, join_kubeconfigs, report};
 
 #[test]
 fn custom_command_keeps_target_and_scope_under_relay_control() {
@@ -57,4 +57,205 @@ fn health_reports_unready_resources_and_skips_completed_pods() {
     assert_eq!(summary, "1/2 deployments below desired availability");
     assert!(issues);
     assert!(Preset::Nodes.summarize(r#"{"status":"Failure"}"#).is_err());
+}
+
+#[test]
+fn new_presets_count_only_real_problems() {
+    let pods = r#"{"items":[
+        {"status":{"containerStatuses":[{"restartCount":9,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
+        {"status":{"initContainerStatuses":[{"restartCount":0,"state":{"waiting":{"reason":"ErrImagePull"}}}],"containerStatuses":[]}},
+        {"status":{"containerStatuses":[{"restartCount":4,"state":{"running":{}}}]}},
+        {"status":{"containerStatuses":[{"restartCount":5,"state":{"running":{}}}]}},
+        {"status":{"containerStatuses":[{"restartCount":0,"state":{"waiting":{"reason":"ContainerCreating"}}}]}},
+        {"status":{}}
+    ]}"#;
+    let (summary, issues) = Preset::PodErrors.summarize(pods).unwrap();
+    assert_eq!(summary, "2/6 pods have container start errors");
+    assert!(issues);
+    let (summary, issues) = Preset::Restarts.summarize(pods).unwrap();
+    assert_eq!(summary, "2/6 pods have a container restarted 5+ times");
+    assert!(issues);
+
+    let (summary, issues) = Preset::Volumes
+        .summarize(r#"{"items":[{"status":{"phase":"Bound"}},{"status":{"phase":"Pending"}},{"status":{}}]}"#)
+        .unwrap();
+    assert_eq!(summary, "2/3 volume claims not bound");
+    assert!(issues);
+
+    let (summary, issues) = Preset::Jobs
+        .summarize(
+            r#"{"items":[
+            {"status":{"conditions":[{"type":"Failed","status":"True"}]}},
+            {"status":{"conditions":[{"type":"Complete","status":"True"}]}},
+            {"status":{"conditions":[{"type":"Failed","status":"False"}]}},
+            {"status":{}}
+        ]}"#,
+        )
+        .unwrap();
+    assert_eq!(summary, "1/4 jobs failed");
+    assert!(issues);
+
+    let (summary, issues) = Preset::Volumes.summarize(r#"{"items":[]}"#).unwrap();
+    assert_eq!(summary, "0/0 volume claims not bound");
+    assert!(!issues);
+}
+
+#[test]
+fn version_reports_the_server_and_rejects_client_only_output() {
+    let (summary, issues) = Preset::Version
+        .summarize(r#"{"clientVersion":{"gitVersion":"v1.30.0"},"serverVersion":{"gitVersion":"v1.29.4"}}"#)
+        .unwrap();
+    assert_eq!(summary, "Server v1.29.4");
+    assert!(!issues);
+    assert!(
+        Preset::Version
+            .summarize(r#"{"clientVersion":{"gitVersion":"v1.30.0"}}"#)
+            .is_err()
+    );
+}
+
+#[test]
+fn quick_health_stays_a_subset_of_the_presets_menu() {
+    assert_eq!(Preset::QUICK.len(), 5);
+    for preset in Preset::QUICK {
+        assert!(
+            Preset::ALL
+                .iter()
+                .any(|candidate| candidate.label() == preset.label())
+        );
+    }
+    let mut labels: Vec<_> = Preset::ALL.iter().map(|preset| preset.label()).collect();
+    labels.sort_unstable();
+    labels.dedup();
+    assert_eq!(labels.len(), Preset::ALL.len());
+}
+
+fn check(label: &'static str, summary: &str, failed: bool, issues: bool) -> CheckResult {
+    CheckResult {
+        label,
+        command: String::new(),
+        summary: summary.into(),
+        output: String::new(),
+        failed,
+        issues,
+    }
+}
+
+#[test]
+fn report_compares_contexts_and_escapes_table_syntax() {
+    let ok = vec![check("Pod issues", "0/9 pods need attention", false, false)];
+    let bad = vec![check(
+        "Pod issues",
+        "3/9 pods | need\nattention",
+        false,
+        true,
+    )];
+    let down = vec![check("Pod issues", "Request timed out", true, false)];
+    let report = report(
+        &RunPlan::Preset(Preset::Pods),
+        &[
+            ("prod|eu", Some(&ok[..])),
+            ("dev", Some(&bad[..])),
+            ("test", Some(&down[..])),
+            ("slow", None),
+        ],
+    );
+    assert!(report.starts_with("# Pod issues\n"));
+    assert!(report.contains("| Check | prod\\|eu | dev | test | slow |"));
+    assert!(report.contains(
+        "| **Status** | Completed | Needs attention | Check failed | Waiting for results… |"
+    ));
+    assert!(report.contains("| Pod issues | OK: 0/9 pods need attention | ATTENTION: 3/9 pods \\| need attention | FAILED: Request timed out | - |"));
+}
+
+#[test]
+fn status_reports_the_worst_check() {
+    let mixed = vec![
+        check("a", "fine", false, false),
+        check("b", "odd", false, true),
+    ];
+    assert!(Status::of(Some(&mixed[..])) == Status::Attention);
+    let broken = vec![
+        check("a", "fine", false, true),
+        check("b", "down", true, false),
+    ];
+    assert!(Status::of(Some(&broken[..])) == Status::Failed);
+    assert!(Status::of(Some(&[])) == Status::Ok);
+    assert!(Status::of(None) == Status::Pending);
+}
+
+#[test]
+fn kubeconfig_list_joins_with_the_platform_separator() {
+    assert_eq!(join_kubeconfigs(&[]).unwrap(), None);
+    let (a, b) = (
+        std::env::temp_dir()
+            .join("one")
+            .to_string_lossy()
+            .into_owned(),
+        std::env::temp_dir()
+            .join("two")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let joined = join_kubeconfigs(&[a.clone(), b.clone()]).unwrap().unwrap();
+    let split: Vec<_> = std::env::split_paths(&joined).collect();
+    assert_eq!(
+        split,
+        [std::path::PathBuf::from(a), std::path::PathBuf::from(b)]
+    );
+    let unusable = if cfg!(windows) {
+        "bad\"path"
+    } else {
+        "bad:path"
+    };
+    assert!(join_kubeconfigs(&[unusable.to_owned()]).is_err());
+}
+
+#[test]
+fn top_is_allowed_for_nodes_and_pods_only() {
+    let RunPlan::Custom { args, scope } = custom_plan("kubectl top nodes").unwrap() else {
+        panic!("expected a custom run plan");
+    };
+    assert_eq!(args, ["top", "nodes"]);
+    assert_eq!(scope, "Cluster-wide");
+    let RunPlan::Custom { args, scope } = custom_plan("top pods -n staging").unwrap() else {
+        panic!("expected a custom run plan");
+    };
+    assert_eq!(args, ["top", "pods", "--namespace=staging"]);
+    assert_eq!(scope, "Namespace staging");
+    assert!(custom_plan("top pods -A").is_ok());
+    for command in [
+        "top nodes -A",
+        "top nodes -n kube-system",
+        "top deployments",
+        "top pod/web",
+        "top pods -o yaml",
+        "top",
+    ] {
+        assert!(custom_plan(command).is_err(), "{command}");
+    }
+}
+
+#[test]
+fn node_usage_flags_busy_and_unmeasured_nodes() {
+    let (summary, issues) = Preset::NodeUsage
+        .summarize("n1   250m   12%   1024Mi   40%\nn2   900m   71%   2048Mi   64%\n")
+        .unwrap();
+    assert_eq!(
+        summary,
+        "2 nodes · highest CPU 71% (n2) · highest memory 64% (n2)"
+    );
+    assert!(!issues);
+    let (summary, issues) = Preset::NodeUsage
+        .summarize("n1   1900m   95%   1024Mi   40%\n")
+        .unwrap();
+    assert!(summary.contains("highest CPU 95% (n1)"));
+    assert!(issues);
+    let (summary, issues) = Preset::NodeUsage
+        .summarize("n1   <unknown>   <unknown>   <unknown>   <unknown>\n")
+        .unwrap();
+    assert_eq!(summary, "1 nodes · 1 without metrics");
+    assert!(issues);
+    assert!(Preset::NodeUsage.summarize("").is_err());
+    assert!(Preset::NodeUsage.summarize("garbage line").is_err());
 }
