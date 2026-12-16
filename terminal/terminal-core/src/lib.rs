@@ -732,35 +732,5 @@ fn pack(red: u8, green: u8, blue: u8) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn history_search_preserves_combining_marks_and_space_queries() {
-        let session = Session::start(
-            Size::checked(16, 2).unwrap(),
-            10,
-            TransportIo {
-                reader: Box::new(std::io::Cursor::new(
-                    "Needle\r\nCafe\u{301}\r\nfoo\r\nbar".as_bytes(),
-                )),
-                writer: Box::new(std::io::sink()),
-                master: None,
-                killer: None,
-                remote_resize: None,
-                shutdown: None,
-                track_shell_directory: false,
-            },
-            None,
-        )
-        .unwrap();
-        let updates = session.notifications();
-        while updates.recv_blocking().is_ok() {}
-
-        assert_eq!(session.find_latest("NEEDLE"), Some(2));
-        assert_eq!(session.find_latest("needle "), Some(2));
-        assert_eq!(session.find_latest("CAFE\u{301}"), Some(1));
-        assert_eq!(session.find_latest("  "), Some(0));
-        assert_eq!(session.find_latest("missing"), None);
-    }
-}
+#[path = "../tests/unit/viewport.rs"]
+mod tests;

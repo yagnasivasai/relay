@@ -26,6 +26,10 @@ fn default_history() -> u32 {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep SSH profiles inline to avoid an extra allocation per profile"
+)]
 pub enum Transport {
     Local {
         command: String,
@@ -388,6 +392,10 @@ impl SshProfile {
             .unwrap_or_default()
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Apply the SSH editor fields together"
+    )]
     pub fn update_login(
         &mut self,
         host: String,
@@ -507,11 +515,12 @@ impl SshProfile {
             }
         }
         let mut options = self.options(id);
-        if let Some(first) = options.jump_hosts.first_mut() {
-            if options.outbound_proxy.is_none() && options.proxy_command.is_none() {
-                options.outbound_proxy = first.outbound_proxy.take();
-                options.proxy_command = first.proxy_command.take();
-            }
+        if let Some(first) = options.jump_hosts.first_mut()
+            && options.outbound_proxy.is_none()
+            && options.proxy_command.is_none()
+        {
+            options.outbound_proxy = first.outbound_proxy.take();
+            options.proxy_command = first.proxy_command.take();
         }
         if self.reuse_session {
             // Include the full destination and jump profile settings, so a changed
@@ -896,75 +905,5 @@ fn parse_color(text: &str) -> gpui_kit::Result<u32> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn yaml_profiles_resolve_a_relative_palette() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile_path = dir.path().join("profiles.yaml");
-        let scheme_path = dir.path().join("scheme.json");
-        let scheme = serde_json::json!({
-            "name": "Sample",
-            "background": "#001122",
-            "foreground": "#ddeeff",
-            "cursor": "#ff0000",
-            "colors": vec!["#123456"; 16],
-        });
-        std::fs::write(scheme_path, scheme.to_string()).unwrap();
-        std::fs::write(
-            &profile_path,
-            r#"
-default_profile: local
-profiles:
-  - id: local
-    name: Local
-    color_scheme: scheme.json
-    transport:
-      type: local
-      command: cmd.exe
-"#,
-        )
-        .unwrap();
-        let profiles = Profiles::load(&profile_path).unwrap();
-        let palette = profiles.default_profile().palette().unwrap();
-        assert_eq!(palette.background, Some(0x001122));
-        assert_eq!(palette.ansi, [Some(0x123456); 16]);
-    }
-
-    #[test]
-    fn toml_profiles_support_ssh_and_reject_option_like_hosts() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("profiles.toml");
-        let source = r#"
-default_profile = "remote"
-[[profiles]]
-id = "remote"
-name = "Remote"
-[profiles.transport]
-type = "ssh"
-host = "host.example"
-user = "tester"
-port = 2222
-host_key_sha256 = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-identity_file = "id_ed25519"
-"#;
-        std::fs::write(&path, source).unwrap();
-        let profiles = Profiles::load(&path).unwrap();
-        let Transport::Ssh(profile) = &profiles.default_profile().transport else {
-            panic!("Expected SSH profile")
-        };
-        assert_eq!(profile.options("test").port, 2222);
-        assert_eq!(profile.options("test").user, "tester");
-        assert_eq!(
-            profile.options("test").identity_file,
-            Some(dir.path().join("id_ed25519"))
-        );
-        std::fs::write(
-            &path,
-            source.replace("host.example", "-oProxyCommand=invalid"),
-        )
-        .unwrap();
-        assert!(Profiles::load(&path).is_err());
-    }
-}
+#[path = "../tests/unit/profiles.rs"]
+mod tests;

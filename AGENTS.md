@@ -22,4 +22,6 @@ cargo test --locked -p relay windows_sftp_ -- --ignored --test-threads=1
 
 Use loopback fixtures and disposable profiles for tests. Keep host-key verification and the Windows Credential Manager integration intact. Leave private keys, real connection details, customer data, registry exports, and local logs out of commits and public evidence.
 
-GitHub Actions checks formatting, tests, and Windows builds. Publishing a release is a separate step triggered by a pushed `v*` tag after all checks pass.
+Unit tests live under each crate's `tests/unit` folder. The SFTP desktop fixture and workspace smoke scenarios live under `terminal/app/tests`. The EC2 signing fixture and live login test are opt-in and skipped by the default workspace and CI runs.
+
+GitHub Actions checks formatting, runs the workspace and Windows SFTP panel loopback tests, builds Windows x64 and ARM64, and runs both desktop smoke checks against the x64 release binary. Run `powershell -File .\tests\windows-smoke.ps1` after a local release build to use the same smoke runner. Publishing a release is a separate step triggered by a pushed `v*` tag after all checks pass.
