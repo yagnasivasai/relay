@@ -1,6 +1,30 @@
 use super::{
-    CheckResult, Preset, RunPlan, Status, custom_plan, join_kubeconfigs, pod_rows, report,
+    CheckResult, CustomPreset, Preset, RunPlan, Status, custom_plan, join_kubeconfigs, pod_rows,
+    report,
 };
+
+#[test]
+fn saved_custom_preset_keeps_its_name_and_revalidates_its_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("presets.json");
+    let preset = CustomPreset {
+        name: "Staging pods".into(),
+        command: "kubectl get pods -n staging".into(),
+    };
+    crate::write_json(&path, &[preset]).unwrap();
+    let mut saved: Vec<CustomPreset> = crate::read_json(&path).unwrap();
+
+    let plan = saved[0].plan().unwrap();
+    assert_eq!(plan.label(), "Staging pods");
+    assert_eq!(plan.scope(), "Namespace staging");
+    let RunPlan::Custom { args, .. } = plan else {
+        panic!("expected a custom preset plan");
+    };
+    assert_eq!(args, ["get", "pods", "--namespace=staging"]);
+
+    saved[0].command = "kubectl get pods --context=production".into();
+    assert!(saved[0].plan().is_err());
+}
 
 #[test]
 fn pod_table_uses_container_readiness_and_waiting_reason() {
@@ -29,7 +53,7 @@ fn pod_table_uses_container_readiness_and_waiting_reason() {
 
 #[test]
 fn custom_command_keeps_target_and_scope_under_relay_control() {
-    let RunPlan::Custom { args, scope } =
+    let RunPlan::Custom { args, scope, .. } =
         custom_plan("kubectl get deployments.apps/web -n staging -o wide").unwrap()
     else {
         panic!("expected a custom run plan");
@@ -241,12 +265,12 @@ fn kubeconfig_list_joins_with_the_platform_separator() {
 
 #[test]
 fn top_is_allowed_for_nodes_and_pods_only() {
-    let RunPlan::Custom { args, scope } = custom_plan("kubectl top nodes").unwrap() else {
+    let RunPlan::Custom { args, scope, .. } = custom_plan("kubectl top nodes").unwrap() else {
         panic!("expected a custom run plan");
     };
     assert_eq!(args, ["top", "nodes"]);
     assert_eq!(scope, "Cluster-wide");
-    let RunPlan::Custom { args, scope } = custom_plan("top pods -n staging").unwrap() else {
+    let RunPlan::Custom { args, scope, .. } = custom_plan("top pods -n staging").unwrap() else {
         panic!("expected a custom run plan");
     };
     assert_eq!(args, ["top", "pods", "--namespace=staging"]);

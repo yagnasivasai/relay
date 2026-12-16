@@ -73,6 +73,8 @@ struct Workspace {
     kubernetes_input: Option<Entity<InputState>>,
     kubernetes_filter: Option<Entity<InputState>>,
     kubernetes_sidebar_width: Pixels,
+    kubernetes_custom_presets: Vec<kubernetes::CustomPreset>,
+    kubernetes_preset_path: Option<PathBuf>,
     kubernetes_run: Option<KubernetesRun>,
     kubernetes_history: Vec<KubernetesRun>,
     kubernetes_contexts: Option<anyhow::Result<Vec<String>>>,
@@ -1536,7 +1538,21 @@ impl Workspace {
     }
 
     fn confirm_kubernetes_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kubernetes_targets().is_empty()
+        let Some(input) = &self.kubernetes_input else {
+            return;
+        };
+        let plan = kubernetes::custom_plan(&input.read(cx).value());
+        self.confirm_kubernetes_plan(plan, window, cx);
+    }
+
+    fn confirm_kubernetes_plan(
+        &mut self,
+        plan: anyhow::Result<kubernetes::RunPlan>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.kubernetes_targets();
+        if targets.is_empty()
             || self
                 .kubernetes_run
                 .as_ref()
@@ -1544,11 +1560,7 @@ impl Workspace {
         {
             return;
         }
-        let Some(input) = &self.kubernetes_input else {
-            return;
-        };
-        let targets = self.kubernetes_targets();
-        let plan = match kubernetes::custom_plan(&input.read(cx).value()) {
+        let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
                 drop(window.prompt(
@@ -1561,9 +1573,13 @@ impl Workspace {
                 return;
             }
         };
-        let kubernetes::RunPlan::Custom { args, scope } = &plan else {
+        let kubernetes::RunPlan::Custom { name, args, scope } = &plan else {
             return;
         };
+        let title = name.as_ref().map_or_else(
+            || "Run on the selected contexts?".to_owned(),
+            |name| format!("Run {name} on the selected contexts?"),
+        );
         let detail = format!(
             "kubectl {}\n{}\n\n{}",
             args.join(" "),
@@ -1572,7 +1588,7 @@ impl Workspace {
         );
         let choice = window.prompt(
             PromptLevel::Info,
-            "Run on the selected contexts?",
+            &title,
             Some(&detail),
             &["Cancel", "Run"],
             cx,
@@ -1585,6 +1601,218 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    fn save_kubernetes_presets(
+        &mut self,
+        presets: Vec<kubernetes::CustomPreset>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let path = self
+            .kubernetes_preset_path
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("The custom preset settings are unavailable."))?;
+        write_json(path, &presets)?;
+        self.kubernetes_custom_presets = presets;
+        cx.notify();
+        Ok(())
+    }
+
+    fn edit_kubernetes_preset(
+        &mut self,
+        preset: Option<kubernetes::CustomPreset>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = if preset.is_some() {
+            "Edit custom preset"
+        } else {
+            "New custom preset"
+        };
+        let original = preset.as_ref().map(|preset| preset.name.clone());
+        let initial_command = preset.map_or_else(
+            || {
+                self.kubernetes_input
+                    .as_ref()
+                    .map_or_else(String::new, |input| input.read(cx).value().to_string())
+            },
+            |preset| preset.command,
+        );
+        let name = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Preset name");
+            if let Some(original) = &original {
+                input.set_value(original.clone(), window, cx);
+            }
+            input
+        });
+        let command = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("get pods -A");
+            input.set_value(initial_command, window, cx);
+            input
+        });
+        let error = Rc::new(RefCell::new(None::<SharedString>));
+        let initial_focus = Cell::new(true);
+        let workspace = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
+            if initial_focus.replace(false) {
+                name.focus_handle(cx).focus(window, cx);
+            }
+            let (name_field, command_field) = (name.clone(), command.clone());
+            let (workspace, original, save_error) =
+                (workspace.clone(), original.clone(), error.clone());
+            dialog
+                .title(title)
+                .description("Save a read-only kubectl command for reuse across selected clusters.")
+                .child(Input::new(&name).aria_label("Preset name"))
+                .child(Input::new(&command).aria_label("Read-only kubectl command"))
+                .children(
+                    error.borrow().clone().map(|message| {
+                        div().text_sm().text_color(cx.theme().danger).child(message)
+                    }),
+                )
+                .show_cancel(true)
+                .ok_text("Save preset")
+                .on_ok(move |_, window, cx| {
+                    let name = name_field.read(cx).value().trim().to_owned();
+                    let command = command_field.read(cx).value().trim().to_owned();
+                    let result = workspace
+                        .update(cx, |workspace, cx| {
+                            anyhow::ensure!(
+                                !name.is_empty() && !name.chars().any(char::is_control),
+                                "Enter a preset name."
+                            );
+                            let mut presets = workspace.kubernetes_custom_presets.clone();
+                            anyhow::ensure!(
+                                !presets.iter().any(|preset| {
+                                    Some(&preset.name) != original.as_ref()
+                                        && preset.name.eq_ignore_ascii_case(&name)
+                                }),
+                                "A custom preset already uses that name."
+                            );
+                            let preset = kubernetes::CustomPreset { name, command };
+                            preset.plan()?;
+                            if let Some(original) = &original {
+                                let existing = presets
+                                    .iter_mut()
+                                    .find(|preset| &preset.name == original)
+                                    .ok_or_else(|| anyhow::anyhow!("This preset was removed."))?;
+                                *existing = preset;
+                            } else {
+                                presets.push(preset);
+                            }
+                            workspace.save_kubernetes_presets(presets, cx)
+                        })
+                        .and_then(|result| result);
+                    if let Err(error) = result {
+                        *save_error.borrow_mut() = Some(error.to_string().into());
+                        window.refresh();
+                        return false;
+                    }
+                    true
+                })
+        });
+    }
+
+    fn remove_kubernetes_preset(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = window.prompt(
+            PromptLevel::Warning,
+            &format!("Remove the custom preset {name}?"),
+            None,
+            &["Cancel", "Remove"],
+            cx,
+        );
+        cx.spawn_in(window, async move |workspace, cx| {
+            if !matches!(choice.await, Ok(1)) {
+                return;
+            }
+            let _ = cx.update(|window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    let mut presets = workspace.kubernetes_custom_presets.clone();
+                    presets.retain(|preset| preset.name != name);
+                    if let Err(error) = workspace.save_kubernetes_presets(presets, cx) {
+                        drop(window.prompt(
+                            PromptLevel::Warning,
+                            "Could not remove preset",
+                            Some(&error.to_string()),
+                            &["OK"],
+                            cx,
+                        ));
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn custom_kubernetes_menu(
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+        workspace: WeakEntity<Self>,
+        presets: Vec<kubernetes::CustomPreset>,
+        can_run: bool,
+    ) -> PopupMenu {
+        menu.submenu("Custom presets", window, cx, move |mut menu, window, cx| {
+            let add = workspace.clone();
+            menu = menu.item(
+                PopupMenuItem::new("New preset…").on_click(move |_, window, cx| {
+                    let _ = add.update(cx, |workspace, cx| {
+                        workspace.edit_kubernetes_preset(None, window, cx)
+                    });
+                }),
+            );
+            if presets.is_empty() {
+                return menu;
+            }
+            menu = menu.separator();
+            for preset in &presets {
+                let (workspace, preset) = (workspace.clone(), preset.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(preset.name.clone())
+                        .disabled(!can_run)
+                        .on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |workspace, cx| {
+                                workspace.confirm_kubernetes_plan(preset.plan(), window, cx);
+                            });
+                        }),
+                );
+            }
+            menu = menu.separator();
+            for (label, remove) in [("Edit preset", false), ("Remove preset", true)] {
+                let (workspace, presets) = (workspace.clone(), presets.clone());
+                menu = menu.submenu(label, window, cx, move |mut menu, _, _| {
+                    for preset in &presets {
+                        let (workspace, preset) = (workspace.clone(), preset.clone());
+                        menu = menu.item(PopupMenuItem::new(preset.name.clone()).on_click(
+                            move |_, window, cx| {
+                                let _ = workspace.update(cx, |workspace, cx| {
+                                    if remove {
+                                        workspace.remove_kubernetes_preset(
+                                            preset.name.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        workspace.edit_kubernetes_preset(
+                                            Some(preset.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            },
+                        ));
+                    }
+                    menu.scrollable(true)
+                });
+            }
+            menu.scrollable(true)
+        })
     }
 
     fn kubernetes_status_color(status: kubernetes::Status, cx: &App) -> Hsla {
@@ -1718,10 +1946,11 @@ impl Workspace {
             .overflow_y_scroll();
         let mut footer = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_4()
-            .px_4()
-            .py_2()
+            .gap_3()
+            .px_3()
+            .py_1()
             .text_xs()
             .border_t_1()
             .border_color(border);
@@ -1737,7 +1966,7 @@ impl Workspace {
                         .border_b_1()
                         .border_color(border)
                         .px_3()
-                        .py_2()
+                        .py_1()
                         .children(cells.into_iter().zip(widths).enumerate().map(
                             |(index, (cell, width))| {
                                 div()
@@ -2149,10 +2378,11 @@ impl Workspace {
             .flex_none()
             .w(width)
             .min_h_0()
-            .p_3()
-            .gap_3()
+            .p_2()
+            .gap_2()
             .children(self.kubernetes_filter.as_ref().map(|input| {
                 Input::new(input)
+                    .small()
                     .prefix(Icon::new(IconName::Search))
                     .cleanable(true)
                     .aria_label("Filter clusters")
@@ -2167,7 +2397,7 @@ impl Workspace {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child(format!("CLUSTERS · {} of {total}", targets.len())),
+                            .child(format!("Clusters · {}/{total}", targets.len())),
                     )
                     .child(
                         Button::new("kube-select-all")
@@ -2199,7 +2429,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .pt_2()
+                    .pt_1()
                     .border_t_1()
                     .border_color(border)
                     .child(
@@ -2272,86 +2502,68 @@ impl Workspace {
                     cx.new(|_| drag.clone())
                 },
             );
-        let mut shortcuts = div().flex().flex_wrap().items_center().gap_2();
-        for (index, (label, plan)) in [
-            ("Quick health", kubernetes::RunPlan::Health),
-            (
-                "Pods -A",
-                kubernetes::RunPlan::Preset(kubernetes::Preset::Pods),
-            ),
-            (
-                "Top nodes",
-                kubernetes::RunPlan::Preset(kubernetes::Preset::NodeUsage),
-            ),
-            (
-                "Events",
-                kubernetes::RunPlan::Preset(kubernetes::Preset::Events),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let button = Button::new(("kube-shortcut", index))
-                .small()
-                .rounded_full()
-                .label(label)
-                .disabled(!can_run)
-                .on_click(cx.listener(move |workspace, _, _, cx| {
-                    workspace.run_kubernetes(plan.clone(), workspace.kubernetes_targets(), cx);
-                }));
-            shortcuts = shortcuts.child(if index == 0 {
-                button.primary()
-            } else {
-                button.outline()
+        let custom_presets = self.kubernetes_custom_presets.clone();
+        let presets = Button::new("kube-presets")
+            .small()
+            .outline()
+            .label("Presets")
+            .dropdown_menu(move |mut menu, window, cx| {
+                let run_item = |label, plan: kubernetes::RunPlan| {
+                    let workspace = workspace.clone();
+                    PopupMenuItem::new(label)
+                        .disabled(!can_run)
+                        .on_click(move |_, _, cx| {
+                            let _ = workspace.update(cx, |workspace, cx| {
+                                workspace.run_kubernetes(
+                                    plan.clone(),
+                                    workspace.kubernetes_targets(),
+                                    cx,
+                                );
+                            });
+                        })
+                };
+                menu = Self::custom_kubernetes_menu(
+                    menu,
+                    window,
+                    cx,
+                    workspace.clone(),
+                    custom_presets.clone(),
+                    can_run,
+                )
+                .separator()
+                .item(run_item("Quick health", kubernetes::RunPlan::Health))
+                .separator();
+                for preset in kubernetes::Preset::ALL {
+                    menu = menu.item(run_item(
+                        preset.label(),
+                        kubernetes::RunPlan::Preset(preset),
+                    ));
+                }
+                menu
             });
-        }
         let toolbar = div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .px_4()
-            .py_3()
-            .child(
-                shortcuts
-                    .child(
-                        Button::new("kube-presets")
-                            .small()
-                            .outline()
-                            .rounded_full()
-                            .label("Presets")
-                            .disabled(!can_run)
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for preset in kubernetes::Preset::ALL {
-                                    let workspace = workspace.clone();
-                                    menu = menu.item(PopupMenuItem::new(preset.label()).on_click(
-                                        move |_, _, cx| {
-                                            let _ = workspace.update(cx, |workspace, cx| {
-                                                workspace.run_kubernetes(
-                                                    kubernetes::RunPlan::Preset(preset),
-                                                    workspace.kubernetes_targets(),
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu
-                            }),
-                    )
-                    .child(controls),
-            )
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(panel.opacity(0.35))
+            .child(presets)
             .children(self.kubernetes_input.as_ref().map(|input| {
-                let suggested_input = input.clone();
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .flex_1()
+                    .min_w(px(180.))
+                    .gap_1()
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(input)
+                                .small()
                                 .prefix(
                                     div()
-                                        .text_sm()
+                                        .text_xs()
                                         .text_color(muted)
                                         .font_family("Cascadia Mono")
                                         .child("kubectl"),
@@ -2360,33 +2572,8 @@ impl Workspace {
                         ),
                     )
                     .child(
-                        Button::new("kube-command-suggestions")
-                            .small()
-                            .outline()
-                            .label("Suggestions")
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for command in [
-                                    "get pods -A",
-                                    "get nodes -o wide",
-                                    "get deployments -A",
-                                    "get events -A",
-                                    "top nodes",
-                                    "top pods -A",
-                                ] {
-                                    let input = suggested_input.clone();
-                                    menu = menu.item(PopupMenuItem::new(command).on_click(
-                                        move |_, window, cx| {
-                                            input.update(cx, |input, cx| {
-                                                input.set_value(command, window, cx)
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu
-                            }),
-                    )
-                    .child(
                         Button::new("run-kubernetes-command")
+                            .small()
                             .primary()
                             .label("Run")
                             .tooltip("Run command (Ctrl+Enter)")
@@ -2395,7 +2582,8 @@ impl Workspace {
                                 workspace.confirm_kubernetes_command(window, cx)
                             })),
                     )
-            }));
+            }))
+            .child(controls);
         div()
             .id("kubernetes-tab")
             .on_drag_move(cx.listener(
@@ -3533,6 +3721,16 @@ fn main() {
         return;
     }
     let split = std::env::args().any(|arg| arg == "--split");
+    let (kubernetes_custom_presets, kubernetes_preset_path) = if smoke || workspace_smoke {
+        (Vec::new(), None)
+    } else {
+        let loaded = preference_path(kubernetes::CUSTOM_PRESETS_PREFERENCE)
+            .and_then(|path| read_json(&path).map(|presets| (presets, Some(path))));
+        loaded.unwrap_or_else(|error| {
+            eprintln!("Could not read custom Kubernetes presets: {error}");
+            (Vec::new(), None)
+        })
+    };
     let kubeconfig_files: Vec<String> = if smoke || workspace_smoke {
         Vec::new()
     } else {
@@ -3774,6 +3972,8 @@ fn main() {
                     kubernetes_input: None,
                     kubernetes_filter: None,
                     kubernetes_sidebar_width: px(260.),
+                    kubernetes_custom_presets: kubernetes_custom_presets.clone(),
+                    kubernetes_preset_path: kubernetes_preset_path.clone(),
                     kubernetes_run: None,
                     kubernetes_history: Vec::new(),
                     kubernetes_contexts: None,

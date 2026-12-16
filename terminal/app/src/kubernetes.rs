@@ -15,6 +15,7 @@ const EXECUTABLE_ENV: &str = "RELAY_KUBECTL_EXECUTABLE";
 pub(crate) const DEFAULT_EXECUTABLE: &str = "kubectl.exe";
 pub(crate) const EXECUTABLE_PREFERENCE: &str = "kubectl-executable.json";
 pub(crate) const KUBECONFIG_PREFERENCE: &str = "kubeconfig-files.json";
+pub(crate) const CUSTOM_PRESETS_PREFERENCE: &str = "kubernetes-presets.json";
 
 pub(crate) fn join_kubeconfigs(files: &[String]) -> Result<Option<String>> {
     if files.is_empty() {
@@ -347,7 +348,11 @@ fn container_statuses(pod: &Value) -> impl Iterator<Item = &Value> {
 pub(crate) enum RunPlan {
     Health,
     Preset(Preset),
-    Custom { args: Vec<String>, scope: String },
+    Custom {
+        name: Option<String>,
+        args: Vec<String>,
+        scope: String,
+    },
 }
 
 impl RunPlan {
@@ -355,7 +360,7 @@ impl RunPlan {
         match self {
             Self::Health => "Quick health",
             Self::Preset(preset) => preset.label(),
-            Self::Custom { .. } => "Custom command",
+            Self::Custom { name, .. } => name.as_deref().unwrap_or("Custom command"),
         }
     }
 
@@ -374,6 +379,22 @@ impl RunPlan {
             Self::Preset(_) => "Cluster-wide",
             Self::Custom { scope, .. } => scope,
         }
+    }
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(crate) struct CustomPreset {
+    pub(crate) name: String,
+    pub(crate) command: String,
+}
+
+impl CustomPreset {
+    pub(crate) fn plan(&self) -> Result<RunPlan> {
+        let mut plan = custom_plan(&self.command)?;
+        if let RunPlan::Custom { name, .. } = &mut plan {
+            *name = Some(self.name.clone());
+        }
+        Ok(plan)
     }
 }
 
@@ -444,6 +465,7 @@ pub(crate) fn custom_plan(input: &str) -> Result<RunPlan> {
         "Each context’s default namespace"
     };
     Ok(RunPlan::Custom {
+        name: None,
         args,
         scope: scope.unwrap_or_else(|| default_scope.into()),
     })
