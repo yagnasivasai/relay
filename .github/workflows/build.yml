@@ -8,19 +8,25 @@ permissions:
 
 jobs:
   # Stage 1: Static analysis for the Windows target
-  lint:
-    name: Stage 1 - Format & Clippy
+  fmt:
+    name: Stage 1 - Format Check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: Stage 1 - Clippy
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   # Stage 2: Standard workspace tests
   unit-test:
     name: Stage 2 - Workspace Unit Tests
-    needs: [lint]
+    needs: [fmt, clippy]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,11 +36,14 @@ jobs:
   # Stage 3: Isolated UI & SFTP loopback tests
   integration-test:
     name: Stage 3 - GUI & SFTP Integration
-    needs: [lint]
+    needs: [fmt, clippy]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      - name: Compile Windows SFTP panel test
+        timeout-minutes: 30
+        run: cargo test --locked -p relay --no-run
       - name: Windows SFTP panel loopback test
         timeout-minutes: 5
         run: cargo test --locked -p relay sftp_browser::gui_test::windows_sftp_opens_inside_terminal_view -- --exact --ignored --test-threads=1
@@ -42,7 +51,7 @@ jobs:
   # Stage 4: Cross-architecture release compilation
   build:
     name: Stage 4 - Build (${{ matrix.target }})
-    needs: [lint]
+    needs: [fmt, clippy]
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -86,7 +95,7 @@ jobs:
   release:
     name: Stage 6 - Publish Release
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: [lint, unit-test, integration-test, smoke-test]
+    needs: [fmt, clippy, unit-test, integration-test, smoke-test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

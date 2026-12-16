@@ -62,17 +62,24 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                             }
                             let narrow = px(620.);
                             window.resize(size(narrow, px(440.)));
-                            window.on_next_frame(move |window, cx| {
-                                if !check_visible_active_tab(test_workspace.read(cx), window, narrow) {
+                            wait_for_tab_layout(test_workspace.clone(), window, narrow, 30, move |passed, window, cx| {
+                                if !passed {
                                     eprintln!("GPUI narrow workspace smoke failed");
                                     cx.quit();
                                     return;
                                 }
-                                let wide = px(1190.);
+                                let wide = window.display(cx).map_or(px(1190.), |display| {
+                                    px(1190.).min(display.visible_bounds().size.width - px(48.))
+                                });
+                                if wide <= narrow {
+                                    eprintln!("GPUI display is too narrow for the wide workspace smoke check");
+                                    cx.quit();
+                                    return;
+                                }
                                 test_workspace.update(cx, |workspace, cx| workspace.select_tab(0, window, cx));
                                 window.resize(size(wide, px(650.)));
-                                window.on_next_frame(move |window, cx| {
-                                    if !check_visible_active_tab(test_workspace.read(cx), window, wide) {
+                                wait_for_tab_layout(test_workspace, window, wide, 30, |passed, _, cx| {
+                                    if !passed {
                                         eprintln!("GPUI wide workspace smoke failed");
                                     } else {
                                         println!("GPUI workspace smoke completed");
@@ -357,6 +364,7 @@ fn check_visible_active_tab(
     workspace: &Workspace,
     window: &Window,
     expected_width: Pixels,
+    report: bool,
 ) -> bool {
     let scroll = &workspace.tab_scroll;
     let viewport = scroll.bounds();
@@ -367,10 +375,30 @@ fn check_visible_active_tab(
             && tab.right() + offset <= viewport.right() + px(1.)
     });
     let resized = (width - expected_width).abs() <= px(2.);
-    println!(
-        "GPUI tab layout at {:?}, {:.0}% scaling: active tab visible = {visible}, expected width = {resized}",
-        width,
-        window.scale_factor() * 100.
-    );
+    if report || (visible && resized) {
+        println!(
+            "GPUI tab layout at {width:?} (requested {expected_width:?}), {:.0}% scaling: active tab visible = {visible}, expected width = {resized}",
+            window.scale_factor() * 100.
+        );
+    }
     visible && resized
+}
+
+fn wait_for_tab_layout(
+    workspace: Entity<Workspace>,
+    window: &mut Window,
+    expected_width: Pixels,
+    attempts: u8,
+    complete: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) {
+    window.on_next_frame(move |window, cx| {
+        let ready =
+            check_visible_active_tab(workspace.read(cx), window, expected_width, attempts == 1);
+        if ready || attempts == 1 {
+            complete(ready, window, cx);
+        } else {
+            wait_for_tab_layout(workspace, window, expected_width, attempts - 1, complete);
+        }
+    });
+    window.refresh();
 }
