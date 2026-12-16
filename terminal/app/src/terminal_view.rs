@@ -18,7 +18,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use relay_terminal_core::ssh::{AuthChallenge, SshConnection};
 use relay_terminal_core::{CellFlags, DisplayCell, Session, TermMode};
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 pub(crate) const PANEL_NAME: &str = "RelayTerminal";
 
@@ -26,8 +31,9 @@ const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 struct SftpResize {
+    terminal: EntityId,
     width: Pixels,
-    start_x: Pixels,
+    start_x: Cell<Pixels>,
 }
 
 impl Render for SftpResize {
@@ -691,18 +697,26 @@ impl TerminalView {
     }
 
     fn find(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_task = None;
         let Some(session) = self.session.clone() else {
             return;
         };
         if query.is_empty() {
             return;
         }
-        let search = cx
-            .background_executor()
-            .spawn(async move { session.find_latest(&query) });
+        let (result, search) = async_channel::bounded(1);
+        cx.background_executor()
+            .spawn(async move {
+                let matched = session.find_latest_until(&query, || result.is_closed());
+                let _ = result.try_send(matched);
+            })
+            .detach();
         self.search_task = Some(cx.spawn(async move |view, cx| {
-            let result = search.await;
+            let Ok(result) = search.recv().await else {
+                return;
+            };
             let _ = view.update(cx, |view, cx| {
+                view.search_task = None;
                 if let Some(offset) = result {
                     view.scroll(ScrollRequest::Offset(offset), cx);
                     view.status = None;
@@ -1133,6 +1147,7 @@ impl Render for TerminalView {
                     .justify_end()
                     .on_action(cx.listener(|view, _: &DismissSearch, window, cx| {
                         view.search_open = false;
+                        view.search_task = None;
                         view.focus.focus(window, cx);
                         cx.notify();
                     }))
@@ -1251,13 +1266,17 @@ impl Render for TerminalView {
         {
             let max_width = window.viewport_size().width * 0.55;
             let width = self.sftp_width.min(max_width);
+            let terminal = cx.entity_id();
             row = row
                 .on_drag_move(
                     cx.listener(move |view, event: &DragMoveEvent<SftpResize>, _, cx| {
                         let drag = event.drag(cx);
-                        view.sftp_width = (drag.width + drag.start_x - event.event.position.x)
-                            .clamp(px(245.).min(max_width), px(640.).min(max_width));
-                        cx.notify();
+                        if drag.terminal == terminal {
+                            view.sftp_width = (drag.width + drag.start_x.get()
+                                - event.event.position.x)
+                                .clamp(px(245.).min(max_width), px(640.).min(max_width));
+                            cx.notify();
+                        }
                     }),
                 )
                 .child(
@@ -1283,12 +1302,17 @@ impl Render for TerminalView {
                                 .occlude()
                                 .cursor_col_resize()
                                 .hover(|style| style.bg(cx.theme().secondary_hover))
-                                .on_drag(width, move |width, _, window, cx| {
-                                    cx.new(|_| SftpResize {
-                                        width: *width,
-                                        start_x: window.mouse_position().x,
-                                    })
-                                }),
+                                .on_drag(
+                                    SftpResize {
+                                        terminal,
+                                        width,
+                                        start_x: Cell::new(px(0.)),
+                                    },
+                                    |drag, _, window, cx| {
+                                        drag.start_x.set(window.mouse_position().x);
+                                        cx.new(|_| drag.clone())
+                                    },
+                                ),
                         ),
                 );
         }

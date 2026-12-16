@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-ssh = ["dep:regex", "dep:serde", "dep:getrandom", "dep:subtle", "dep:zeroize", "dep:base64", "dep:hmac", "dep:sha1", "dep:sha2", "dep:russh", "dep:russh-sftp", "dep:tempfile", "dep:tokio", "dep:aws-config", "dep:aws-sdk-ec2instanceconnect", "dep:rand"]
+ssh = ["dep:regex", "dep:serde", "dep:getrandom", "dep:subtle", "dep:zeroize", "dep:base64", "dep:bytes", "dep:hmac", "dep:sha1", "dep:sha2", "dep:russh", "dep:russh-sftp", "dep:tempfile", "dep:tokio", "dep:aws-config", "dep:aws-sdk-ec2instanceconnect", "dep:rand"]
 
 [dependencies]
 regex = { version = "1", optional = true }
@@ -14,6 +14,7 @@ getrandom = { version = "0.4", optional = true }
 subtle = { version = "2", optional = true }
 zeroize = { version = "1.8", optional = true }
 base64 = { version = "0.22", optional = true }
+bytes = { version = "1", optional = true }
 hmac = { version = "0.13", optional = true }
 sha1 = { version = "0.11", optional = true }
 sha2 = { version = "0.11", optional = true }

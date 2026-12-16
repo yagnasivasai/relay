@@ -1,8 +1,60 @@
-use super::{CheckResult, Preset, RunPlan, Status, custom_plan, join_kubeconfigs, report};
+use super::{
+    CheckResult, CustomPreset, Preset, RunPlan, Status, custom_plan, join_kubeconfigs, pod_rows,
+    report,
+};
+
+#[test]
+fn saved_custom_preset_keeps_its_name_and_revalidates_its_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("presets.json");
+    let preset = CustomPreset {
+        name: "Staging pods".into(),
+        command: "kubectl get pods -n staging".into(),
+    };
+    crate::write_json(&path, &[preset]).unwrap();
+    let mut saved: Vec<CustomPreset> = crate::read_json(&path).unwrap();
+
+    let plan = saved[0].plan().unwrap();
+    assert_eq!(plan.label(), "Staging pods");
+    assert_eq!(plan.scope(), "Namespace staging");
+    let RunPlan::Custom { args, .. } = plan else {
+        panic!("expected a custom preset plan");
+    };
+    assert_eq!(args, ["get", "pods", "--namespace=staging"]);
+
+    saved[0].command = "kubectl get pods --context=production".into();
+    assert!(saved[0].plan().is_err());
+}
+
+#[test]
+fn pod_table_uses_container_readiness_and_waiting_reason() {
+    let response: serde_json::Value = serde_json::from_str(
+        r#"{"items":[
+        {
+            "metadata":{"namespace":"payments","name":"ledger"},
+            "spec":{"containers":[{"name":"ledger"},{"name":"proxy"}]},
+            "status":{"phase":"Running","containerStatuses":[
+                {"ready":false,"restartCount":14,"state":{"waiting":{"reason":"CrashLoopBackOff"}}},
+                {"ready":true,"restartCount":1}
+            ]}
+        },
+        {"metadata":{"name":"finished"},"status":{"phase":"Succeeded"}}
+    ]}"#,
+    )
+    .unwrap();
+    let rows = pod_rows(response["items"].as_array().unwrap());
+    assert_eq!(rows[0].namespace, "payments");
+    assert_eq!(rows[0].name, "ledger");
+    assert_eq!(rows[0].ready, "1/2");
+    assert_eq!(rows[0].restarts, 15);
+    assert_eq!(rows[0].status, "CrashLoopBackOff");
+    assert!(rows[0].state == Status::Failed);
+    assert!(rows[1].state == Status::Ok);
+}
 
 #[test]
 fn custom_command_keeps_target_and_scope_under_relay_control() {
-    let RunPlan::Custom { args, scope } =
+    let RunPlan::Custom { args, scope, .. } =
         custom_plan("kubectl get deployments.apps/web -n staging -o wide").unwrap()
     else {
         panic!("expected a custom run plan");
@@ -132,12 +184,14 @@ fn quick_health_stays_a_subset_of_the_presets_menu() {
 
 fn check(label: &'static str, summary: &str, failed: bool, issues: bool) -> CheckResult {
     CheckResult {
+        index: 0,
         label,
         command: String::new(),
         summary: summary.into(),
         output: String::new(),
         failed,
         issues,
+        pods: None,
     }
 }
 
@@ -162,9 +216,9 @@ fn report_compares_contexts_and_escapes_table_syntax() {
     );
     assert!(report.starts_with("# Pod issues\n"));
     assert!(report.contains("| Check | prod\\|eu | dev | test | slow |"));
-    assert!(report.contains(
-        "| **Status** | Completed | Needs attention | Check failed | Waiting for results… |"
-    ));
+    assert!(
+        report.contains("| **Status** | Completed | Needs attention | Check failed | Incomplete |")
+    );
     assert!(report.contains("| Pod issues | OK: 0/9 pods need attention | ATTENTION: 3/9 pods \\| need attention | FAILED: Request timed out | - |"));
 }
 
@@ -213,12 +267,12 @@ fn kubeconfig_list_joins_with_the_platform_separator() {
 
 #[test]
 fn top_is_allowed_for_nodes_and_pods_only() {
-    let RunPlan::Custom { args, scope } = custom_plan("kubectl top nodes").unwrap() else {
+    let RunPlan::Custom { args, scope, .. } = custom_plan("kubectl top nodes").unwrap() else {
         panic!("expected a custom run plan");
     };
     assert_eq!(args, ["top", "nodes"]);
     assert_eq!(scope, "Cluster-wide");
-    let RunPlan::Custom { args, scope } = custom_plan("top pods -n staging").unwrap() else {
+    let RunPlan::Custom { args, scope, .. } = custom_plan("top pods -n staging").unwrap() else {
         panic!("expected a custom run plan");
     };
     assert_eq!(args, ["top", "pods", "--namespace=staging"]);

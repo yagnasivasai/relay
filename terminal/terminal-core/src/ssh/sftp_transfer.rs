@@ -8,6 +8,8 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
 };
 
+pub(super) const COPY_BUFFER_SIZE: usize = 64 * 1024;
+
 #[derive(Clone, Default)]
 pub struct TransferProgress(std::sync::Arc<std::sync::Mutex<TransferSnapshot>>);
 
@@ -40,12 +42,12 @@ impl TransferProgress {
 pub(super) async fn copy_file(
     reader: &mut (impl AsyncRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
+    buffer: &mut [u8],
     progress: &TransferProgress,
 ) -> Result<u64> {
     let mut bytes = 0;
-    let mut buffer = vec![0; 64 * 1024];
     loop {
-        let count = reader.read(&mut buffer).await?;
+        let count = reader.read(buffer).await?;
         if count == 0 {
             return Ok(bytes);
         }
@@ -85,6 +87,7 @@ pub(super) async fn upload_tree(
     }
 
     let mut bytes = 0;
+    let mut buffer = vec![0; COPY_BUFFER_SIZE];
     for (local, remote, directory) in plan {
         ensure!(
             local_kind(&local).await? == directory,
@@ -104,7 +107,7 @@ pub(super) async fn upload_tree(
                 )
                 .await?;
             progress.begin(&remote, Some(reader.metadata().await?.len()));
-            bytes += copy_file(&mut reader, &mut writer, progress).await?;
+            bytes += copy_file(&mut reader, &mut writer, &mut buffer, progress).await?;
             writer.close().await?;
             progress.complete();
         }
@@ -140,6 +143,7 @@ pub(super) async fn download_tree(
     }
 
     let mut bytes = 0;
+    let mut buffer = vec![0; COPY_BUFFER_SIZE];
     for (entry, target) in paths {
         if entry.directory {
             check_directory(session, &entry.path).await?;
@@ -168,7 +172,7 @@ pub(super) async fn download_tree(
             let mut reader = session.open(&entry.path).await?;
             let mut writer = fs::File::from_std(staged.reopen()?);
             progress.begin(&entry.path, metadata.size);
-            bytes += copy_file(&mut reader, &mut writer, progress).await?;
+            bytes += copy_file(&mut reader, &mut writer, &mut buffer, progress).await?;
             writer.flush().await?;
             drop(writer);
             reader.close().await?;

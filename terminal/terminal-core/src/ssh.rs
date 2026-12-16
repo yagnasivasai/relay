@@ -621,7 +621,7 @@ impl SshConnection {
         })?;
         let (mut read, write) = channel.split();
         let (outbound, input) = async_channel::bounded::<Vec<u8>>(32);
-        let (output, inbound) = async_channel::bounded::<Vec<u8>>(32);
+        let (output, inbound) = async_channel::bounded::<bytes::Bytes>(32);
         let (geometry, mut sizes) = watch::channel(size);
         let (stop, mut stopped) = watch::channel(false);
         runtime()?.spawn(async move {
@@ -634,8 +634,9 @@ impl SshConnection {
                     while let Some(event) = read.wait().await {
                         match event {
                             ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                                if output.send(data.to_vec()).await.is_err() { break }
-                                for command in script.feed(&data) {
+                                let commands = script.feed(&data);
+                                if output.send(data).await.is_err() { break }
+                                for command in commands {
                                     if write.data_bytes(command).await.is_err() { return; }
                                 }
                             }
@@ -675,7 +676,7 @@ impl SshConnection {
             TransportIo {
                 reader: Box::new(Reader {
                     inbound,
-                    buffer: Cursor::new(Vec::new()),
+                    buffer: Cursor::new(bytes::Bytes::new()),
                 }),
                 writer: Box::new(Writer(outbound)),
                 master: None,
@@ -883,7 +884,10 @@ impl SshConnection {
             progress.begin(&remote, size);
             let mut source = sftp.open(remote).await?;
             let mut destination = tokio::fs::File::from_std(staged.reopen()?);
-            let bytes = sftp_transfer::copy_file(&mut source, &mut destination, progress).await?;
+            let mut buffer = vec![0; sftp_transfer::COPY_BUFFER_SIZE];
+            let bytes =
+                sftp_transfer::copy_file(&mut source, &mut destination, &mut buffer, progress)
+                    .await?;
             destination.flush().await?;
             source.close().await?;
             Ok::<_, anyhow::Error>(bytes)
@@ -918,7 +922,10 @@ impl SshConnection {
                     OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
                 )
                 .await?;
-            let bytes = sftp_transfer::copy_file(&mut source, &mut destination, progress).await?;
+            let mut buffer = vec![0; sftp_transfer::COPY_BUFFER_SIZE];
+            let bytes =
+                sftp_transfer::copy_file(&mut source, &mut destination, &mut buffer, progress)
+                    .await?;
             destination.close().await?;
             progress.complete();
             Ok(bytes)
@@ -952,25 +959,29 @@ async fn confirmed(channel: &mut Channel<client::Msg>, request: &str) -> Result<
 }
 
 struct Reader {
-    inbound: async_channel::Receiver<Vec<u8>>,
-    buffer: Cursor<Vec<u8>>,
+    inbound: async_channel::Receiver<bytes::Bytes>,
+    buffer: Cursor<bytes::Bytes>,
 }
 
 impl Read for Reader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        loop {
-            let count = self.buffer.read(buffer)?;
-            if count > 0 {
-                return Ok(count);
+        let mut filled = 0;
+        while filled < buffer.len() {
+            filled += self.buffer.read(&mut buffer[filled..])?;
+            if filled == buffer.len() {
+                break;
             }
-            let Ok(bytes) = self.inbound.recv_blocking() else {
-                return Ok(0);
+            let bytes = if filled == 0 {
+                self.inbound.recv_blocking().ok()
+            } else {
+                self.inbound.try_recv().ok()
+            };
+            let Some(bytes) = bytes else {
+                break;
             };
             self.buffer = Cursor::new(bytes);
         }
+        Ok(filled)
     }
 }
 
