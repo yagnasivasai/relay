@@ -52,6 +52,22 @@ fn history_search_checks_older_batches_and_respects_eviction() {
 }
 
 #[test]
+fn history_search_can_stop_before_copying_an_older_batch() {
+    let mut lines = vec!["ordinary"; 90];
+    lines[0] = "older needle";
+    let session = session_from_output(&lines.join("\r\n"), 100);
+    let calls = std::cell::Cell::new(0);
+    assert_eq!(
+        session.find_latest_until("needle", || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 3
+        }),
+        None
+    );
+    assert!(session.find_latest("needle").is_some());
+}
+
+#[test]
 fn unchanged_snapshot_skips_projection_until_palette_changes() {
     let session = session_from_output("X", 0);
     let mut cells = Vec::new();

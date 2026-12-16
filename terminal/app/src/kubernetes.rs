@@ -42,29 +42,37 @@ fn command(executable: &str, kubeconfig: Option<&str>) -> Command {
 }
 
 pub(crate) fn contexts(executable: &str, kubeconfig: Option<&str>) -> Result<Vec<String>> {
-    let output = command(executable, kubeconfig)
-        .args([
+    let (success, stdout, stderr) = capture(
+        command(executable, kubeconfig).args([
             "config",
             "view",
             "-o",
             "go-template={{range .contexts}}{{printf \"%s%c\" .name 0}}{{end}}",
-        ])
-        .output()
-        .with_context(|| {
-            format!(
-                "Could not start {executable}. Use Choose kubectl.exe to select the executable."
-            )
-        })?;
-    if !output.status.success() {
-        bail!("kubectl could not read the kubeconfig ({}).", output.status);
+        ]),
+        Duration::from_secs(10),
+        || false,
+    )
+    .with_context(|| format!("Could not load contexts with {executable}"))?;
+    if !success {
+        let detail: String = String::from_utf8_lossy(&stderr)
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(400)
+            .collect();
+        bail!("kubectl could not read the kubeconfig. {detail}");
     }
-    let names = String::from_utf8(output.stdout).context("kubectl returned invalid UTF-8")?;
+    let names = String::from_utf8(stdout).context("kubectl returned invalid UTF-8")?;
+    if !names.is_empty() && !names.ends_with('\0') {
+        bail!("kubectl returned an incomplete context list");
+    }
     let mut contexts: Vec<_> = names
         .split('\0')
         .filter(|name| valid_context(name))
         .map(str::to_owned)
         .collect();
     contexts.sort_unstable();
+    contexts.dedup();
     Ok(contexts)
 }
 
@@ -162,6 +170,10 @@ impl Preset {
         }
         let response: Value =
             serde_json::from_str(output).context("Could not read kubectl JSON")?;
+        self.summarize_json(&response)
+    }
+
+    fn summarize_json(self, response: &Value) -> Result<(String, bool)> {
         if matches!(self, Self::Version) {
             let version = response
                 .pointer("/serverVersion/gitVersion")
@@ -356,6 +368,13 @@ pub(crate) enum RunPlan {
 }
 
 impl RunPlan {
+    pub(crate) fn check_count(&self) -> usize {
+        match self {
+            Self::Health => Preset::QUICK.len(),
+            Self::Preset(_) | Self::Custom { .. } => 1,
+        }
+    }
+
     pub(crate) fn label(&self) -> &str {
         match self {
             Self::Health => "Quick health",
@@ -472,6 +491,7 @@ pub(crate) fn custom_plan(input: &str) -> Result<RunPlan> {
 }
 
 pub(crate) struct CheckResult {
+    pub(crate) index: usize,
     pub(crate) label: &'static str,
     pub(crate) command: String,
     pub(crate) summary: String,
@@ -491,13 +511,9 @@ pub(crate) struct PodRow {
     pub(crate) state: Status,
 }
 
-fn pod_rows(output: &str) -> Result<Vec<PodRow>> {
-    let response: Value = serde_json::from_str(output)?;
-    let items = response["items"]
-        .as_array()
-        .context("kubectl response has no item list")?;
+fn pod_rows(items: &[Value]) -> Vec<PodRow> {
     let now = time::OffsetDateTime::now_utc();
-    Ok(items
+    items
         .iter()
         .map(|pod| {
             let metadata = &pod["metadata"];
@@ -562,7 +578,7 @@ fn pod_rows(output: &str) -> Result<Vec<PodRow>> {
                 state,
             }
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -619,7 +635,12 @@ pub(crate) fn report(plan: &RunPlan, rows: &[(&str, Option<&[CheckResult]>)]) ->
     text.push('\n');
     text.push_str("| **Status** |");
     for (_, checks) in rows {
-        text.push_str(&format!(" {} |", Status::of(*checks).label()));
+        let status = if checks.is_some_and(|checks| checks.len() == plan.check_count()) {
+            Status::of(*checks).label()
+        } else {
+            "Incomplete"
+        };
+        text.push_str(&format!(" {status} |"));
     }
     text.push('\n');
     for label in labels {
@@ -647,32 +668,28 @@ pub(crate) fn report(plan: &RunPlan, rows: &[(&str, Option<&[CheckResult]>)]) ->
     text
 }
 
-pub(crate) fn run(
+pub(crate) fn run_check(
     executable: &str,
     kubeconfig: Option<&str>,
     context: &str,
     plan: &RunPlan,
-) -> Vec<CheckResult> {
-    let run_preset =
-        |preset: Preset| run_check(executable, kubeconfig, context, preset.args(), Some(preset));
-    match plan {
-        RunPlan::Health => Preset::QUICK.into_iter().map(run_preset).collect(),
-        RunPlan::Preset(preset) => vec![run_preset(*preset)],
-        RunPlan::Custom { args, .. } => {
-            let args: Vec<_> = args.iter().map(String::as_str).collect();
-            vec![run_check(executable, kubeconfig, context, &args, None)]
-        }
-    }
-}
-
-fn run_check(
-    executable: &str,
-    kubeconfig: Option<&str>,
-    context: &str,
-    args: &[&str],
-    preset: Option<Preset>,
+    index: usize,
+    cancelled: impl Fn() -> bool,
 ) -> CheckResult {
+    let preset = match plan {
+        RunPlan::Health => Some(Preset::QUICK[index]),
+        RunPlan::Preset(preset) => Some(*preset),
+        RunPlan::Custom { .. } => None,
+    };
+    let custom_args;
+    let args = if let RunPlan::Custom { args, .. } = plan {
+        custom_args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        custom_args.as_slice()
+    } else {
+        preset.map_or(&[][..], Preset::args)
+    };
     let mut result = CheckResult {
+        index,
         label: preset.map_or("Custom command", Preset::label),
         command: format!(
             "kubectl --context={context:?} --request-timeout=15s {}",
@@ -684,26 +701,40 @@ fn run_check(
         issues: false,
         pods: None,
     };
-    let (success, stdout, stderr) = match capture(executable, kubeconfig, context, args) {
+    let output = capture(
+        command(executable, kubeconfig)
+            .arg(format!("--context={context}"))
+            .arg("--request-timeout=15s")
+            .args(args),
+        Duration::from_secs(25),
+        cancelled,
+    );
+    let (success, stdout, stderr) = match output {
         Ok(output) => output,
         Err(error) => {
             result.summary = error.to_string();
             return result;
         }
     };
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
     if success {
-        let summary = preset.map_or_else(
-            || Ok(("Completed".into(), false)),
-            |preset| preset.summarize(&stdout),
-        );
+        let summary = match preset {
+            Some(Preset::Pods) => (|| {
+                let response: Value =
+                    serde_json::from_str(&stdout).context("Could not read kubectl JSON")?;
+                let summary = Preset::Pods.summarize_json(&response)?;
+                result.pods = response["items"].as_array().map(|items| pod_rows(items));
+                Ok(summary)
+            })(),
+            Some(preset) => preset.summarize(&stdout),
+            None => Ok(("Completed".into(), false)),
+        };
         match summary {
             Ok((summary, issues)) => {
                 result.summary = summary;
                 result.issues = issues;
                 result.failed = false;
-                if matches!(preset, Some(Preset::Pods)) {
-                    result.pods = pod_rows(&stdout).ok();
-                }
             }
             Err(error) => result.summary = format!("{error:#}"),
         }
@@ -740,17 +771,16 @@ fn run_check(
 }
 
 fn capture(
-    executable: &str,
-    kubeconfig: Option<&str>,
-    context: &str,
-    args: &[&str],
-) -> Result<(bool, String, String)> {
+    command: &mut Command,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Result<(bool, Vec<u8>, Vec<u8>)> {
+    if cancelled() {
+        bail!("kubectl stopped");
+    }
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
-    let mut child = command(executable, kubeconfig)
-        .arg(format!("--context={context}"))
-        .arg("--request-timeout=15s")
-        .args(args)
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?)
@@ -760,22 +790,25 @@ fn capture(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < Duration::from_secs(25) => {
+            Ok(None) if !cancelled() && start.elapsed() < timeout => {
                 thread::sleep(Duration::from_millis(50));
             }
             wait => {
                 let _ = child.kill();
                 let _ = child.wait();
                 wait.context("Could not wait for kubectl")?;
-                bail!("kubectl timed out after 25 seconds");
+                if cancelled() {
+                    bail!("kubectl stopped");
+                }
+                bail!("kubectl timed out after {} seconds", timeout.as_secs());
             }
         }
     };
-    fn read_capture(file: &mut File, limit: u64) -> Result<String> {
+    fn read_capture(file: &mut File, limit: u64) -> Result<Vec<u8>> {
         file.rewind()?;
         let mut bytes = Vec::new();
         file.take(limit).read_to_end(&mut bytes)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(bytes)
     }
     Ok((
         status.success(),

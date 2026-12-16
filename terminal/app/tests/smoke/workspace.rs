@@ -99,6 +99,7 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                             rows: vec![KubernetesRunRow {
                                                 context: "fixture".into(),
                                                 checks: Some(vec![kubernetes::CheckResult {
+                                                    index: 0,
                                                     label: "Pod issues",
                                                     command: "kubectl get pods -A -o json".into(),
                                                     summary: "1/1 pods need attention".into(),

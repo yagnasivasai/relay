@@ -76,6 +76,7 @@ struct Workspace {
     kubernetes_custom_presets: Vec<kubernetes::CustomPreset>,
     kubernetes_preset_path: Option<PathBuf>,
     kubernetes_run: Option<KubernetesRun>,
+    kubernetes_task: Option<Task<()>>,
     kubernetes_history: Vec<KubernetesRun>,
     kubernetes_contexts: Option<anyhow::Result<Vec<String>>>,
     kubernetes_load: Option<Task<()>>,
@@ -137,7 +138,30 @@ impl Render for KubernetesSidebarDrag {
 
 impl KubernetesRun {
     fn running(&self) -> bool {
-        self.rows.iter().any(|row| row.checks.is_none())
+        self.elapsed.is_none()
+    }
+
+    fn complete(&self, row: &KubernetesRunRow) -> bool {
+        row.checks
+            .as_ref()
+            .is_some_and(|checks| checks.len() == self.plan.check_count())
+    }
+
+    fn can_retry(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|row| !self.complete(row) || row.checks.iter().flatten().any(|check| check.failed))
+    }
+
+    fn report(&self) -> String {
+        kubernetes::report(
+            &self.plan,
+            &self
+                .rows
+                .iter()
+                .map(|row| (row.context.as_str(), row.checks.as_deref()))
+                .collect::<Vec<_>>(),
+        )
     }
 }
 
@@ -1162,9 +1186,26 @@ impl Workspace {
         self.startup_profile_id
             .as_deref()
             .and_then(|id| {
-                self.launcher_profiles()
-                    .into_iter()
-                    .find_map(|(_, profile)| (profile.id == id).then_some(profile))
+                self.profiles
+                    .profiles
+                    .iter()
+                    .chain(&self.saved_logins.profiles)
+                    .find(|profile| profile.id == id)
+                    .cloned()
+                    .or_else(|| {
+                        let shell = quick_shells().iter().find(|shell| shell.id == id)?;
+                        if shell.id == "builtin-cmd"
+                            && self
+                                .profiles
+                                .profiles
+                                .iter()
+                                .chain(&self.saved_logins.profiles)
+                                .any(|profile| profile.id == "cmd")
+                        {
+                            return None;
+                        }
+                        Some(self.profiles.configured_shell(shell))
+                    })
             })
             .unwrap_or_else(|| self.profiles.default_profile().clone())
     }
@@ -1208,13 +1249,6 @@ impl Workspace {
 
     fn quick_launch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
-        let profiles = self.launcher_profiles();
-        let active = self.active;
-        let tabs: Vec<_> = self
-            .tabs
-            .iter()
-            .map(|tab| (tab.id(), tab.title().to_owned()))
-            .collect();
         Button::new("quick-launch")
             .ghost()
             .small()
@@ -1222,17 +1256,27 @@ impl Workspace {
             .tooltip("Profiles and open tabs")
             .accessibility_label("Profiles and open tabs")
             .dropdown_menu(move |menu, window, cx| {
+                let Some(view) = workspace.upgrade() else {
+                    return menu;
+                };
+                let state = view.read(cx);
+                let profiles = state.launcher_profiles();
+                let active = state.active;
+                let tabs: Vec<_> = state
+                    .tabs
+                    .iter()
+                    .map(|tab| (tab.id(), tab.title().to_owned()))
+                    .collect();
                 let menu = Self::shell_menu_items(menu, &profiles, &workspace, None);
-                let terminal_focus = workspace.upgrade().and_then(|workspace| {
-                    let workspace = workspace.read(cx);
-                    let tab = workspace.tabs.get(workspace.active)?.terminal()?;
+                let terminal_focus = view.read(cx).tabs.get(active).and_then(|tab| {
+                    let tab = tab.terminal()?;
                     terminal_target(tab.dock.read(cx), window, cx, tab.last_focus.as_ref())
                         .map(|(_, _, focus)| focus)
                 });
                 let right_focus = terminal_focus.clone();
                 let right_profiles = profiles.clone();
                 let right_workspace = workspace.clone();
-                let down_profiles = profiles.clone();
+                let down_profiles = profiles;
                 let down_workspace = workspace.clone();
                 let kubernetes_workspace = workspace.clone();
                 menu.item(
@@ -1260,7 +1304,6 @@ impl Workspace {
                 })
                 .submenu("Open tabs", window, cx, {
                     let workspace = workspace.clone();
-                    let tabs = tabs.clone();
                     move |menu, _, _| Self::tab_switcher_items(menu, &tabs, active, &workspace)
                 })
             })
@@ -1341,6 +1384,7 @@ impl Workspace {
                         let saved = preference_path(kubernetes::EXECUTABLE_PREFERENCE)
                             .and_then(|path| write_json(&path, &executable));
                         workspace.kubectl_executable = executable;
+                        workspace.stop_kubernetes_checks(cx);
                         workspace.kubernetes_run = None;
                         workspace.kubernetes_history.clear();
                         workspace.kubernetes_selected.clear();
@@ -1382,6 +1426,7 @@ impl Workspace {
             .and_then(|path| write_json(&path, &files));
         self.kubeconfig_files = files;
         self.kubeconfig = kubeconfig;
+        self.stop_kubernetes_checks(cx);
         self.kubernetes_run = None;
         self.kubernetes_history.clear();
         self.kubernetes_selected.clear();
@@ -1466,45 +1511,93 @@ impl Workspace {
         {
             return;
         }
-        let workers = targets.len().min(4);
-        let (queue, tasks) = async_channel::unbounded();
-        let (results, updates) = async_channel::unbounded();
         let rows = targets
             .into_iter()
-            .map(|context| {
-                let _ = queue.try_send(context.clone());
-                KubernetesRunRow {
-                    context,
-                    checks: None,
-                    expanded: matches!(plan, kubernetes::RunPlan::Custom { .. }),
-                }
+            .map(|context| KubernetesRunRow {
+                context,
+                checks: None,
+                expanded: matches!(plan, kubernetes::RunPlan::Custom { .. }),
             })
             .collect();
-        queue.close();
         if let Some(previous) = self.kubernetes_run.take() {
             self.kubernetes_history.insert(0, previous);
             self.kubernetes_history.truncate(12);
         }
         self.kubernetes_run = Some(KubernetesRun {
-            plan: plan.clone(),
+            plan,
             rows,
             active: 0,
             started: Instant::now(),
             elapsed: None,
         });
+        self.start_kubernetes_checks(cx);
+    }
+
+    fn retry_kubernetes_checks(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = &mut self.kubernetes_run else {
+            return;
+        };
+        if run.running() || !run.can_retry() {
+            return;
+        }
+        for checks in run.rows.iter_mut().filter_map(|row| row.checks.as_mut()) {
+            checks.retain(|check| !check.failed);
+        }
+        self.start_kubernetes_checks(cx);
+    }
+
+    fn stop_kubernetes_checks(&mut self, cx: &mut Context<Self>) {
+        if let Some(run) = &mut self.kubernetes_run
+            && run.running()
+        {
+            self.kubernetes_task = None;
+            run.elapsed = Some(run.started.elapsed());
+            cx.notify();
+        }
+    }
+
+    fn start_kubernetes_checks(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = &mut self.kubernetes_run else {
+            return;
+        };
+        let (queue, tasks) = async_channel::unbounded();
+        let (results, updates) = async_channel::unbounded();
+        for index in 0..run.plan.check_count() {
+            for (row_index, row) in run.rows.iter().enumerate() {
+                if !row
+                    .checks
+                    .iter()
+                    .flatten()
+                    .any(|check| check.index == index)
+                {
+                    let _ = queue.try_send((row_index, row.context.clone(), index));
+                }
+            }
+        }
+        queue.close();
+        let workers = tasks.len().min(4);
+        let plan = run.plan.clone();
+        run.started = Instant::now();
+        run.elapsed = None;
         for _ in 0..workers {
             let (tasks, results) = (tasks.clone(), results.clone());
             let (plan, executable) = (plan.clone(), self.kubectl_executable.clone());
             let kubeconfig = self.kubeconfig.clone();
             cx.background_executor()
                 .spawn(async move {
-                    while let Ok(context) = tasks.recv().await {
+                    while let Ok((row_index, context, index)) = tasks.recv().await {
                         if results.is_closed() {
                             break;
                         }
-                        let checks =
-                            kubernetes::run(&executable, kubeconfig.as_deref(), &context, &plan);
-                        if results.send((context, checks)).await.is_err() {
+                        let check = kubernetes::run_check(
+                            &executable,
+                            kubeconfig.as_deref(),
+                            &context,
+                            &plan,
+                            index,
+                            || results.is_closed(),
+                        );
+                        if results.send((row_index, check)).await.is_err() {
                             break;
                         }
                     }
@@ -1512,28 +1605,34 @@ impl Workspace {
                 .detach();
         }
         drop(results);
-        cx.spawn(async move |workspace, cx| {
-            while let Ok((context, checks)) = updates.recv().await {
+        self.kubernetes_task = Some(cx.spawn(async move |workspace, cx| {
+            while let Ok((row_index, check)) = updates.recv().await {
                 if workspace
                     .update(cx, |workspace, cx| {
-                        if let Some(run) = &mut workspace.kubernetes_run
-                            && let Some(row) =
-                                run.rows.iter_mut().find(|row| row.context == context)
+                        if let Some(row) = workspace
+                            .kubernetes_run
+                            .as_mut()
+                            .and_then(|run| run.rows.get_mut(row_index))
                         {
-                            row.checks = Some(checks);
-                            if !run.running() {
-                                run.elapsed = Some(run.started.elapsed());
-                            }
+                            let checks = row.checks.get_or_insert_with(Vec::new);
+                            let position =
+                                checks.partition_point(|result| result.index < check.index);
+                            checks.insert(position, check);
                             cx.notify();
                         }
                     })
                     .is_err()
                 {
-                    break;
+                    return;
                 }
             }
-        })
-        .detach();
+            let _ = workspace.update(cx, |workspace, cx| {
+                if let Some(run) = &mut workspace.kubernetes_run {
+                    run.elapsed = Some(run.started.elapsed());
+                    cx.notify();
+                }
+            });
+        }));
         cx.notify();
     }
 
@@ -1875,30 +1974,24 @@ impl Workspace {
                 .child("Select clusters and run a check to see results here.")
                 .into_any_element();
         };
-        let report = kubernetes::report(
-            &run.plan,
-            &run.rows
-                .iter()
-                .map(|row| (row.context.as_str(), row.checks.as_deref()))
-                .collect::<Vec<_>>(),
-        );
-        let failed: Vec<_> = run
+        let finished = run
             .rows
             .iter()
-            .filter(|row| {
-                kubernetes::Status::of(row.checks.as_deref()) == kubernetes::Status::Failed
-            })
-            .map(|row| row.context.clone())
-            .collect();
-        let finished = run.rows.iter().filter(|row| row.checks.is_some()).count();
+            .map(|row| row.checks.as_ref().map_or(0, Vec::len))
+            .sum::<usize>();
+        let total = run.rows.len() * run.plan.check_count();
         let timing = run.elapsed.map_or_else(
-            || format!("{finished}/{} complete", run.rows.len()),
+            || format!("{finished}/{total} checks"),
             |duration| {
-                format!(
-                    "{} clusters · {:.1}s",
-                    run.rows.len(),
-                    duration.as_secs_f64()
-                )
+                if finished < total {
+                    format!("Stopped · {finished}/{total} checks")
+                } else {
+                    format!(
+                        "{} clusters · {:.1}s",
+                        run.rows.len(),
+                        duration.as_secs_f64()
+                    )
+                }
             },
         );
         let mut tabs = div()
@@ -1909,7 +2002,11 @@ impl Workspace {
             .overflow_x_scroll()
             .gap_1();
         for (index, row) in run.rows.iter().enumerate() {
-            let status = kubernetes::Status::of(row.checks.as_deref());
+            let status = if run.complete(row) {
+                kubernetes::Status::of(row.checks.as_deref())
+            } else {
+                kubernetes::Status::Pending
+            };
             let color = Self::kubernetes_status_color(status, cx);
             let active = run.active == index;
             tabs = tabs.child(
@@ -1938,7 +2035,6 @@ impl Workspace {
             );
         }
         let row = &run.rows[run.active];
-        let plan = run.plan.clone();
         let mut content = div()
             .id("kube-result-content")
             .min_h_0()
@@ -1954,7 +2050,7 @@ impl Workspace {
             .text_xs()
             .border_t_1()
             .border_color(border);
-        if let Some(checks) = &row.checks {
+        if let Some(checks) = row.checks.as_ref().filter(|checks| !checks.is_empty()) {
             let pods = checks.iter().find_map(|check| check.pods.as_deref());
             if let Some(pods) = pods {
                 let widths = [0.18, 0.32, 0.10, 0.22, 0.10, 0.08];
@@ -2040,7 +2136,7 @@ impl Workspace {
                     );
                 }
             }
-            if checks.len() > 1 || pods.is_none() || row.expanded {
+            if run.plan.check_count() > 1 || pods.is_none() || row.expanded {
                 for check in checks {
                     let state = if check.failed {
                         kubernetes::Status::Failed
@@ -2096,14 +2192,15 @@ impl Workspace {
                         }
                     })),
             );
-        } else {
-            content = content.child(
-                div()
-                    .p_4()
-                    .text_sm()
-                    .text_color(muted)
-                    .child("Waiting for results…"),
-            );
+        }
+        if !run.complete(row) {
+            content = content.child(div().p_4().text_sm().text_color(muted).child(
+                if run.running() {
+                    "Waiting for remaining checks…"
+                } else {
+                    "Some checks did not finish."
+                },
+            ));
         }
         div()
             .flex()
@@ -2130,10 +2227,9 @@ impl Workspace {
                             .ghost()
                             .label("Copy")
                             .disabled(finished == 0)
-                            .on_click(cx.listener({
-                                let report = report.clone();
-                                move |_, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(report.clone()))
+                            .on_click(cx.listener(|workspace, _, _, cx| {
+                                if let Some(run) = &workspace.kubernetes_run {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(run.report()));
                                 }
                             })),
                     )
@@ -2143,8 +2239,10 @@ impl Workspace {
                             .ghost()
                             .label("Export")
                             .disabled(finished == 0)
-                            .on_click(cx.listener(move |workspace, _, window, cx| {
-                                workspace.export_kubernetes_report(report.clone(), window, cx)
+                            .on_click(cx.listener(|workspace, _, window, cx| {
+                                if let Some(run) = &workspace.kubernetes_run {
+                                    workspace.export_kubernetes_report(run.report(), window, cx);
+                                }
                             })),
                     ),
             )
@@ -2164,14 +2262,26 @@ impl Workspace {
                         run.plan.label(),
                         run.plan.scope()
                     )))
-                    .children((!failed.is_empty()).then(|| {
+                    .children(run.running().then(|| {
+                        Button::new("stop-kubernetes")
+                            .small()
+                            .ghost()
+                            .label("Stop")
+                            .on_click(cx.listener(|workspace, _, _, cx| {
+                                workspace.stop_kubernetes_checks(cx)
+                            }))
+                    }))
+                    .children((!run.running() && run.can_retry()).then(|| {
                         Button::new("retry-kubernetes")
                             .small()
                             .ghost()
-                            .label("Retry failed")
-                            .disabled(run.running())
-                            .on_click(cx.listener(move |workspace, _, _, cx| {
-                                workspace.run_kubernetes(plan.clone(), failed.clone(), cx);
+                            .label(if finished == total {
+                                "Retry failed"
+                            } else {
+                                "Retry incomplete"
+                            })
+                            .on_click(cx.listener(|workspace, _, _, cx| {
+                                workspace.retry_kubernetes_checks(cx)
                             }))
                     })),
             )
@@ -2202,6 +2312,23 @@ impl Workspace {
             .map_or_else(String::new, |input| {
                 input.read(cx).value().trim().to_lowercase()
             });
+        let shown: Vec<_> = contexts
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, context)| query.is_empty() || context.to_lowercase().contains(&query))
+            .collect();
+        let selected_shown = shown
+            .iter()
+            .filter(|(_, context)| self.kubernetes_selected.contains(*context))
+            .count();
+        let hidden = targets.len() - selected_shown;
+        let clear_shown = !shown.is_empty() && selected_shown == shown.len();
+        let selection_label = if hidden == 0 {
+            format!("Clusters · {}/{total}", targets.len())
+        } else {
+            format!("{} selected · {hidden} hidden", targets.len())
+        };
         let workspace = cx.entity().downgrade();
         let controls = div()
             .flex()
@@ -2284,17 +2411,16 @@ impl Workspace {
                 )
             }
             Some(Ok(contexts)) => {
-                let mut shown = 0;
-                for (index, context) in contexts.iter().enumerate() {
-                    if !context.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    shown += 1;
+                for &(index, context) in &shown {
                     let selected = self.kubernetes_selected.contains(context);
                     let status = self
                         .kubernetes_run
                         .as_ref()
-                        .and_then(|run| run.rows.iter().find(|row| row.context == *context))
+                        .and_then(|run| {
+                            run.rows
+                                .iter()
+                                .find(|row| row.context == *context && run.complete(row))
+                        })
                         .map_or(kubernetes::Status::Pending, |row| {
                             kubernetes::Status::of(row.checks.as_deref())
                         });
@@ -2353,7 +2479,7 @@ impl Workspace {
                             ),
                     );
                 }
-                if shown == 0 {
+                if shown.is_empty() {
                     list = list.child(div().text_sm().text_color(muted).child(
                         if contexts.is_empty() {
                             "No Kubernetes contexts found."
@@ -2393,30 +2519,30 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("Clusters · {}/{total}", targets.len())),
-                    )
+                    .child(div().text_xs().text_color(muted).child(selection_label))
                     .child(
                         Button::new("kube-select-all")
                             .xsmall()
                             .ghost()
-                            .label(if total != 0 && targets.len() == total {
-                                "Clear"
-                            } else {
-                                "All"
+                            .label(match (query.is_empty(), clear_shown) {
+                                (true, true) => "Clear",
+                                (true, false) => "All",
+                                (false, true) => "Clear shown",
+                                (false, false) => "All shown",
                             })
-                            .disabled(total == 0)
-                            .on_click(cx.listener(|workspace, _, _, cx| {
-                                if let Some(Ok(contexts)) = &workspace.kubernetes_contexts {
-                                    if workspace.kubernetes_selected.len() == contexts.len() {
-                                        workspace.kubernetes_selected.clear();
+                            .disabled(shown.is_empty())
+                            .on_click(cx.listener({
+                                let shown: Vec<_> = shown
+                                    .into_iter()
+                                    .map(|(_, context)| context.clone())
+                                    .collect();
+                                move |workspace, _, _, cx| {
+                                    if clear_shown {
+                                        for context in &shown {
+                                            workspace.kubernetes_selected.remove(context);
+                                        }
                                     } else {
-                                        workspace
-                                            .kubernetes_selected
-                                            .extend(contexts.iter().cloned());
+                                        workspace.kubernetes_selected.extend(shown.iter().cloned());
                                     }
                                     cx.notify();
                                 }
@@ -2877,14 +3003,14 @@ impl Workspace {
                             button("profiles", "Settings", Icon::new(IconName::Settings))
                                 .dropdown_menu({
                                     let workspace = cx.entity().downgrade();
-                                    let choices = self.launcher_profiles();
-                                    let selected = self.startup_profile_id.clone();
                                     move |menu, window, cx| {
+                                        let Some(view) = workspace.upgrade() else { return menu };
+                                        let state = view.read(cx);
+                                        let choices = state.launcher_profiles();
+                                        let selected = state.startup_profile_id.clone();
                                         let connections = workspace.clone();
                                         let recording = session_log::enabled().unwrap_or(false);
                                         let startup = workspace.clone();
-                                        let choices = choices.clone();
-                                        let selected = selected.clone();
                                         menu.item(PopupMenuItem::new("Connections").on_click(
                                             move |_, window, cx| {
                                                 let _ = connections.update(cx, |workspace, cx| {
@@ -3975,6 +4101,7 @@ fn main() {
                     kubernetes_custom_presets: kubernetes_custom_presets.clone(),
                     kubernetes_preset_path: kubernetes_preset_path.clone(),
                     kubernetes_run: None,
+                    kubernetes_task: None,
                     kubernetes_history: Vec::new(),
                     kubernetes_contexts: None,
                     kubernetes_load: None,

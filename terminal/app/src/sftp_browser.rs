@@ -9,6 +9,7 @@ use gpui_kit::{prelude::*, *};
 use relay_terminal_core::ssh::{SftpDirectory, SshConnection, TransferProgress};
 use std::{
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -73,6 +74,7 @@ pub struct SftpBrowser {
     connection: SshConnection,
     input: Entity<InputState>,
     filter: Entity<InputState>,
+    matching_entries: Option<Arc<[usize]>>,
     edit_path: bool,
     _filter_events: Subscription,
     new_folder: Option<Entity<InputState>>,
@@ -116,6 +118,7 @@ impl SftpBrowser {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let filter_events = cx.subscribe(&filter, |browser: &mut Self, _, event, cx| {
             if matches!(event, InputEvent::Change) {
+                browser.update_filter(cx);
                 browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
             }
@@ -124,6 +127,7 @@ impl SftpBrowser {
             connection,
             input,
             filter,
+            matching_entries: None,
             edit_path: false,
             _filter_events: filter_events,
             new_folder: None,
@@ -147,6 +151,24 @@ impl SftpBrowser {
         };
         browser.load(shell_directory.unwrap_or_else(|| ".".into()), cx);
         browser
+    }
+
+    fn update_filter(&mut self, cx: &App) {
+        let query = self.filter.read(cx).value().trim().to_lowercase();
+        self.matching_entries =
+            self.directory
+                .as_ref()
+                .filter(|_| !query.is_empty())
+                .map(|directory| {
+                    directory
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, entry)| {
+                            entry.name.to_lowercase().contains(&query).then_some(index)
+                        })
+                        .collect()
+                });
     }
 
     pub fn shell_directory_changed(&mut self, path: String, cx: &mut Context<Self>) {
@@ -197,6 +219,7 @@ impl SftpBrowser {
                 match result {
                     Ok(directory) => {
                         browser.directory = Some(directory);
+                        browser.update_filter(cx);
                         browser.scroll.scroll_to_item(0, ScrollStrategy::Top);
                         browser.status = None;
                     }
@@ -1280,18 +1303,10 @@ impl Render for SftpBrowser {
             if self.edit_path {
                 panel = panel.child(Input::new(&self.input).small());
             }
-            let query = self.filter.read(cx).value().trim().to_lowercase();
-            let matching = (!query.is_empty()).then(|| {
-                directory
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, entry)| {
-                        entry.name.to_lowercase().contains(&query).then_some(index)
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let item_count = matching.as_ref().map_or(directory.entries.len(), Vec::len);
+            let matching = self.matching_entries.clone();
+            let item_count = matching
+                .as_ref()
+                .map_or(directory.entries.len(), |entries| entries.len());
             if item_count == 0 {
                 panel = panel.child(
                     div()
@@ -1299,7 +1314,7 @@ impl Render for SftpBrowser {
                         .py_3()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(if query.is_empty() {
+                        .child(if matching.is_none() {
                             "Folder is empty"
                         } else {
                             "No matching files"
@@ -1314,7 +1329,10 @@ impl Render for SftpBrowser {
                         };
                         range
                             .filter_map(|item| {
-                                let index = matching.as_ref().map_or(item, |indices| indices[item]);
+                                let index = match &matching {
+                                    Some(indices) => *indices.get(item)?,
+                                    None => item,
+                                };
                                 let entry = directory.entries.get(index)?;
                                 Some(browser.entry_row(index, entry, &directory.path, cx))
                             })

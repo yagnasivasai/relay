@@ -594,7 +594,11 @@ impl Session {
     /// Scan history on a background executor, releasing the grid between groups
     /// so an unsuccessful search cannot block PTY parsing across the whole ring.
     pub fn find_latest(&self, query: &str) -> Option<u32> {
-        if query.is_empty() {
+        self.find_latest_until(query, || false)
+    }
+
+    pub fn find_latest_until(&self, query: &str, cancelled: impl Fn() -> bool) -> Option<u32> {
+        if query.is_empty() || cancelled() {
             return None;
         }
         let needle = query.to_lowercase();
@@ -603,6 +607,9 @@ impl Session {
         let mut end = self.state.lock().unwrap().term.screen_lines() as i32;
         let mut lines: [String; 32] = std::array::from_fn(|_| String::new());
         loop {
+            if cancelled() {
+                return None;
+            }
             let (first, count) = {
                 let state = self.state.lock().unwrap();
                 let grid = state.term.grid();

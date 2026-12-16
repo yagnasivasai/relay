@@ -28,7 +28,7 @@ fn saved_custom_preset_keeps_its_name_and_revalidates_its_command() {
 
 #[test]
 fn pod_table_uses_container_readiness_and_waiting_reason() {
-    let rows = pod_rows(
+    let response: serde_json::Value = serde_json::from_str(
         r#"{"items":[
         {
             "metadata":{"namespace":"payments","name":"ledger"},
@@ -42,6 +42,7 @@ fn pod_table_uses_container_readiness_and_waiting_reason() {
     ]}"#,
     )
     .unwrap();
+    let rows = pod_rows(response["items"].as_array().unwrap());
     assert_eq!(rows[0].namespace, "payments");
     assert_eq!(rows[0].name, "ledger");
     assert_eq!(rows[0].ready, "1/2");
@@ -183,6 +184,7 @@ fn quick_health_stays_a_subset_of_the_presets_menu() {
 
 fn check(label: &'static str, summary: &str, failed: bool, issues: bool) -> CheckResult {
     CheckResult {
+        index: 0,
         label,
         command: String::new(),
         summary: summary.into(),
@@ -214,9 +216,9 @@ fn report_compares_contexts_and_escapes_table_syntax() {
     );
     assert!(report.starts_with("# Pod issues\n"));
     assert!(report.contains("| Check | prod\\|eu | dev | test | slow |"));
-    assert!(report.contains(
-        "| **Status** | Completed | Needs attention | Check failed | Waiting for results… |"
-    ));
+    assert!(
+        report.contains("| **Status** | Completed | Needs attention | Check failed | Incomplete |")
+    );
     assert!(report.contains("| Pod issues | OK: 0/9 pods need attention | ATTENTION: 3/9 pods \\| need attention | FAILED: Request timed out | - |"));
 }
 
