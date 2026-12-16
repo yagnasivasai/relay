@@ -157,6 +157,16 @@ fn workspace_smoke_test(
         .find(|profile| profile.id == "builtin-powershell")
         .unwrap_or(&profile);
     workspace.open(second_shell.clone(), Some(Placement::Right), window, cx);
+    // Moving focus to a control must leave the right pane as the split target.
+    cx.focus_handle().focus(window, cx);
+    let tab = &workspace.tabs[workspace.active];
+    let dock = tab.dock.read(cx);
+    let first = terminal_target(dock, window, cx, None).map(|(_, id, _)| id);
+    let target = terminal_target(dock, window, cx, tab.last_focus.as_ref()).map(|(_, id, _)| id);
+    anyhow::ensure!(
+        target.is_some() && target != first,
+        "Split target fell back to the first pane after the terminal lost focus"
+    );
     workspace.open(profile.clone(), Some(Placement::Bottom), window, cx);
     let shape = |workspace: &Workspace, cx: &App| {
         workspace

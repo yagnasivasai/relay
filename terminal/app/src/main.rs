@@ -199,9 +199,11 @@ fn terminal_target(
     dock: &DockArea,
     window: &Window,
     cx: &App,
+    remembered: Option<&FocusHandle>,
 ) -> Option<(gpui_kit::component::dock::NodeId, PanelId, FocusHandle)> {
     let mut first = None;
     let mut focused = None;
+    let mut previous = None;
     dock.layout(DockPlacement::Center)?
         .root()
         .walk(&mut |node| {
@@ -213,10 +215,13 @@ fn terminal_target(
                 if handle.contains_focused(window, cx) {
                     focused = Some((node.id(), id, handle.clone()));
                 }
+                if remembered == Some(&handle) {
+                    previous = Some((node.id(), id, handle.clone()));
+                }
                 first.get_or_insert((node.id(), id, handle));
             }
         });
-    focused.or(first)
+    focused.or(previous).or(first)
 }
 
 fn legacy_workspace(dock: DockAreaState, default: &str) -> SavedWorkspace {
@@ -542,7 +547,8 @@ impl Workspace {
 
     fn remember_focus(&mut self, window: &Window, cx: &App) {
         if let Some(tab) = self.tabs.get_mut(self.active)
-            && let Some((_, _, focus)) = terminal_target(tab.dock.read(cx), window, cx)
+            && let Some((_, _, focus)) = terminal_target(tab.dock.read(cx), window, cx, None)
+            && focus.contains_focused(window, cx)
         {
             tab.last_focus = Some(focus);
         }
@@ -551,7 +557,7 @@ impl Workspace {
     fn focus_active(&self, window: &mut Window, cx: &mut App) {
         if let Some(tab) = self.tabs.get(self.active)
             && let Some(focus) = tab.last_focus.clone().or_else(|| {
-                terminal_target(tab.dock.read(cx), window, cx).map(|(_, _, focus)| focus)
+                terminal_target(tab.dock.read(cx), window, cx, None).map(|(_, _, focus)| focus)
             })
         {
             focus.focus(window, cx);
@@ -621,7 +627,7 @@ impl Workspace {
             return;
         };
         let dock = tab.dock.read(cx);
-        let Some((_, id, _)) = terminal_target(dock, window, cx) else {
+        let Some((_, id, _)) = terminal_target(dock, window, cx, None) else {
             return;
         };
         if dock
@@ -639,7 +645,8 @@ impl Workspace {
         };
         tab.dock
             .update(cx, |dock, cx| dock.remove_panel(terminal, window, cx));
-        tab.last_focus = terminal_target(tab.dock.read(cx), window, cx).map(|(_, _, focus)| focus);
+        tab.last_focus =
+            terminal_target(tab.dock.read(cx), window, cx, None).map(|(_, _, focus)| focus);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -749,7 +756,8 @@ impl Workspace {
         self.record_profile_use(&profile.id);
         if let Some(placement) = placement
             && let Some(tab) = self.tabs.get_mut(self.active)
-            && let Some((target, _, _)) = terminal_target(tab.dock.read(cx), window, cx)
+            && let Some((target, _, _)) =
+                terminal_target(tab.dock.read(cx), window, cx, tab.last_focus.as_ref())
         {
             let mut profile = profile;
             profile.resolve_route(
@@ -1101,7 +1109,12 @@ impl Workspace {
             .accessibility_label("Profiles and open tabs")
             .dropdown_menu(move |menu, window, cx| {
                 let menu = Self::shell_menu_items(menu, &profiles, &workspace, None);
-                let terminal_focus = window.focused(cx);
+                let terminal_focus = workspace.upgrade().and_then(|workspace| {
+                    let workspace = workspace.read(cx);
+                    let tab = workspace.tabs.get(workspace.active)?;
+                    terminal_target(tab.dock.read(cx), window, cx, tab.last_focus.as_ref())
+                        .map(|(_, _, focus)| focus)
+                });
                 let right_focus = terminal_focus.clone();
                 let right_profiles = profiles.clone();
                 let right_workspace = workspace.clone();
@@ -1209,7 +1222,7 @@ impl Workspace {
             let id = tab.dock.entity_id();
             let active = index == self.active;
             let dock = tab.dock.read(cx);
-            let disconnected = terminal_target(dock, window, cx)
+            let disconnected = terminal_target(dock, window, cx, tab.last_focus.as_ref())
                 .and_then(|(_, id, _)| dock.panel(id))
                 .and_then(|panel| panel.view().downcast::<TerminalView>().ok())
                 .is_some_and(|terminal| terminal.read(cx).is_disconnected());
@@ -1323,6 +1336,9 @@ impl Workspace {
                     div()
                         .id("workspace-controls")
                         .occlude()
+                        .capture_any_mouse_down(cx.listener(|workspace, _, window, cx| {
+                            workspace.remember_focus(window, cx);
+                        }))
                         .h_full()
                         .flex()
                         .items_center()
@@ -1355,6 +1371,9 @@ impl Workspace {
                     div()
                         .id("split-controls")
                         .occlude()
+                        .capture_any_mouse_down(cx.listener(|workspace, _, window, cx| {
+                            workspace.remember_focus(window, cx);
+                        }))
                         .h_full()
                         .flex()
                         .items_center()
