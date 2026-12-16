@@ -78,13 +78,53 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                 }
                                 test_workspace.update(cx, |workspace, cx| workspace.select_tab(0, window, cx));
                                 window.resize(size(wide, px(650.)));
-                                wait_for_tab_layout(test_workspace, window, wide, 30, |passed, _, cx| {
+                                wait_for_tab_layout(test_workspace.clone(), window, wide, 30, move |passed, window, cx| {
                                     if !passed {
                                         eprintln!("GPUI wide workspace smoke failed");
-                                    } else {
-                                        println!("GPUI workspace smoke completed");
+                                        cx.quit();
+                                        return;
                                     }
-                                    cx.quit();
+                                    test_workspace.update(cx, |workspace, cx| {
+                                        let tab = workspace.kubernetes_tab(window, cx);
+                                        workspace.tabs.push(tab);
+                                        workspace.select_tab(workspace.tabs.len() - 1, window, cx);
+                                        workspace.kubernetes_load = None;
+                                        workspace.kubernetes_contexts = Some(Ok(vec!["fixture".into()]));
+                                        workspace.kubernetes_selected.insert("fixture".into());
+                                        workspace.kubernetes_run = Some(KubernetesRun {
+                                            plan: kubernetes::RunPlan::Preset(kubernetes::Preset::Pods),
+                                            active: 0,
+                                            started: Instant::now(),
+                                            elapsed: Some(Duration::from_millis(100)),
+                                            rows: vec![KubernetesRunRow {
+                                                context: "fixture".into(),
+                                                checks: Some(vec![kubernetes::CheckResult {
+                                                    label: "Pod issues",
+                                                    command: "kubectl get pods -A -o json".into(),
+                                                    summary: "1/1 pods need attention".into(),
+                                                    output: String::new(),
+                                                    failed: false,
+                                                    issues: true,
+                                                    pods: Some(vec![kubernetes::PodRow {
+                                                        namespace: "default".into(),
+                                                        name: "fixture-pod".into(),
+                                                        ready: "0/1".into(),
+                                                        status: "CrashLoopBackOff".into(),
+                                                        restarts: 2,
+                                                        age: "1m".into(),
+                                                        state: kubernetes::Status::Failed,
+                                                    }]),
+                                                }]),
+                                                expanded: false,
+                                            }],
+                                        });
+                                        cx.notify();
+                                    });
+                                    window.on_next_frame(|window, _| window.on_next_frame(|_, cx| {
+                                        println!("GPUI Kubernetes dashboard rendered fixture results");
+                                        println!("GPUI workspace smoke completed");
+                                        cx.quit();
+                                    }));
                                 });
                             });
                         });

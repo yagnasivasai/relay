@@ -456,6 +456,91 @@ pub(crate) struct CheckResult {
     pub(crate) output: String,
     pub(crate) failed: bool,
     pub(crate) issues: bool,
+    pub(crate) pods: Option<Vec<PodRow>>,
+}
+
+pub(crate) struct PodRow {
+    pub(crate) namespace: String,
+    pub(crate) name: String,
+    pub(crate) ready: String,
+    pub(crate) status: String,
+    pub(crate) restarts: u64,
+    pub(crate) age: String,
+    pub(crate) state: Status,
+}
+
+fn pod_rows(output: &str) -> Result<Vec<PodRow>> {
+    let response: Value = serde_json::from_str(output)?;
+    let items = response["items"]
+        .as_array()
+        .context("kubectl response has no item list")?;
+    let now = time::OffsetDateTime::now_utc();
+    Ok(items
+        .iter()
+        .map(|pod| {
+            let metadata = &pod["metadata"];
+            let status = &pod["status"];
+            let containers = status["containerStatuses"].as_array();
+            let ready = containers
+                .into_iter()
+                .flatten()
+                .filter(|container| container["ready"] == true)
+                .count();
+            let total = pod["spec"]["containers"].as_array().map_or(0, Vec::len);
+            let phase = status["phase"].as_str().unwrap_or("Unknown");
+            let reason = container_statuses(pod).find_map(|container| {
+                container
+                    .pointer("/state/waiting/reason")
+                    .and_then(Value::as_str)
+            });
+            let display = if metadata["deletionTimestamp"].is_string() {
+                "Terminating"
+            } else {
+                reason
+                    .or_else(|| status["reason"].as_str())
+                    .unwrap_or(phase)
+            };
+            let state = match display {
+                "Succeeded" | "Completed" => Status::Ok,
+                "Running" if ready == total && total > 0 => Status::Ok,
+                "Failed" | "Evicted" | "Error" => Status::Failed,
+                reason if POD_ERROR_REASONS.contains(&reason) => Status::Failed,
+                _ => Status::Attention,
+            };
+            let age = metadata["creationTimestamp"]
+                .as_str()
+                .and_then(|value| {
+                    time::OffsetDateTime::parse(
+                        value,
+                        &time::format_description::well_known::Rfc3339,
+                    )
+                    .ok()
+                })
+                .map_or_else(
+                    || "—".into(),
+                    |created| {
+                        let elapsed = (now - created).whole_seconds().max(0);
+                        match elapsed {
+                            0..60 => format!("{elapsed}s"),
+                            60..3600 => format!("{}m", elapsed / 60),
+                            3600..86400 => format!("{}h", elapsed / 3600),
+                            _ => format!("{}d", elapsed / 86400),
+                        }
+                    },
+                );
+            PodRow {
+                namespace: metadata["namespace"].as_str().unwrap_or("—").into(),
+                name: metadata["name"].as_str().unwrap_or("—").into(),
+                ready: format!("{ready}/{total}"),
+                status: display.into(),
+                restarts: container_statuses(pod)
+                    .filter_map(|container| container["restartCount"].as_u64())
+                    .sum(),
+                age,
+                state,
+            }
+        })
+        .collect())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -575,6 +660,7 @@ fn run_check(
         output: String::new(),
         failed: true,
         issues: false,
+        pods: None,
     };
     let (success, stdout, stderr) = match capture(executable, kubeconfig, context, args) {
         Ok(output) => output,
@@ -593,6 +679,9 @@ fn run_check(
                 result.summary = summary;
                 result.issues = issues;
                 result.failed = false;
+                if matches!(preset, Some(Preset::Pods)) {
+                    result.pods = pod_rows(&stdout).ok();
+                }
             }
             Err(error) => result.summary = format!("{error:#}"),
         }

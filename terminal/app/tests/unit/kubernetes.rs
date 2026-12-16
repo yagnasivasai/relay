@@ -1,4 +1,31 @@
-use super::{CheckResult, Preset, RunPlan, Status, custom_plan, join_kubeconfigs, report};
+use super::{
+    CheckResult, Preset, RunPlan, Status, custom_plan, join_kubeconfigs, pod_rows, report,
+};
+
+#[test]
+fn pod_table_uses_container_readiness_and_waiting_reason() {
+    let rows = pod_rows(
+        r#"{"items":[
+        {
+            "metadata":{"namespace":"payments","name":"ledger"},
+            "spec":{"containers":[{"name":"ledger"},{"name":"proxy"}]},
+            "status":{"phase":"Running","containerStatuses":[
+                {"ready":false,"restartCount":14,"state":{"waiting":{"reason":"CrashLoopBackOff"}}},
+                {"ready":true,"restartCount":1}
+            ]}
+        },
+        {"metadata":{"name":"finished"},"status":{"phase":"Succeeded"}}
+    ]}"#,
+    )
+    .unwrap();
+    assert_eq!(rows[0].namespace, "payments");
+    assert_eq!(rows[0].name, "ledger");
+    assert_eq!(rows[0].ready, "1/2");
+    assert_eq!(rows[0].restarts, 15);
+    assert_eq!(rows[0].status, "CrashLoopBackOff");
+    assert!(rows[0].state == Status::Failed);
+    assert!(rows[1].state == Status::Ok);
+}
 
 #[test]
 fn custom_command_keeps_target_and_scope_under_relay_control() {
@@ -138,6 +165,7 @@ fn check(label: &'static str, summary: &str, failed: bool, issues: bool) -> Chec
         output: String::new(),
         failed,
         issues,
+        pods: None,
     }
 }
 
