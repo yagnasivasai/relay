@@ -120,15 +120,55 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                         });
                                         cx.notify();
                                     });
-                                    window.on_next_frame(|window, _| window.on_next_frame(|_, cx| {
-                                        println!("GPUI Kubernetes dashboard rendered fixture results");
-                                        println!("GPUI workspace smoke completed");
-                                        cx.quit();
-                                    }));
+                                    window.on_next_frame(move |window, _| {
+                                        window.on_next_frame(move |window, cx| {
+                                            check_kubernetes_sidebar_drag(&test_workspace, window, cx);
+                                        });
+                                    });
                                 });
                             });
                         });
                     });
+}
+
+fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let original = workspace.read(cx).kubernetes_sidebar_width;
+    let start = point(original + px(15.), px(160.));
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: start,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    let mut position = start;
+    for offset in [12., 46.] {
+        position.x = start.x + px(offset);
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+    }
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    if workspace.read(cx).kubernetes_sidebar_width <= original {
+        eprintln!("GPUI Kubernetes sidebar did not resize after dragging its divider");
+    } else {
+        println!("GPUI Kubernetes dashboard rendered fixture results and resized its sidebar");
+        println!("GPUI workspace smoke completed");
+    }
+    cx.quit();
 }
 
 fn workspace_smoke_test(

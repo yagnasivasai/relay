@@ -192,4 +192,5 @@ jobs:
             LICENSE-FONTS \
             --verify-tag \
             --title "Relay $RELEASE_TAG" \
-            --generate-notes
+            --generate-notes \
+            --notes-start-tag "## Release Notes ${RELEASE_TAG}"

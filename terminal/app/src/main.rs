@@ -72,6 +72,7 @@ struct Workspace {
     kubernetes_selected: HashSet<String>,
     kubernetes_input: Option<Entity<InputState>>,
     kubernetes_filter: Option<Entity<InputState>>,
+    kubernetes_sidebar_width: Pixels,
     kubernetes_run: Option<KubernetesRun>,
     kubernetes_history: Vec<KubernetesRun>,
     kubernetes_contexts: Option<anyhow::Result<Vec<String>>>,
@@ -118,6 +119,18 @@ struct KubernetesRunRow {
     context: String,
     checks: Option<Vec<kubernetes::CheckResult>>,
     expanded: bool,
+}
+
+#[derive(Clone)]
+struct KubernetesSidebarDrag {
+    width: Pixels,
+    start_x: Cell<Pixels>,
+}
+
+impl Render for KubernetesSidebarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
 }
 
 impl KubernetesRun {
@@ -1273,7 +1286,7 @@ impl Workspace {
             self.kubernetes_filter = Some(filter);
         }
         let input = self.kubernetes_input.get_or_insert_with(|| {
-            cx.new(|cx| InputState::new(window, cx).placeholder("get pods -A    or    top nodes"))
+            cx.new(|cx| InputState::new(window, cx).placeholder("Enter a read-only command"))
         });
         WorkspaceTab::Kubernetes(input.entity_id())
     }
@@ -1938,7 +1951,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn kubernetes_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn kubernetes_picker(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (muted, panel, border) = {
             let theme = cx.theme();
             (theme.muted_foreground, theme.muted, theme.border)
@@ -1960,52 +1973,12 @@ impl Workspace {
             .map_or_else(String::new, |input| {
                 input.read(cx).value().trim().to_lowercase()
             });
-        let config = match self.kubeconfig_files.as_slice() {
-            [] => {
-                if std::env::var_os("KUBECONFIG").is_some_and(|value| !value.is_empty()) {
-                    "KUBECONFIG".into()
-                } else {
-                    "~/.kube/config".into()
-                }
-            }
-            [path] => std::path::Path::new(path)
-                .file_name()
-                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
-            files => format!("{} kubeconfig files", files.len()),
-        };
-        let kubectl = if self.kubectl_executable == kubernetes::DEFAULT_EXECUTABLE {
-            "kubectl · PATH"
-        } else {
-            "kubectl · custom path"
-        };
-        let chip = |label: String| {
-            div()
-                .rounded_full()
-                .bg(panel)
-                .px_3()
-                .py_1()
-                .text_xs()
-                .text_color(muted)
-                .child(label)
-        };
         let workspace = cx.entity().downgrade();
-        let header = div()
+        let controls = div()
             .flex()
             .items_center()
-            .gap_3()
-            .px_5()
-            .py_2()
-            .border_b_1()
-            .border_color(border)
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Kubernetes"),
-            )
-            .child(chip(kubectl.into()))
-            .child(chip(config).min_w_0().truncate())
-            .child(div().flex_1())
+            .gap_1()
+            .ml_auto()
             .child(
                 Button::new("kube-refresh")
                     .small()
@@ -2167,16 +2140,15 @@ impl Workspace {
             .iter()
             .map(|run| format!("{} · {} clusters", run.plan.label(), run.rows.len()))
             .collect();
+        let max_width = (window.viewport_size().width * 0.55).min(px(520.));
+        let min_width = px(150.).min(max_width);
+        let width = self.kubernetes_sidebar_width.clamp(min_width, max_width);
         let sidebar = div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(relative(0.28))
-            .max_w(px(300.))
-            .min_w(px(165.))
+            .w(width)
             .min_h_0()
-            .border_r_1()
-            .border_color(border)
             .p_3()
             .gap_3()
             .children(self.kubernetes_filter.as_ref().map(|input| {
@@ -2281,6 +2253,25 @@ impl Workspace {
                             }),
                     ),
             );
+        let divider = div()
+            .id("kubernetes-sidebar-divider")
+            .w(px(5.))
+            .flex_none()
+            .border_l_1()
+            .border_color(border)
+            .occlude()
+            .cursor_col_resize()
+            .hover(|style| style.bg(cx.theme().ring))
+            .on_drag(
+                KubernetesSidebarDrag {
+                    width,
+                    start_x: Cell::new(px(0.)),
+                },
+                |drag, _, window, cx| {
+                    drag.start_x.set(window.mouse_position().x);
+                    cx.new(|_| drag.clone())
+                },
+            );
         let mut shortcuts = div().flex().flex_wrap().items_center().gap_2();
         for (index, (label, plan)) in [
             ("Quick health", kubernetes::RunPlan::Health),
@@ -2321,33 +2312,36 @@ impl Workspace {
             .px_4()
             .py_3()
             .child(
-                shortcuts.child(
-                    Button::new("kube-presets")
-                        .small()
-                        .outline()
-                        .rounded_full()
-                        .label("Presets")
-                        .disabled(!can_run)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for preset in kubernetes::Preset::ALL {
-                                let workspace = workspace.clone();
-                                menu = menu.item(PopupMenuItem::new(preset.label()).on_click(
-                                    move |_, _, cx| {
-                                        let _ = workspace.update(cx, |workspace, cx| {
-                                            workspace.run_kubernetes(
-                                                kubernetes::RunPlan::Preset(preset),
-                                                workspace.kubernetes_targets(),
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                ),
+                shortcuts
+                    .child(
+                        Button::new("kube-presets")
+                            .small()
+                            .outline()
+                            .rounded_full()
+                            .label("Presets")
+                            .disabled(!can_run)
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for preset in kubernetes::Preset::ALL {
+                                    let workspace = workspace.clone();
+                                    menu = menu.item(PopupMenuItem::new(preset.label()).on_click(
+                                        move |_, _, cx| {
+                                            let _ = workspace.update(cx, |workspace, cx| {
+                                                workspace.run_kubernetes(
+                                                    kubernetes::RunPlan::Preset(preset),
+                                                    workspace.kubernetes_targets(),
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ));
+                                }
+                                menu
+                            }),
+                    )
+                    .child(controls),
             )
             .children(self.kubernetes_input.as_ref().map(|input| {
+                let suggested_input = input.clone();
                 div()
                     .flex()
                     .items_center()
@@ -2366,6 +2360,32 @@ impl Workspace {
                         ),
                     )
                     .child(
+                        Button::new("kube-command-suggestions")
+                            .small()
+                            .outline()
+                            .label("Suggestions")
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for command in [
+                                    "get pods -A",
+                                    "get nodes -o wide",
+                                    "get deployments -A",
+                                    "get events -A",
+                                    "top nodes",
+                                    "top pods -A",
+                                ] {
+                                    let input = suggested_input.clone();
+                                    menu = menu.item(PopupMenuItem::new(command).on_click(
+                                        move |_, window, cx| {
+                                            input.update(cx, |input, cx| {
+                                                input.set_value(command, window, cx)
+                                            });
+                                        },
+                                    ));
+                                }
+                                menu
+                            }),
+                    )
+                    .child(
                         Button::new("run-kubernetes-command")
                             .primary()
                             .label("Run")
@@ -2378,6 +2398,15 @@ impl Workspace {
             }));
         div()
             .id("kubernetes-tab")
+            .on_drag_move(cx.listener(
+                move |workspace, event: &DragMoveEvent<KubernetesSidebarDrag>, _, cx| {
+                    let drag = event.drag(cx);
+                    workspace.kubernetes_sidebar_width = (drag.width + event.event.position.x
+                        - drag.start_x.get())
+                    .clamp(min_width, max_width);
+                    cx.notify();
+                },
+            ))
             .track_focus(&self.kubernetes_focus)
             .key_context("KubernetesTab")
             .on_action(
@@ -2399,18 +2428,23 @@ impl Workspace {
                     .border_1()
                     .border_color(border)
                     .overflow_hidden()
-                    .child(header)
                     .child(
-                        div().flex().flex_1().min_h_0().child(sidebar).child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h_0()
-                                .min_w_0()
-                                .child(toolbar)
-                                .child(self.kubernetes_results(cx)),
-                        ),
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(sidebar)
+                            .child(divider)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .child(toolbar)
+                                    .child(self.kubernetes_results(cx)),
+                            ),
                     ),
             )
     }
@@ -3433,7 +3467,7 @@ impl Render for Workspace {
                 body = body.child(div().flex_1().min_w_0().size_full().child(tab.dock.clone()));
             }
             Some(WorkspaceTab::Kubernetes(_)) => {
-                body = body.child(self.kubernetes_picker(cx));
+                body = body.child(self.kubernetes_picker(window, cx));
             }
             None => {}
         }
@@ -3739,6 +3773,7 @@ fn main() {
                     kubernetes_selected: HashSet::new(),
                     kubernetes_input: None,
                     kubernetes_filter: None,
+                    kubernetes_sidebar_width: px(260.),
                     kubernetes_run: None,
                     kubernetes_history: Vec::new(),
                     kubernetes_contexts: None,
