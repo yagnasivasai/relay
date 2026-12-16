@@ -143,14 +143,14 @@ fn check(label: &'static str, summary: &str, failed: bool, issues: bool) -> Chec
 
 #[test]
 fn report_compares_contexts_and_escapes_table_syntax() {
-    let ok = vec![check("Pod issues", "0/9 pods need attention", false, false)];
-    let bad = vec![check(
+    let ok = [check("Pod issues", "0/9 pods need attention", false, false)];
+    let bad = [check(
         "Pod issues",
         "3/9 pods | need\nattention",
         false,
         true,
     )];
-    let down = vec![check("Pod issues", "Request timed out", true, false)];
+    let down = [check("Pod issues", "Request timed out", true, false)];
     let report = report(
         &RunPlan::Preset(Preset::Pods),
         &[
@@ -170,12 +170,12 @@ fn report_compares_contexts_and_escapes_table_syntax() {
 
 #[test]
 fn status_reports_the_worst_check() {
-    let mixed = vec![
+    let mixed = [
         check("a", "fine", false, false),
         check("b", "odd", false, true),
     ];
     assert!(Status::of(Some(&mixed[..])) == Status::Attention);
-    let broken = vec![
+    let broken = [
         check("a", "fine", false, true),
         check("b", "down", true, false),
     ];

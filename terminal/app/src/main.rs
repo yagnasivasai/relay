@@ -60,8 +60,7 @@ actions!(
         DismissProfiles,
         SaveWorkspace,
         CloseTab,
-        ClosePane,
-        DismissKubernetes
+        ClosePane
     ]
 );
 
@@ -199,7 +198,35 @@ impl Render for DraggedTab {
     }
 }
 
-struct WorkspaceTab {
+enum WorkspaceTab {
+    Terminal(Box<TerminalTab>),
+    Kubernetes(EntityId),
+}
+
+impl WorkspaceTab {
+    fn id(&self) -> EntityId {
+        match self {
+            Self::Terminal(tab) => tab.dock.entity_id(),
+            Self::Kubernetes(id) => *id,
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Self::Terminal(tab) => &tab.profile.name,
+            Self::Kubernetes(_) => "Kubernetes",
+        }
+    }
+
+    fn terminal(&self) -> Option<&TerminalTab> {
+        match self {
+            Self::Terminal(tab) => Some(tab),
+            Self::Kubernetes(_) => None,
+        }
+    }
+}
+
+struct TerminalTab {
     dock: Entity<DockArea>,
     profile: Profile,
     last_focus: Option<FocusHandle>,
@@ -214,8 +241,11 @@ struct SavedWorkspace {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedTab {
     profile: String,
-    dock: DockAreaState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dock: Option<DockAreaState>,
 }
+
+const KUBERNETES_TAB_PROFILE: &str = "builtin-kubernetes-dashboard";
 
 fn new_dock(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
     let (dock, skin) = DockSkin::dock_area("relay-splits", Some(1), window, cx);
@@ -282,10 +312,10 @@ fn legacy_workspace(dock: DockAreaState, default: &str) -> SavedWorkspace {
                 center.info = PanelInfo::tabs(0);
                 SavedTab {
                     profile: profile(panel).unwrap_or(default).into(),
-                    dock: DockAreaState {
+                    dock: Some(DockAreaState {
                         center,
                         ..dock.clone()
-                    },
+                    }),
                 }
             })
             .collect();
@@ -299,7 +329,10 @@ fn legacy_workspace(dock: DockAreaState, default: &str) -> SavedWorkspace {
         split_legacy_groups(&mut dock.center);
         SavedWorkspace {
             active: 0,
-            tabs: vec![SavedTab { profile: key, dock }],
+            tabs: vec![SavedTab {
+                profile: key,
+                dock: Some(dock),
+            }],
         }
     }
 }
@@ -533,9 +566,15 @@ impl Workspace {
             tabs: self
                 .tabs
                 .iter()
-                .map(|tab| SavedTab {
-                    profile: tab.profile.id.clone(),
-                    dock: tab.dock.read(cx).dump(cx),
+                .map(|tab| match tab {
+                    WorkspaceTab::Terminal(tab) => SavedTab {
+                        profile: tab.profile.id.clone(),
+                        dock: Some(tab.dock.read(cx).dump(cx)),
+                    },
+                    WorkspaceTab::Kubernetes(_) => SavedTab {
+                        profile: KUBERNETES_TAB_PROFILE.into(),
+                        dock: None,
+                    },
                 })
                 .collect(),
         }
@@ -548,9 +587,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Result<()> {
         let mut tabs = Vec::with_capacity(saved.tabs.len());
+        let mut has_kubernetes = false;
         for tab in saved.tabs {
+            if tab.profile == KUBERNETES_TAB_PROFILE && tab.dock.is_none() {
+                if !has_kubernetes {
+                    tabs.push(self.kubernetes_tab(window, cx));
+                    has_kubernetes = true;
+                }
+                continue;
+            }
+            let layout = tab
+                .dock
+                .ok_or_else(|| anyhow::anyhow!("Terminal tab has no dock layout"))?;
             let dock = new_dock(window, cx);
-            dock.update(cx, |dock, cx| dock.load(tab.dock, window, cx))?;
+            dock.update(cx, |dock, cx| dock.load(layout, window, cx))?;
             let profile = self
                 .profiles
                 .profiles
@@ -570,22 +620,25 @@ impl Workspace {
                     self.profiles
                         .configured_shell(self.profiles.default_profile())
                 });
-            tabs.push(WorkspaceTab {
+            tabs.push(WorkspaceTab::Terminal(Box::new(TerminalTab {
                 dock,
                 profile,
                 last_focus: None,
-            });
+            })));
         }
         self.tabs = tabs;
         self.active = saved.active.min(self.tabs.len().saturating_sub(1));
         self.reveal_active_tab();
         self.focus_active(window, cx);
+        if has_kubernetes {
+            self.load_kubernetes_contexts(cx);
+        }
         cx.notify();
         Ok(())
     }
 
     fn remember_focus(&mut self, window: &Window, cx: &App) {
-        if let Some(tab) = self.tabs.get_mut(self.active)
+        if let Some(WorkspaceTab::Terminal(tab)) = self.tabs.get_mut(self.active)
             && let Some((_, _, focus)) = terminal_target(tab.dock.read(cx), window, cx, None)
             && focus.contains_focused(window, cx)
         {
@@ -594,11 +647,14 @@ impl Workspace {
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut App) {
-        if let Some(tab) = self.tabs.get(self.active)
-            && let Some(focus) = tab.last_focus.clone().or_else(|| {
+        let focus = match self.tabs.get(self.active) {
+            Some(WorkspaceTab::Kubernetes(_)) => Some(self.kubernetes_focus.clone()),
+            Some(WorkspaceTab::Terminal(tab)) => tab.last_focus.clone().or_else(|| {
                 terminal_target(tab.dock.read(cx), window, cx, None).map(|(_, _, focus)| focus)
-            })
-        {
+            }),
+            None => None,
+        };
+        if let Some(focus) = focus {
             focus.focus(window, cx);
         }
     }
@@ -617,31 +673,29 @@ impl Workspace {
         }
         self.remember_focus(window, cx);
         self.active = index;
-        let profile_id = self.tabs[index].profile.id.clone();
-        self.record_profile_use(&profile_id);
+        if let WorkspaceTab::Terminal(tab) = &self.tabs[index] {
+            let profile_id = tab.profile.id.clone();
+            self.record_profile_use(&profile_id);
+        }
         self.reveal_active_tab();
         self.focus_active(window, cx);
         cx.notify();
     }
 
     fn move_tab(&mut self, source: EntityId, destination: usize, cx: &mut Context<Self>) {
-        let Some(source) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.dock.entity_id() == source)
-        else {
+        let Some(source) = self.tabs.iter().position(|tab| tab.id() == source) else {
             return;
         };
         if source == destination || destination >= self.tabs.len() {
             return;
         }
-        let active = self.tabs[self.active].dock.entity_id();
+        let active = self.tabs[self.active].id();
         let tab = self.tabs.remove(source);
         self.tabs.insert(destination, tab);
         self.active = self
             .tabs
             .iter()
-            .position(|tab| tab.dock.entity_id() == active)
+            .position(|tab| tab.id() == active)
             .unwrap_or(0);
         self.reveal_active_tab();
         cx.notify();
@@ -662,7 +716,7 @@ impl Workspace {
     }
 
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+        let Some(WorkspaceTab::Terminal(tab)) = self.tabs.get_mut(self.active) else {
             return;
         };
         let dock = tab.dock.read(cx);
@@ -794,7 +848,7 @@ impl Workspace {
     ) {
         self.record_profile_use(&profile.id);
         if let Some(placement) = placement
-            && let Some(tab) = self.tabs.get_mut(self.active)
+            && let Some(WorkspaceTab::Terminal(tab)) = self.tabs.get_mut(self.active)
             && let Some((target, _, _)) =
                 terminal_target(tab.dock.read(cx), window, cx, tab.last_focus.as_ref())
         {
@@ -857,11 +911,11 @@ impl Workspace {
         let layout = DockLayout::tabs().panel_view(panel_handle(terminal), cx);
         dock.update(cx, |dock, cx| dock.set_center(layout, window, cx));
         self.active = self.tabs.len();
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(WorkspaceTab::Terminal(Box::new(TerminalTab {
             dock,
             profile,
             last_focus: Some(focus.clone()),
-        });
+        })));
         self.reveal_active_tab();
         focus.focus(window, cx);
         cx.notify();
@@ -1138,7 +1192,7 @@ impl Workspace {
         let tabs: Vec<_> = self
             .tabs
             .iter()
-            .map(|tab| (tab.dock.entity_id(), tab.profile.name.clone()))
+            .map(|tab| (tab.id(), tab.title().to_owned()))
             .collect();
         Button::new("quick-launch")
             .ghost()
@@ -1150,7 +1204,7 @@ impl Workspace {
                 let menu = Self::shell_menu_items(menu, &profiles, &workspace, None);
                 let terminal_focus = workspace.upgrade().and_then(|workspace| {
                     let workspace = workspace.read(cx);
-                    let tab = workspace.tabs.get(workspace.active)?;
+                    let tab = workspace.tabs.get(workspace.active)?.terminal()?;
                     terminal_target(tab.dock.read(cx), window, cx, tab.last_focus.as_ref())
                         .map(|(_, _, focus)| focus)
                 });
@@ -1160,13 +1214,13 @@ impl Workspace {
                 let down_profiles = profiles.clone();
                 let down_workspace = workspace.clone();
                 let kubernetes_workspace = workspace.clone();
-                menu.item(PopupMenuItem::new("Kubernetes contexts…").on_click(
-                    move |_, window, cx| {
+                menu.item(
+                    PopupMenuItem::new("Kubernetes").on_click(move |_, window, cx| {
                         let _ = kubernetes_workspace.update(cx, |workspace, cx| {
                             workspace.open_kubernetes(window, cx);
                         });
-                    },
-                ))
+                    }),
+                )
                 .submenu("Split right", window, cx, move |menu, _, _| {
                     Self::shell_menu_items(
                         menu,
@@ -1192,14 +1246,25 @@ impl Workspace {
     }
 
     fn open_kubernetes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remember_focus(window, cx);
-        self.kubernetes_focus.focus(window, cx);
-        if self.kubernetes_input.is_none() {
-            self.kubernetes_input = Some(cx.new(|cx| {
-                InputState::new(window, cx).placeholder("get pods -A    or    top nodes")
-            }));
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, WorkspaceTab::Kubernetes(_)))
+        {
+            self.select_tab(index, window, cx);
+            return;
         }
+        let tab = self.kubernetes_tab(window, cx);
+        self.tabs.push(tab);
+        self.select_tab(self.tabs.len() - 1, window, cx);
         self.load_kubernetes_contexts(cx);
+    }
+
+    fn kubernetes_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> WorkspaceTab {
+        let input = self.kubernetes_input.get_or_insert_with(|| {
+            cx.new(|cx| InputState::new(window, cx).placeholder("get pods -A    or    top nodes"))
+        });
+        WorkspaceTab::Kubernetes(input.entity_id())
     }
 
     fn load_kubernetes_contexts(&mut self, cx: &mut Context<Self>) {
@@ -1261,13 +1326,12 @@ impl Workspace {
                     Err(error) => Err(error),
                 };
                 if let Err(error) = result {
-                    let _ = window.prompt(PromptLevel::Warning, "Kubernetes executable", Some(&error.to_string()), &["OK"], cx);
+                    drop(window.prompt(PromptLevel::Warning, "Kubernetes executable", Some(&error.to_string()), &["OK"], cx));
                 }
             }));
         }).detach();
     }
 
-    /// Applies, saves, and reloads a new list of kubeconfig files. An empty list restores kubectl's default lookup.
     fn set_kubeconfig_files(
         &mut self,
         files: Vec<String>,
@@ -1277,13 +1341,13 @@ impl Workspace {
         let kubeconfig = match kubernetes::join_kubeconfigs(&files) {
             Ok(kubeconfig) => kubeconfig,
             Err(error) => {
-                let _ = window.prompt(
+                drop(window.prompt(
                     PromptLevel::Warning,
                     "Kubeconfig files",
                     Some(&format!("{error:#}")),
                     &["OK"],
                     cx,
-                );
+                ));
                 return;
             }
         };
@@ -1295,7 +1359,7 @@ impl Workspace {
         self.kubernetes_selected.clear();
         self.load_kubernetes_contexts(cx);
         if let Err(error) = saved {
-            let _ = window.prompt(
+            drop(window.prompt(
                 PromptLevel::Warning,
                 "Kubeconfig files",
                 Some(&format!(
@@ -1303,7 +1367,7 @@ impl Workspace {
                 )),
                 &["OK"],
                 cx,
-            );
+            ));
         }
     }
 
@@ -1320,13 +1384,13 @@ impl Workspace {
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(error)) => {
                     let _ = cx.update(|window, cx| {
-                        let _ = window.prompt(
+                        drop(window.prompt(
                             PromptLevel::Warning,
                             "Kubeconfig files",
                             Some(&format!("Could not read the selection: {error}")),
                             &["OK"],
                             cx,
-                        );
+                        ));
                     });
                     return;
                 }
@@ -1347,13 +1411,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    fn dismiss_kubernetes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.kubernetes_load = None;
-        self.kubernetes_contexts = None;
-        self.focus_active(window, cx);
-        cx.notify();
     }
 
     fn kubernetes_targets(&self) -> Vec<String> {
@@ -1450,13 +1507,13 @@ impl Workspace {
         let plan = match kubernetes::custom_plan(&input.read(cx).value()) {
             Ok(plan) => plan,
             Err(error) => {
-                let _ = window.prompt(
+                drop(window.prompt(
                     PromptLevel::Warning,
                     "Check the kubectl command",
                     Some(&error.to_string()),
                     &["OK"],
                     cx,
-                );
+                ));
                 return;
             }
         };
@@ -1599,13 +1656,7 @@ impl Workspace {
             .children(
                 (waiting > 0).then(|| div().text_color(muted).child(format!("{waiting} waiting"))),
             );
-        let mut cards = div()
-            .id("kubernetes-results")
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_2();
+        let mut cards = div().id("kubernetes-results").flex().flex_col().gap_2();
         for (index, row) in run.rows.iter().enumerate() {
             let status = kubernetes::Status::of(row.checks.as_deref());
             let status_color = match status {
@@ -1909,7 +1960,6 @@ impl Workspace {
                                     .ghost()
                                     .label("Open terminal")
                                     .on_click(cx.listener(move |workspace, _, window, cx| {
-                                        workspace.dismiss_kubernetes(window, cx);
                                         workspace.new_tab(
                                             kubernetes::profile(
                                                 &context,
@@ -2026,53 +2076,20 @@ impl Workspace {
                     )
             }));
         div()
-            .id("kubernetes-picker")
+            .id("kubernetes-tab")
             .track_focus(&self.kubernetes_focus)
-            .key_context("KubernetesPicker")
-            .on_action(cx.listener(|workspace, _: &DismissKubernetes, window, cx| {
-                workspace.dismiss_kubernetes(window, cx);
-            }))
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(black().opacity(0.55))
-            .flex()
-            .items_center()
-            .justify_center()
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .w(px(820.))
-                    .max_w(relative(0.92))
-                    .max_h(relative(0.9))
+                    .w_full()
+                    .max_w(px(1000.))
+                    .mx_auto()
                     .gap_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(border)
-                    .bg(cx.theme().background)
                     .p_5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Kubernetes"),
-                            )
-                            .child(
-                                Button::new("close-kubernetes-picker")
-                                    .ghost()
-                                    .small()
-                                    .label("Close")
-                                    .on_click(cx.listener(|workspace, _, window, cx| {
-                                        workspace.dismiss_kubernetes(window, cx);
-                                    })),
-                            ),
-                    )
                     .child(settings)
                     .child(clusters)
                     .child(actions)
@@ -2127,10 +2144,8 @@ impl Workspace {
                     .checked(index == active)
                     .on_click(move |_, window, cx| {
                         let _ = workspace.update(cx, |workspace, cx| {
-                            if let Some(index) = workspace
-                                .tabs
-                                .iter()
-                                .position(|tab| tab.dock.entity_id() == id)
+                            if let Some(index) =
+                                workspace.tabs.iter().position(|tab| tab.id() == id)
                             {
                                 if workspace.profiles_open {
                                     workspace.toggle_profiles(window, cx);
@@ -2155,11 +2170,15 @@ impl Workspace {
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll);
         for (index, tab) in self.tabs.iter().enumerate() {
-            let id = tab.dock.entity_id();
+            let id = tab.id();
             let active = index == self.active;
-            let dock = tab.dock.read(cx);
-            let disconnected = terminal_target(dock, window, cx, tab.last_focus.as_ref())
-                .and_then(|(_, id, _)| dock.panel(id))
+            let disconnected = tab
+                .terminal()
+                .and_then(|tab| {
+                    let dock = tab.dock.read(cx);
+                    terminal_target(dock, window, cx, tab.last_focus.as_ref())
+                        .and_then(|(_, id, _)| dock.panel(id))
+                })
                 .and_then(|panel| panel.view().downcast::<TerminalView>().ok())
                 .is_some_and(|terminal| terminal.read(cx).is_disconnected());
             let accent = if disconnected {
@@ -2206,10 +2225,9 @@ impl Workspace {
                         )
                     })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_drag(
-                        DraggedTab(id, tab.profile.name.clone()),
-                        |drag, _, _, cx| cx.new(|_| drag.clone()),
-                    )
+                    .on_drag(DraggedTab(id, tab.title().to_owned()), |drag, _, _, cx| {
+                        cx.new(|_| drag.clone())
+                    })
                     .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().secondary_hover))
                     .on_drop(cx.listener(move |workspace, drag: &DraggedTab, _, cx| {
                         workspace.move_tab(drag.0, index, cx);
@@ -2226,12 +2244,12 @@ impl Workspace {
                     .when(disconnected, |tab| {
                         tab.child(div().size(px(5.)).flex_none().rounded_full().bg(accent))
                     })
-                    .child(
+                    .children(tab.terminal().map(|tab| {
                         appearance::profile_icon(&tab.profile.transport)
                             .size(px(13.))
-                            .flex_none(),
-                    )
-                    .child(div().min_w_0().truncate().child(tab.profile.name.clone()))
+                            .flex_none()
+                    }))
+                    .child(div().min_w_0().truncate().child(tab.title().to_owned()))
                     .child(
                         div()
                             .flex_none()
@@ -3093,19 +3111,18 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .overflow_hidden();
-        body = body.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .size_full()
-                .children(self.tabs.get(self.active).map(|tab| tab.dock.clone())),
-        );
+        match self.tabs.get(self.active) {
+            Some(WorkspaceTab::Terminal(tab)) => {
+                body = body.child(div().flex_1().min_w_0().size_full().child(tab.dock.clone()));
+            }
+            Some(WorkspaceTab::Kubernetes(_)) => {
+                body = body.child(self.kubernetes_picker(cx));
+            }
+            None => {}
+        }
         root = root.relative().child(body);
         if self.profiles_open {
             root = root.child(self.profile_modal(cx));
-        }
-        if self.kubernetes_load.is_some() || self.kubernetes_contexts.is_some() {
-            root = root.child(self.kubernetes_picker(cx));
         }
         root
     }
@@ -3165,16 +3182,16 @@ fn main() {
         return;
     }
     let split = std::env::args().any(|arg| arg == "--split");
-    let kubeconfig_files: Vec<String> = (!smoke && !workspace_smoke)
-        .then(|| {
-            preference_path(kubernetes::KUBECONFIG_PREFERENCE)
-                .and_then(|path| read_json(&path))
-                .unwrap_or_else(|error| {
-                    eprintln!("Could not read kubeconfig file preference: {error}");
-                    Vec::new()
-                })
-        })
-        .unwrap_or_default();
+    let kubeconfig_files: Vec<String> = if smoke || workspace_smoke {
+        Vec::new()
+    } else {
+        preference_path(kubernetes::KUBECONFIG_PREFERENCE)
+            .and_then(|path| read_json(&path))
+            .unwrap_or_else(|error| {
+                eprintln!("Could not read kubeconfig file preference: {error}");
+                Vec::new()
+            })
+    };
     let (kubeconfig_files, kubeconfig) = match kubernetes::join_kubeconfigs(&kubeconfig_files) {
         Ok(joined) => (kubeconfig_files, joined),
         Err(error) => {
@@ -3299,9 +3316,6 @@ fn main() {
                 });
             cx.set_global(typography);
             cx.bind_keys([
-                KeyBinding::new("escape", DismissKubernetes, Some("KubernetesPicker")),
-                // Root binds Tab and Shift-Tab to focus navigation. Shadow them in the
-                // terminal so the shell receives them for completion.
                 KeyBinding::new("tab", NoAction, Some("Terminal")),
                 KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
                 KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),

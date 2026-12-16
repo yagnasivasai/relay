@@ -159,7 +159,7 @@ fn workspace_smoke_test(
     workspace.open(second_shell.clone(), Some(Placement::Right), window, cx);
     // Moving focus to a control must leave the right pane as the split target.
     cx.focus_handle().focus(window, cx);
-    let tab = &workspace.tabs[workspace.active];
+    let tab = workspace.tabs[workspace.active].terminal().unwrap();
     let dock = tab.dock.read(cx);
     let first = terminal_target(dock, window, cx, None).map(|(_, id, _)| id);
     let target = terminal_target(dock, window, cx, tab.last_focus.as_ref()).map(|(_, id, _)| id);
@@ -172,6 +172,7 @@ fn workspace_smoke_test(
         workspace
             .tabs
             .iter()
+            .filter_map(WorkspaceTab::terminal)
             .map(|tab| {
                 let mut shape = (0, false, false);
                 if let Some(tree) = tab.dock.read(cx).layout(DockPlacement::Center) {
@@ -249,7 +250,14 @@ fn workspace_smoke_test(
         workspace.startup_profile_id = saved;
         anyhow::ensure!(workspace.default_launch_profile().id == shell.id);
         workspace.open_default_profile(None, window, cx);
-        anyhow::ensure!(workspace.tabs[workspace.active].profile.id == shell.id);
+        anyhow::ensure!(
+            workspace.tabs[workspace.active]
+                .terminal()
+                .unwrap()
+                .profile
+                .id
+                == shell.id
+        );
         workspace.close_tab(workspace.active, window, cx);
         workspace.select_tab(0, window, cx);
         workspace.startup_profile_id = Some("fixture-missing-profile".into());
@@ -276,7 +284,7 @@ fn workspace_smoke_test(
             current.len() == 2 && current[0] == expected[0] && current[1].0 == remaining,
             "Closing a pane changed another tab or left the wrong number of panes: {current:?}"
         );
-        let tab = &workspace.tabs[1];
+        let tab = workspace.tabs[1].terminal().unwrap();
         anyhow::ensure!(
             tab.last_focus
                 .as_ref()
@@ -290,6 +298,41 @@ fn workspace_smoke_test(
         "Closing the last pane did not remove its tab"
     );
     println!("GPUI pane closure, split collapse, and focus passed");
+    let executable = std::mem::replace(
+        &mut workspace.kubectl_executable,
+        directory
+            .path()
+            .join("kubectl-fixture.exe")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    workspace.open_kubernetes(window, cx);
+    let kubernetes = workspace.tabs[workspace.active].id();
+    anyhow::ensure!(matches!(
+        workspace.tabs[workspace.active],
+        WorkspaceTab::Kubernetes(_)
+    ));
+    workspace.select_tab(0, window, cx);
+    workspace.open_kubernetes(window, cx);
+    anyhow::ensure!(
+        workspace.tabs.len() == 2 && workspace.tabs[workspace.active].id() == kubernetes
+    );
+    workspace.move_tab(kubernetes, 0, cx);
+    anyhow::ensure!(workspace.active == 0);
+    write_json(&path, &workspace.snapshot(cx))?;
+    workspace.restore(
+        read_json::<Option<SavedWorkspace>>(&path)?.unwrap(),
+        window,
+        cx,
+    )?;
+    anyhow::ensure!(matches!(
+        workspace.tabs[workspace.active],
+        WorkspaceTab::Kubernetes(_)
+    ));
+    workspace.close_tab(workspace.active, window, cx);
+    workspace.kubectl_executable = executable;
+    anyhow::ensure!(workspace.tabs.len() == 1 && workspace.tabs[0].terminal().is_some());
+    println!("GPUI Kubernetes tab switches, reorders, restores, and closes");
     workspace.toggle_profiles(window, cx);
     workspace.import_notice = Some("Prior import result".into());
     let previous_generation = workspace.import_generation;

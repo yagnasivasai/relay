@@ -16,7 +16,6 @@ pub(crate) const DEFAULT_EXECUTABLE: &str = "kubectl.exe";
 pub(crate) const EXECUTABLE_PREFERENCE: &str = "kubectl-executable.json";
 pub(crate) const KUBECONFIG_PREFERENCE: &str = "kubeconfig-files.json";
 
-/// Joins kubeconfig paths with the platform separator. An empty list means "use kubectl's default".
 pub(crate) fn join_kubeconfigs(files: &[String]) -> Result<Option<String>> {
     if files.is_empty() {
         return Ok(None);
@@ -36,7 +35,7 @@ fn command(executable: &str, kubeconfig: Option<&str>) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command.creation_flags(0x0800_0000);
     }
     command
 }
@@ -83,7 +82,6 @@ pub(crate) enum Preset {
     NodeUsage,
 }
 
-/// Waiting reasons that mean a container is not going to start without intervention.
 const POD_ERROR_REASONS: [&str; 6] = [
     "CrashLoopBackOff",
     "ImagePullBackOff",
@@ -92,11 +90,9 @@ const POD_ERROR_REASONS: [&str; 6] = [
     "CreateContainerError",
     "InvalidImageName",
 ];
-/// A container that restarted at least this many times is reported.
 const RESTART_THRESHOLD: u64 = 5;
 
 impl Preset {
-    /// Everything available from the presets menu.
     pub(crate) const ALL: [Self; 11] = [
         Self::Api,
         Self::Nodes,
@@ -110,7 +106,6 @@ impl Preset {
         Self::Jobs,
         Self::NodeUsage,
     ];
-    /// The checks run by "Quick health". Kept short so one pass stays fast.
     pub(crate) const QUICK: [Self; 5] = [
         Self::Api,
         Self::Nodes,
@@ -338,7 +333,6 @@ fn summarize_usage(output: &str) -> Result<(String, bool)> {
     Ok((summary, busy || unknown > 0))
 }
 
-/// Init and regular container statuses of a pod.
 fn container_statuses(pod: &Value) -> impl Iterator<Item = &Value> {
     ["initContainerStatuses", "containerStatuses"]
         .into_iter()
@@ -473,7 +467,6 @@ pub(crate) enum Status {
 }
 
 impl Status {
-    /// Worst status across a context's checks. `None` means the context has not reported yet.
     pub(crate) fn of(checks: Option<&[CheckResult]>) -> Self {
         match checks {
             None => Self::Pending,
@@ -500,7 +493,6 @@ fn markdown_cell(text: &str) -> String {
         .replace('|', "\\|")
 }
 
-/// Plain-text Markdown comparison of one run: one row per check, one column per context.
 pub(crate) fn report(plan: &RunPlan, rows: &[(&str, Option<&[CheckResult]>)]) -> String {
     let mut labels: Vec<&str> = Vec::new();
     for (_, checks) in rows {
