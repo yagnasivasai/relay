@@ -17,12 +17,13 @@ fn windows_credentials_round_trip() -> Result<()> {
         }
     }
     let cleanup = Cleanup(&store);
+    let fixture_value = format!("{:032x}", rand::random::<u128>());
     let result = (|| -> Result<()> {
-        store.save("fixture-value")?;
+        store.save(&fixture_value)?;
         assert!(
             store
                 .load()?
-                .is_some_and(|value| value.as_str() == "fixture-value")
+                .is_some_and(|value| value.as_str() == fixture_value)
         );
         Ok(())
     })();
