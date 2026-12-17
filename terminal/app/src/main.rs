@@ -423,7 +423,7 @@ impl Workspace {
         let mut form = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .child(field("Profile Name", &editor.fields[0]))
             .child(
                 div().flex().gap_1().children(
@@ -1921,7 +1921,7 @@ impl Workspace {
                 .flex_1()
                 .border_t_1()
                 .border_color(border)
-                .p_5()
+                .p_2()
                 .text_sm()
                 .text_color(muted)
                 .child("Select clusters and run a check to see results here.")
@@ -1967,9 +1967,9 @@ impl Workspace {
                     .id(("kube-result-tab", index))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
                     .flex_none()
                     .max_w(px(210.))
                     .border_b_2()
@@ -1997,8 +1997,8 @@ impl Workspace {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_3()
-            .px_3()
+            .gap_2()
+            .px_2()
             .py_1()
             .text_xs()
             .border_t_1()
@@ -2014,7 +2014,7 @@ impl Workspace {
                         .w_full()
                         .border_b_1()
                         .border_color(border)
-                        .px_3()
+                        .px_2()
                         .py_1()
                         .children(cells.into_iter().zip(widths).enumerate().map(
                             |(index, (cell, width))| {
@@ -2022,7 +2022,7 @@ impl Workspace {
                                     .w(relative(width))
                                     .min_w_0()
                                     .flex_none()
-                                    .pr_2()
+                                    .pr_1()
                                     .truncate()
                                     .text_xs()
                                     .text_color(if index == 3 {
@@ -2045,7 +2045,7 @@ impl Workspace {
                 if pods.is_empty() {
                     content = content.child(
                         div()
-                            .p_4()
+                            .p_2()
                             .text_sm()
                             .text_color(muted)
                             .child("No pods returned."),
@@ -2077,7 +2077,7 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1()
                             .text_color(muted)
                             .child(
                                 div()
@@ -2102,13 +2102,13 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .px_4()
-                        .py_2()
+                        .px_2()
+                        .py_1()
                         .text_sm()
                         .border_b_1()
                         .border_color(border)
                         .child(
-                            div().flex().flex_wrap().gap_2().child(check.label).child(
+                            div().flex().flex_wrap().gap_1().child(check.label).child(
                                 div()
                                     .text_color(Self::kubernetes_status_color(state, cx))
                                     .child(check.summary.clone()),
@@ -2118,7 +2118,7 @@ impl Workspace {
                         summary = summary.child(
                             div()
                                 .bg(cx.theme().muted)
-                                .p_3()
+                                .p_1()
                                 .rounded_md()
                                 .text_xs()
                                 .font_family("Cascadia Mono")
@@ -2147,7 +2147,7 @@ impl Workspace {
             );
         }
         if !run.complete(row) {
-            content = content.child(div().p_4().text_sm().text_color(muted).child(
+            content = content.child(div().p_2().text_sm().text_color(muted).child(
                 if run.running() {
                     "Waiting for remaining checks…"
                 } else {
@@ -2205,8 +2205,8 @@ impl Workspace {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px_4()
+                    .gap_1()
+                    .px_2()
                     .py_1()
                     .border_b_1()
                     .border_color(border)
@@ -2383,7 +2383,7 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1()
                             .rounded_md()
                             .px_2()
                             .py_1()
@@ -2457,8 +2457,8 @@ impl Workspace {
             .flex_none()
             .w(width)
             .min_h_0()
-            .p_2()
-            .gap_2()
+            .p_1()
+            .gap_1()
             .children(self.kubernetes_filter.as_ref().map(|input| {
                 Input::new(input)
                     .small()
@@ -2624,9 +2624,9 @@ impl Workspace {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
+            .gap_1()
+            .px_2()
+            .py_1()
             .bg(panel.opacity(0.35))
             .child(presets)
             .children(self.kubernetes_input.as_ref().map(|input| {
@@ -2684,16 +2684,12 @@ impl Workspace {
             .size_full()
             .min_h_0()
             .min_w_0()
-            .p_3()
             .child(
                 div()
                     .size_full()
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(border)
                     .overflow_hidden()
                     .child(
                         div()
@@ -2842,6 +2838,22 @@ impl Workspace {
                                 .bg(accent),
                         )
                     })
+                    .when(active && !disconnected, |tab| {
+                        let border = div().absolute().inset_0();
+                        tab.child(if window.is_window_active() {
+                            border
+                                .with_animation(
+                                    ("active-tab-fire", id),
+                                    Animation::new(std::time::Duration::from_millis(2100))
+                                        .repeat()
+                                        .with_max_fps(24.),
+                                    |border, phase| border.child(appearance::tab_fire(phase)),
+                                )
+                                .into_any_element()
+                        } else {
+                            border.child(appearance::tab_fire(0.25)).into_any_element()
+                        })
+                    })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_drag(DraggedTab(id, tab.title().to_owned()), |drag, _, _, cx| {
                         cx.new(|_| drag.clone())
@@ -2916,7 +2928,7 @@ impl Workspace {
                         .items_center()
                         .flex_none()
                         .gap_1()
-                        .px_2()
+                        .px_1()
                         .child(
                             button(
                                 "new-tab",
@@ -2951,7 +2963,7 @@ impl Workspace {
                         .items_center()
                         .flex_none()
                         .gap_1()
-                        .px_2()
+                        .px_1()
                         .child(
                             button("profiles", "Settings", Icon::new(IconName::Settings))
                                 .dropdown_menu({
@@ -3333,8 +3345,8 @@ impl Workspace {
             .flex_col()
             .min_h_0()
             .overflow_y_scroll()
-            .gap_2()
-            .p_4();
+            .gap_1()
+            .p_2();
         if self.login_editor.is_none() {
             let workspace = cx.entity().downgrade();
             drawer = drawer.child(
@@ -3581,7 +3593,7 @@ impl Workspace {
             if connections.peek().is_none() {
                 drawer = drawer.child(
                     div()
-                        .py_2()
+                        .py_1()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child("No saved connections"),
@@ -3606,8 +3618,8 @@ impl Workspace {
             .items_center()
             .justify_between()
             .flex_none()
-            .px_4()
-            .py_2()
+            .px_2()
+            .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
