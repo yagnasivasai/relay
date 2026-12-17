@@ -1,8 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -619,38 +616,10 @@ impl SshProfile {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone)]
 pub struct Profiles {
     pub default_profile: String,
     pub profiles: Vec<Profile>,
-    shell_names: ShellNames,
-}
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ShellNames {
-    cmd: Option<String>,
-    git: Option<String>,
-}
-
-impl ShellNames {
-    fn name_for<'a>(&'a self, profile: &Profile) -> Option<&'a str> {
-        if !matches!(profile.transport, Transport::Local { .. }) {
-            return None;
-        }
-        match profile.id.as_str() {
-            "cmd" | "builtin-cmd" => self.cmd.as_deref(),
-            "builtin-git-bash" => self.git.as_deref(),
-            _ => None,
-        }
-    }
-
-    fn apply(&self, profile: &mut Profile) {
-        if let Some(name) = self.name_for(profile) {
-            profile.name = name.to_owned();
-        }
-    }
 }
 
 impl Default for Profiles {
@@ -658,7 +627,6 @@ impl Default for Profiles {
         let id = String::from("cmd");
         Self {
             default_profile: id.clone(),
-            shell_names: ShellNames::default(),
             profiles: vec![Profile {
                 id,
                 name: "cmd".into(),
@@ -676,97 +644,6 @@ impl Default for Profiles {
 }
 
 impl Profiles {
-    pub fn load(path: &Path) -> gpui_kit::Result<Self> {
-        let source = std::fs::read_to_string(path)?;
-        let mut config: Self = match path.extension().and_then(|extension| extension.to_str()) {
-            Some("yaml" | "yml") => serde_saphyr::from_str(&source)?,
-            _ => toml::from_str(&source)?,
-        };
-        for name in [&mut config.shell_names.cmd, &mut config.shell_names.git]
-            .into_iter()
-            .flatten()
-        {
-            anyhow::ensure!(!name.trim().is_empty(), "Shell names cannot be blank");
-            *name = name.trim().to_owned();
-        }
-        let mut ids = std::collections::HashSet::new();
-        for profile in &mut config.profiles {
-            if profile.id.trim().is_empty()
-                || profile.name.trim().is_empty()
-                || !ids.insert(&profile.id)
-            {
-                return Err(std::io::Error::other(
-                    "Profile ids must be unique and ids and names must be nonempty",
-                )
-                .into());
-            }
-            if profile.scrollback > 25_000 {
-                return Err(std::io::Error::other(format!(
-                    "Profile {} exceeds the 25,000-line scrollback limit",
-                    profile.id
-                ))
-                .into());
-            }
-            match &mut profile.transport {
-                Transport::Ssh(ssh) => {
-                    ssh.validate()?;
-                    for file in [&mut ssh.identity_file, &mut ssh.known_hosts]
-                        .into_iter()
-                        .flatten()
-                    {
-                        *file = path.parent().unwrap_or_else(|| Path::new(".")).join(&*file);
-                    }
-                }
-                Transport::Serial { port, baud_rate } => {
-                    if port.trim().is_empty() || *baud_rate == 0 {
-                        return Err(std::io::Error::other(format!(
-                            "Invalid serial port or baud rate in profile {}",
-                            profile.id
-                        ))
-                        .into());
-                    }
-                }
-                Transport::Telnet { host, port } => {
-                    if host.trim().is_empty() || *port == 0 {
-                        return Err(std::io::Error::other(format!(
-                            "Invalid Telnet endpoint in profile {}",
-                            profile.id
-                        ))
-                        .into());
-                    }
-                }
-                Transport::Local { command, .. } if command.trim().is_empty() => {
-                    return Err(
-                        std::io::Error::other("Local profile command cannot be empty").into(),
-                    );
-                }
-                Transport::Local { .. } => {}
-            }
-            if let Some(scheme) = &mut profile.color_scheme {
-                *scheme = path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(&*scheme);
-            }
-            profile.palette()?;
-        }
-        if !ids.contains(&config.default_profile) {
-            return Err(
-                std::io::Error::other("default_profile must name a configured profile").into(),
-            );
-        }
-        for profile in &mut config.profiles {
-            config.shell_names.apply(profile);
-        }
-        Ok(config)
-    }
-
-    pub fn configured_shell(&self, profile: &Profile) -> Profile {
-        let mut profile = profile.clone();
-        self.shell_names.apply(&mut profile);
-        profile
-    }
-
     pub fn default_profile(&self) -> &Profile {
         self.profiles
             .iter()

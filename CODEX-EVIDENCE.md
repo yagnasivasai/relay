@@ -1,22 +1,24 @@
 # Relay · Codex evidence pack
 
-Relay is a new native Windows terminal project built with Rust, GPUI, and ConPTY. It supports local shells, saved SSH connections, and a native SFTP browser.
+Relay is a native Windows terminal built with Rust, GPUI, and ConPTY. It supports local shells, split panes, saved SSH and EC2 connections, an integrated SFTP browser, and a Kubernetes tab for running read-only `kubectl` commands across selected contexts.
 
 - [Public source](https://github.com/yagnasivasai/relay)
 - [Commit history](https://github.com/yagnasivasai/relay/commits/main/)
-- [Published Windows release](https://github.com/yagnasivasai/relay/releases/tag/v0.1.0)
-- [Build and run instructions](README.md#build-and-run-on-windows)
+- [Windows releases](https://github.com/yagnasivasai/relay/releases)
+- [Build and run from source](README.md#download-and-run-from-source-on-windows)
+- [Find debug and release executables](README.md#find-and-open-the-built-executable)
+- [Relay features and usage](RELAY-FEATURES.md)
 - [Agent instructions](AGENTS.md)
 
 ## Lifecycle
 
 | Stage | Codex-assisted work | Evidence |
 | --- | --- | --- |
-| Discovery | Compared the cost of carrying raw terminal bytes through Electron with a Rust PTY, VT grid, and viewport renderer. Identified burst throughput and input latency as separate measurements. | [Native architecture and measurement notes](TERMINAL.md#concurrency-and-measurement) |
-| Design | Chose a native GPUI workspace with tabbed terminal panes, in-process SSH, and a file drawer. Retained Windows Credential Manager and host-key verification for saved connections. | [Workspace and connection guide](TERMINAL.md) |
-| Implementation | Built and refined ConPTY rendering, SSH and SFTP interactions, tab overflow, recent profiles, and startup selection. Fixed saved-address persistence and packaged a Windows icon. | [Application](terminal/app/src/main.rs), [terminal canvas](terminal/app/src/terminal_element.rs), [SSH core](terminal/terminal-core/src/ssh.rs), [icon resource](terminal/app/relay.rc) |
-| Verification | Ran the Windows ConPTY and workspace smoke checks, loopback SSH/SFTP fixtures, and the scrollback benchmark. The benchmark measures terminal/search behavior independently of networking. | [Smoke entry points](terminal/app/src/main.rs), [SFTP fixture](terminal/app/src/sftp_gui_test.rs), [SSH tests](terminal/terminal-core/src/ssh/tests.rs), [burst harness](terminal/terminal-core/examples/burst.rs) |
-| Delivery | Split the CI checks and configured version-tag publishing. Verified the public source and published release links anonymously. | [GitHub Actions workflow](.github/workflows/build.yml), [release page](https://github.com/yagnasivasai/relay/releases/tag/v0.1.0) |
+| Discovery | Compared the cost of carrying raw terminal bytes through Electron with a Rust PTY, VT grid, and viewport renderer. Identified burst throughput and input latency as separate measurements. | [Native architecture and measurement notes](RELAY-FEATURES.md#concurrency-and-measurement) |
+| Design | Chose a native GPUI workspace with tabbed terminal panes, in-process SSH, and a file drawer. Retained Windows Credential Manager and host-key verification for saved connections. | [Workspace and connection guide](RELAY-FEATURES.md) |
+| Implementation | Built and refined ConPTY rendering, SSH and SFTP interactions, tab overflow, recent profiles, and startup selection. Fixed saved-address persistence and split targeting when toolbar controls take focus. The Kubernetes tab supports selecting contexts from multiple kubeconfig files, presets, and result export. | [Application](terminal/app/src/main.rs), [terminal canvas](terminal/app/src/terminal_element.rs), [SSH core](terminal/terminal-core/src/ssh.rs), [Kubernetes command handling](terminal/app/src/kubernetes.rs) |
+| Verification | Moved Rust tests into crate test folders. Added smoke coverage for split focus, tab overflow, and narrow and wide layouts. CI compiles test binaries before running the timed SFTP panel fixture. | [Windows smoke runner](tests/windows-smoke.ps1), [workspace smoke scenario](terminal/app/tests/smoke/workspace.rs), [SFTP fixture](terminal/app/tests/integration/sftp_gui.rs), [SSH tests](terminal/terminal-core/tests/unit/ssh.rs), [Kubernetes tests](terminal/app/tests/unit/kubernetes.rs) |
+| Delivery | GitHub Actions runs formatting and strict Clippy in separate Windows jobs. It runs workspace and loopback SFTP tests, builds x64 and ARM64 binaries, and runs both smoke checks on x64. Version tags publish versioned executables, SHA-256 checksums, licenses, and GitHub-generated notes after the required jobs pass. | [GitHub Actions workflow](.github/workflows/build.yml) |
 
 ## Codex capabilities and models
 
@@ -27,10 +29,10 @@ Relay is a new native Windows terminal project built with Rust, GPUI, and ConPTY
 
 ## Observed checks and limits
 
-- Windows smoke checks exercised the ConPTY-to-GPUI paint path, pane closure, keyboard focus, tab overflow, and layouts at 620 and 1190 logical pixels at 125% scaling.
-- The local submission workspace passed 26 Cargo tests, with 7 environment-dependent tests excluded from the default run. All three interactive Windows SFTP fixtures passed when run separately.
-- The Windows loopback fixtures verified embedded SFTP rendering and checked a file and a nested folder file byte for byte.
+- The Windows MSVC workspace passed formatting, strict Clippy, and all 57 active Cargo tests on December 17, 2026. Eight opt-in tests were skipped by the default run.
+- Earlier local Windows smoke runs exercised the ConPTY-to-GPUI paint path, pane closure, keyboard focus, tab overflow, and layouts around 620 and 1190 logical pixels at 125% scaling. The current smoke scenario adjusts its requested wide layout to the available display.
+- The loopback SFTP fixtures cover the embedded panel and verify file contents, including files in nested folders. Both EC2 checks are opt-in. CI executes the x64 binary and compiles the ARM64 binary.
 - An optimized scrollback run on a 25,000-line ASCII history measured a median search time of 127.28 ms before and 115.21 ms after the change, over nine scans per build. This was a local comparison and does not establish a PTY throughput or FPS improvement.
-- The public repository and the `v0.1.0` release were verified by unauthenticated GitHub API requests on December 13, 2026. The published tag predates the newest local workspace changes.
+- Published versions, release notes, and Windows downloads are listed in [GitHub Releases](https://github.com/yagnasivasai/relay/releases).
 - A filename and recognizable-token scan of tracked files and local commit history found no matching private key files or common credential markers. This scan cannot establish that the project contains no confidential material. The evidence pack uses fixtures and omits live host details, private keys, and screenshots containing connection data.
 - A live SFTP drop to File Explorer and additional display scaling levels still need manual verification.

@@ -1,0 +1,84 @@
+# Relay features and how to use them
+
+Relay is a native Windows terminal for local shells, remote connections, and Kubernetes checks. See the [README](README.md#download-and-run-from-source-on-windows) for installation, source builds, and executable paths.
+
+## Tabs and panes
+
+- Click **+** to open the default profile. Use **▼** next to it to choose an available shell or saved connection. **Open tabs** lets you switch between tabs, and you can drag tabs to reorder them.
+- Click the pane you want to split, then use **Split right** or **Split down** beside the gear. Use the corresponding submenu under **▼** to choose the new pane’s profile.
+- For a 2×2 grid, split right once. Click the left pane and split down, then click the right pane and split down.
+- Click **×** in the pane’s status bar to close it. Closing the last pane closes its tab. If the session exits or fails to start, use **Reconnect** to open a fresh session with the same profile.
+- Under **Settings > Default profile**, choose the shell or saved connection for new tabs and splits. **Use configured default** switches back to Command Prompt. A saved workspace takes precedence at startup.
+
+### Save and restore a workspace
+
+From the repository root, pass a workspace file.
+
+```bash
+cargo run --locked -p relay -- --workspace layout.json
+```
+
+Use **Ctrl+Shift+S** or **Settings > Connections > Save workspace layout** to save. Launch with the same layout file to restore the tab order, selected tab, and split geometry. The layout starts fresh sessions using the saved profile IDs.
+
+### Selection, search, and shortcuts
+
+Double-click a word or filename to select it, or drag to select a range. Scroll with the mouse wheel. In search, press **Enter** to jump to the newest matching row and **Esc** to return to the terminal.
+
+| Action | Shortcut |
+| --- | --- |
+| Open or close the current tab | Ctrl+Shift+T / Ctrl+Shift+W |
+| Split right or down | Ctrl+Shift+D / Ctrl+Alt+Shift+D |
+| Close the selected pane | Ctrl+Alt+Shift+W |
+| Open Connections | Ctrl+Shift+P |
+| Save workspace | Ctrl+Shift+S |
+| Copy or paste | Ctrl+Shift+C / Ctrl+Shift+V |
+| Find in scrollback | Ctrl+F or Ctrl+Shift+F |
+| Increase, decrease, or reset font size | Ctrl+= / Ctrl+- / Ctrl+0 |
+| Quit Relay | Ctrl+Shift+Q |
+
+## Themes, fonts, and colors
+
+- **Settings > Terminal theme** offers Dracula Default, GitHub Dark, Gruvbox Light, Miasma Default, and Tomorrow Default. The chosen theme updates the window bars and panes that use the default palette.
+- **Settings > Terminal font** offers Cascadia Mono, JetBrains Mono, Hack, and Iosevka Fixed. **Terminal font size** changes text size across open panes. The reset size is 14 px. See [bundled font licenses](LICENSE-FONTS).
+- A profile’s `color_scheme` overrides that pane’s palette. Terminal programs supply ANSI color codes. For example, GNU `ls -l --color=auto` shows file-type colors and permission strings.
+
+## SSH and EC2 connections
+
+Open **Settings > Connections > Add connection** and choose an option.
+
+| Option | How to use it |
+| --- | --- |
+| **SSH login** | Enter a name, host, port, and username. Choose password, a key file, SSH agent, or keyboard-interactive authentication as available in the editor. Saved credentials go into Windows Credential Manager. |
+| **EC2 SSH login** | Choose Ubuntu, Amazon Linux, or Debian to fill in the username. Enter a reachable host and choose the SSH private key. When opening the saved profile, you can enter a new address or leave it blank to use the saved address. |
+| **Import OpenSSH config** | Choose a trusted OpenSSH configuration file to import named host aliases and supported defaults, keys, and routes. Review any shell-based proxy commands before saving. |
+
+Use a verified fingerprint or a trusted OpenSSH `known_hosts` file when available. With Trust on First Use, Relay records the first host key and rejects later key changes. Use **Advanced settings** for jump hosts, Pageant, agent forwarding, keyboard-interactive prompts, and connection reuse. Select a saved connection in the launcher to open it. The connection’s action menu lets you edit or remove it.
+
+## Browse and transfer files with SFTP
+
+1. In a connected SSH pane, click the folder icon to open the drawer. Use the breadcrumbs or remote path field to navigate, and drag the drawer’s left edge to resize it.
+2. Click **Upload files** or **Upload folders**, drop items from Explorer, or use **Upload copied files** after copying them in Explorer.
+3. Right-click a remote entry to download, rename, delete, or copy its remote path. Use **Prepare for Explorer drag** to stage items for dragging or copying to Explorer. A direct drag starts after Relay downloads the item to a temporary location.
+4. Turn on **Follow CWD** to track the shell directory when the remote shell reports it through OSC 7.
+
+Folders, symbolic links, and executables use distinct colors. Symbolic permissions appear when the server supplies them. Transfers preserve existing destination files. Folder downloads skip symbolic links and special files.
+
+## Kubernetes
+
+1. Open **▼ > Kubernetes**. If Relay cannot find `kubectl.exe`, use the gear in the Kubernetes tab to choose it.
+2. Use **+ Add kubeconfig** to select configuration files and **Refresh** to reload contexts. If you leave the file list empty, Relay uses the configuration that `kubectl` normally loads.
+3. Select one or more contexts. Choose **Quick health** or a built-in check from **Presets**. To run a read-only command, enter arguments such as `get namespaces` after the displayed `kubectl` prefix, then click **Run** or press **Ctrl+Enter**. Save recurring read-only commands with **Presets > New preset**.
+4. Expand context results to review output. Use **Copy** or **Export** to keep a report, and **History** to reopen earlier runs in the current app session. Use **Stop** to cancel a running batch.
+5. Click **Terminal** beside a context to open a shell for that context.
+
+## Session transcripts
+
+Use **Settings > Open session logs** to open the UTF-8 transcripts under `%LOCALAPPDATA%\Relay\session-logs`. **Record new sessions** controls recording for future sessions. Tabs, splits, and reconnects get separate files. Transcripts include echoed commands and visible output, so any sensitive values printed on screen can appear in the file.
+
+## Concurrency and measurement
+
+Relay reads from ConPTY on a background thread, coalesces UI updates, and paints the visible grid with GPUI. The scrollback burst fixture measures terminal-core drain time and parsing separately from UI frame timing. See the [evidence pack](CODEX-EVIDENCE.md#observed-checks-and-limits) for local results and their limits.
+
+```powershell
+cargo run --release --locked -p relay-terminal-core --example burst
+```

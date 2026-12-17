@@ -6,18 +6,73 @@ Relay uses ConPTY on Windows x64 and supports local shells, SSH connections, and
 
 ## Run the Windows release
 
-Download [relay.exe from v0.1.0](https://github.com/yagnasivasai/relay/releases/download/v0.1.0/relay.exe) and open it on Windows x64. It opens a local terminal. Use **Settings > Connections** to add an SSH login.
+Download the Windows executable for your processor (x64 or ARM64) from the [Relay releases page](https://github.com/yagnasivasai/relay/releases) and open it. Use **Settings > Connections** to add an SSH login.
 
-## Build and run on Windows
+## Download and run from source on Windows
 
-Install the x64 MSVC Rust toolchain, Visual Studio C++ build tools, and a Windows SDK. From the repository root:
+Install Git for Windows, the Rust MSVC toolchain, Visual Studio C++ Build Tools, and a Windows SDK. Run these commands in Git Bash.
 
-```powershell
-cargo build --release --locked -p relay
-& target/release/relay.exe
+### 1. Clone the repository and fetch dependencies
+
+```bash
+git clone https://github.com/yagnasivasai/relay.git
+cd relay
+cargo fetch --locked
 ```
 
-See the [terminal guide](TERMINAL.md) for profiles, configuration, keyboard shortcuts, and tests. See the [Codex evidence pack](CODEX-EVIDENCE.md) for project history, verification, and limits.
+If you already cloned Relay, run `cargo fetch --locked` from the repository root.
+
+### 2. Build and run Relay
+
+```bash
+cargo run --locked -p relay
+```
+
+The first build can take several minutes while Cargo compiles GPUI and the other dependencies.
+
+### Find and open the built executable
+
+Cargo creates each output folder when you build that profile. If you only ran the debug command, expect `target/debug/relay.exe`. A release build creates `target/release/relay.exe`. Each file reflects the last successful build of its own profile.
+
+| Profile | Build or rebuild from the repository root | Open the existing executable from Git Bash |
+| --- | --- | --- |
+| Debug | `cargo build --locked -p relay` | `./target/debug/relay.exe` |
+| Release | `cargo build --locked --release -p relay` | `./target/release/relay.exe` |
+
+If you are already inside `target/debug` or `target/release`, run `./relay.exe` to open the executable in that folder. To run Cargo from the repository root again, use `cd ../..`. To build and launch the release profile in one command, run `cargo run --locked --release -p relay`.
+
+### 3. Run offline after a successful build
+
+```bash
+cargo run --locked --offline -p relay
+```
+
+### Cargo flags
+
+| Flag | Purpose |
+| --- | --- |
+| `--locked` | Uses the versions in `Cargo.lock` and fails if the lockfile needs to change. |
+| `--offline` | Prevents Cargo from accessing the network. |
+| `-p relay` | Selects the `relay` package from the workspace. |
+| `--release` | Builds with release-mode optimizations. |
+
+### Development commands
+
+```bash
+# Download dependencies
+cargo fetch --locked
+
+# Check compilation without producing an executable
+cargo check --locked -p relay
+
+# Build and run in debug mode
+cargo run --locked -p relay
+
+# Build and run with release optimizations
+cargo run --locked --release -p relay
+```
+
+See the [Relay feature guide](RELAY-FEATURES.md) for instructions on using panes, profiles, SSH, SFTP, Kubernetes, and terminal settings. See the [Codex evidence pack](CODEX-EVIDENCE.md) for project history, verification, and limits.
 
 ## Contributing
 
