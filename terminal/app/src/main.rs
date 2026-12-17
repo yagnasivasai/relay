@@ -2838,13 +2838,13 @@ impl Workspace {
                                 .bg(accent),
                         )
                     })
-                    .when(active && !disconnected, |tab| {
+                    .when(active, |tab| {
                         let border = div().absolute().inset_0();
                         tab.child(if window.is_window_active() {
                             border
                                 .with_animation(
                                     ("active-tab-fire", id),
-                                    Animation::new(std::time::Duration::from_millis(2100))
+                                    Animation::new(std::time::Duration::from_millis(1650))
                                         .repeat()
                                         .with_max_fps(24.),
                                     |border, phase| border.child(appearance::tab_fire(phase)),

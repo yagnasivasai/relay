@@ -1,5 +1,26 @@
 use super::*;
 
+#[derive(Default)]
+pub(crate) struct TabFireProbe {
+    painted: Cell<bool>,
+    animated_phase: Cell<Option<f32>>,
+    advanced: Cell<bool>,
+}
+
+impl Global for TabFireProbe {}
+
+impl TabFireProbe {
+    pub(crate) fn record(&self, phase: f32, animated: bool) {
+        self.painted.set(true);
+        if animated
+            && let Some(previous) = self.animated_phase.replace(Some(phase))
+            && (previous - phase).abs() > 0.001
+        {
+            self.advanced.set(true);
+        }
+    }
+}
+
 pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
                         let outcome = test_workspace.update(cx, |workspace, cx| {
@@ -165,11 +186,36 @@ fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Win
     );
     if workspace.read(cx).kubernetes_sidebar_width <= original {
         eprintln!("GPUI Kubernetes sidebar did not resize after dragging its divider");
+        cx.quit();
     } else {
         println!("GPUI Kubernetes dashboard rendered fixture results and resized its sidebar");
-        println!("GPUI workspace smoke completed");
+        check_tab_fire(window, cx);
     }
-    cx.quit();
+}
+
+fn check_tab_fire(window: &mut Window, cx: &mut App) {
+    cx.set_global(TabFireProbe::default());
+    window.refresh();
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            cx.update(|window, cx| {
+                let probe = cx.global::<TabFireProbe>();
+                if !probe.painted.get() {
+                    eprintln!("GPUI active-tab fire did not paint a visible hotspot");
+                } else if window.is_window_active() && !cx.reduce_motion() && !probe.advanced.get()
+                {
+                    eprintln!("GPUI active-tab fire did not advance");
+                } else {
+                    println!("GPUI active-tab fire painted its border and respected window focus");
+                    println!("GPUI workspace smoke completed");
+                }
+                cx.quit();
+            })
+        })
+        .detach_and_log_err(cx);
 }
 
 fn workspace_smoke_test(

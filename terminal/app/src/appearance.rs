@@ -12,7 +12,12 @@ pub const NEW_TAB: &str = "icons/plus.svg";
 pub fn tab_fire(phase: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |bounds, (), window, _| {
+        move |bounds, (), window, cx| {
+            // Keep the stroke inside the tab strip's scroll clip.
+            let bounds = Bounds::new(
+                bounds.origin + point(px(1.), px(1.)),
+                bounds.size - size(px(2.), px(2.)),
+            );
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
             if width < 10. || height < 10. {
@@ -26,6 +31,8 @@ pub fn tab_fire(phase: f32) -> impl IntoElement {
                 (height, 2. * width + height, false, true),
             ];
 
+            let mut visible_hotspot = false;
+            let clip = window.content_mask().bounds;
             for (length, offset, horizontal, reverse) in edges {
                 let segments = (length / 3.).ceil() as usize;
                 let step = length / segments as f32;
@@ -33,10 +40,7 @@ pub fn tab_fire(phase: f32) -> impl IntoElement {
                     let start = index as f32 * step;
                     let position = (offset + start + step * 0.5) / perimeter;
                     let behind = (phase - position).rem_euclid(1.);
-                    if behind >= 0.42 {
-                        continue;
-                    }
-                    let heat = (behind / 0.035).min(1.) * (1. - behind / 0.42);
+                    let heat = (behind / 0.035).min(1.) * (1. - behind / 0.55).max(0.);
                     let flicker =
                         0.88 + 0.12 * (std::f32::consts::TAU * (position * 11. - phase * 3.)).sin();
                     let along = if reverse {
@@ -52,7 +56,7 @@ pub fn tab_fire(phase: f32) -> impl IntoElement {
                                 r: 1.,
                                 g: 0.23,
                                 b: 0.02,
-                                a: 0.18 * heat * flicker,
+                                a: 0.28 * heat * flicker,
                             },
                         ),
                         (
@@ -61,16 +65,16 @@ pub fn tab_fire(phase: f32) -> impl IntoElement {
                                 r: 1.,
                                 g: 0.34,
                                 b: 0.03,
-                                a: 0.32 * heat * flicker,
+                                a: 0.48 * heat * flicker,
                             },
                         ),
                         (
-                            1.5,
+                            2.,
                             Rgba {
                                 r: 1.,
-                                g: 0.24 + 0.66 * heat,
-                                b: 0.06 + 0.45 * heat,
-                                a: heat * flicker,
+                                g: 0.25 + 0.58 * heat,
+                                b: 0.04 + 0.40 * heat,
+                                a: 0.58 + 0.42 * heat * flicker,
                             },
                         ),
                     ] {
@@ -80,12 +84,20 @@ pub fn tab_fire(phase: f32) -> impl IntoElement {
                             (true, true) => (along, height - depth, step, depth),
                             (false, true) => (0., along, depth, step),
                         };
-                        window.paint_quad(fill(
-                            Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h))),
-                            color,
-                        ));
+                        if color.a == 0. {
+                            continue;
+                        }
+                        let quad =
+                            Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h)));
+                        visible_hotspot |= heat > 0.5 && quad.intersects(&clip);
+                        window.paint_quad(fill(quad, color));
                     }
                 }
+            }
+            if visible_hotspot
+                && let Some(probe) = cx.try_global::<crate::workspace_smoke::TabFireProbe>()
+            {
+                probe.record(phase, window.is_window_active() && !cx.reduce_motion());
             }
         },
     )
