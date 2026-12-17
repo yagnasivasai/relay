@@ -1,10 +1,96 @@
 use crate::profiles::Transport;
 use gpui_kit::component::{Icon, Theme, ThemeMode};
-use gpui_kit::{App, AssetSource, Global, Result, SharedString, px, rgb};
+use gpui_kit::{
+    App, AssetSource, Bounds, Global, IntoElement, Result, Rgba, SharedString, Styled, canvas,
+    fill, point, px, rgb, size,
+};
 use relay_terminal_core::Palette;
 use std::borrow::Cow;
 
 pub const NEW_TAB: &str = "icons/plus.svg";
+
+pub fn tab_fire(phase: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+            if width < 10. || height < 10. {
+                return;
+            }
+            let perimeter = 2. * (width + height);
+            let edges = [
+                (width, 0., true, false),
+                (height, width, false, false),
+                (width, width + height, true, true),
+                (height, 2. * width + height, false, true),
+            ];
+
+            for (length, offset, horizontal, reverse) in edges {
+                let segments = (length / 3.).ceil() as usize;
+                let step = length / segments as f32;
+                for index in 0..segments {
+                    let start = index as f32 * step;
+                    let position = (offset + start + step * 0.5) / perimeter;
+                    let behind = (phase - position).rem_euclid(1.);
+                    if behind >= 0.42 {
+                        continue;
+                    }
+                    let heat = (behind / 0.035).min(1.) * (1. - behind / 0.42);
+                    let flicker =
+                        0.88 + 0.12 * (std::f32::consts::TAU * (position * 11. - phase * 3.)).sin();
+                    let along = if reverse {
+                        length - start - step
+                    } else {
+                        start
+                    };
+
+                    for (depth, color) in [
+                        (
+                            5.,
+                            Rgba {
+                                r: 1.,
+                                g: 0.23,
+                                b: 0.02,
+                                a: 0.18 * heat * flicker,
+                            },
+                        ),
+                        (
+                            3.,
+                            Rgba {
+                                r: 1.,
+                                g: 0.34,
+                                b: 0.03,
+                                a: 0.32 * heat * flicker,
+                            },
+                        ),
+                        (
+                            1.5,
+                            Rgba {
+                                r: 1.,
+                                g: 0.24 + 0.66 * heat,
+                                b: 0.06 + 0.45 * heat,
+                                a: heat * flicker,
+                            },
+                        ),
+                    ] {
+                        let (x, y, w, h) = match (horizontal, reverse) {
+                            (true, false) => (along, 0., step, depth),
+                            (false, false) => (width - depth, along, depth, step),
+                            (true, true) => (along, height - depth, step, depth),
+                            (false, true) => (0., along, depth, step),
+                        };
+                        window.paint_quad(fill(
+                            Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h))),
+                            color,
+                        ));
+                    }
+                }
+            }
+        },
+    )
+    .size_full()
+}
 
 gpui_kit::assets::icon_assets!(
     SftpIcons,

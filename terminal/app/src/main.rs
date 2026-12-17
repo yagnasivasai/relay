@@ -2889,6 +2889,22 @@ impl Workspace {
                                 .bg(accent),
                         )
                     })
+                    .when(active && !disconnected, |tab| {
+                        let border = div().absolute().inset_0();
+                        tab.child(if window.is_window_active() {
+                            border
+                                .with_animation(
+                                    ("active-tab-fire", id),
+                                    Animation::new(std::time::Duration::from_millis(2100))
+                                        .repeat()
+                                        .with_max_fps(24.),
+                                    |border, phase| border.child(appearance::tab_fire(phase)),
+                                )
+                                .into_any_element()
+                        } else {
+                            border.child(appearance::tab_fire(0.25)).into_any_element()
+                        })
+                    })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_drag(DraggedTab(id, tab.title().to_owned()), |drag, _, _, cx| {
                         cx.new(|_| drag.clone())
