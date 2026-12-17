@@ -992,7 +992,7 @@ impl Render for SftpBrowser {
             .flex_col()
             .size_full()
             .gap_1()
-            .p_2()
+            .p_1()
             .bg(cx.theme().sidebar)
             .drag_over::<ExternalPaths>(move |style, _, _, cx| {
                 if accepting_uploads {
@@ -1011,7 +1011,7 @@ impl Render for SftpBrowser {
             let browser = cx.entity().downgrade();
             let drag = div()
                 .id("sftp-drag-downloads")
-                .p_2()
+                .p_1()
                 .rounded_md()
                 .bg(cx.theme().muted)
                 .cursor_grab()
@@ -1310,8 +1310,7 @@ impl Render for SftpBrowser {
             if item_count == 0 {
                 panel = panel.child(
                     div()
-                        .px_2()
-                        .py_3()
+                        .p_1()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(if matching.is_none() {
