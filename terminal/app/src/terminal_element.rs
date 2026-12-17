@@ -4,8 +4,8 @@ use gpui_kit::*;
 use relay_terminal_core::{CellFlags, CursorShape, DisplayCell, Session, Viewport};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-const HORIZONTAL_GUTTER: Pixels = px(5.);
-const VERTICAL_GUTTER: Pixels = px(2.);
+const HORIZONTAL_GUTTER: Pixels = px(3.);
+const VERTICAL_GUTTER: Pixels = px(1.);
 
 fn grid_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     let x = HORIZONTAL_GUTTER.min(bounds.size.width / 2.);

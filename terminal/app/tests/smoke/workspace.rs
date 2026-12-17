@@ -134,7 +134,7 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
 
 fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     let original = workspace.read(cx).kubernetes_sidebar_width;
-    let start = point(original + px(15.), px(160.));
+    let start = point(original + px(2.5), px(160.));
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
             position: start,
