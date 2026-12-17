@@ -281,17 +281,8 @@ fn workspace_smoke_test(
     workspace.select_tab(0, window, cx);
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("layout.json");
-    let shell_names = directory.path().join("shell-names.toml");
-    std::fs::write(
-        &shell_names,
-        "[shell_names]\ncmd = \"Windows command\"\ngit = \"Git tools\"\n",
-    )?;
-    let configured = Profiles::load(&shell_names)?;
-    anyhow::ensure!(configured.default_profile().name == "Windows command");
-    let mut git = configured.default_profile().clone();
-    git.id = "builtin-git-bash".into();
-    anyhow::ensure!(configured.configured_shell(&git).name == "Git tools");
-    println!("GPUI built-in shell labels and profile overrides passed");
+    anyhow::ensure!(Profiles::default().default_profile().name == "cmd");
+    println!("GPUI built-in default shell label passed");
     if let Some(shell) = quick_shells()
         .iter()
         .find(|profile| profile.id == "builtin-powershell")

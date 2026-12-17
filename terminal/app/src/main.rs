@@ -107,7 +107,6 @@ struct Workspace {
     layout_path: Option<PathBuf>,
     layout_status: Option<SharedString>,
     saving: bool,
-    _watch: Option<Task<()>>,
 }
 
 struct KubernetesRun {
@@ -653,7 +652,7 @@ impl Workspace {
                 .chain(&self.saved_logins.profiles)
                 .chain(quick_shells())
                 .find(|p| p.id == tab.profile)
-                .map(|profile| self.profiles.configured_shell(profile))
+                .cloned()
                 .or_else(|| {
                     kubernetes::saved_profile(
                         &tab.profile,
@@ -661,10 +660,7 @@ impl Workspace {
                         self.kubeconfig.as_deref(),
                     )
                 })
-                .unwrap_or_else(|| {
-                    self.profiles
-                        .configured_shell(self.profiles.default_profile())
-                });
+                .unwrap_or_else(|| self.profiles.default_profile().clone());
             tabs.push(WorkspaceTab::Terminal(Box::new(TerminalTab {
                 dock,
                 profile,
@@ -1090,49 +1086,6 @@ impl Workspace {
             }));
         }).detach();
     }
-
-    fn watch(path: PathBuf, cx: &mut Context<Self>) -> Task<()> {
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |workspace, cx| {
-            let mut stamp = None;
-            loop {
-                executor.timer(Duration::from_secs(1)).await;
-                let path = path.clone();
-                let current = executor
-                    .spawn(async move {
-                        let metadata = std::fs::metadata(&path).ok();
-                        let current = metadata
-                            .and_then(|metadata| Some((metadata.modified().ok()?, metadata.len())));
-                        if current == stamp {
-                            return None;
-                        }
-                        Some((current, Profiles::load(&path)))
-                    })
-                    .await;
-                let Some((current, result)) = current else {
-                    continue;
-                };
-                stamp = current;
-                if workspace
-                    .update(cx, |workspace, cx| {
-                        match result {
-                            Ok(profiles) => {
-                                workspace.profiles = profiles;
-                                workspace.config_status = None;
-                            }
-                            Err(error) => {
-                                workspace.config_status = Some(format!("Profiles: {error}").into())
-                            }
-                        }
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-    }
 }
 
 impl Workspace {
@@ -1153,7 +1106,7 @@ impl Workspace {
             if !profiles.iter().any(|(_, profile)| {
                 profile.id == shell.id || (shell.id == "builtin-cmd" && profile.id == "cmd")
             }) {
-                profiles.push((false, self.profiles.configured_shell(shell)));
+                profiles.push((false, shell.clone()));
             }
         }
         profiles.sort_by_key(|(_, profile)| {
@@ -1204,7 +1157,7 @@ impl Workspace {
                         {
                             return None;
                         }
-                        Some(self.profiles.configured_shell(shell))
+                        Some(shell.clone())
                     })
             })
             .unwrap_or_else(|| self.profiles.default_profile().clone())
@@ -3885,14 +3838,6 @@ fn main() {
         })
         .filter(|path| !path.is_empty())
         .unwrap_or_else(|| kubernetes::DEFAULT_EXECUTABLE.into());
-    let config_path = (!smoke && !workspace_smoke)
-        .then(|| {
-            std::env::args_os()
-                .skip_while(|arg| arg != "--profiles")
-                .nth(1)
-                .map(PathBuf::from)
-        })
-        .flatten();
     let layout_path = (!smoke && !workspace_smoke)
         .then(|| {
             std::env::args_os()
@@ -3901,14 +3846,11 @@ fn main() {
                 .map(PathBuf::from)
         })
         .flatten();
-    let (profiles, config_status) = match config_path.as_ref().map(|path| Profiles::load(path)) {
-        Some(Ok(profiles)) => (profiles, None),
-        Some(Err(error)) => (
-            Profiles::default(),
-            Some(format!("Profiles: {error}").into()),
-        ),
-        None => (Profiles::default(), None),
-    };
+    let profiles = Profiles::default();
+    let config_status = std::env::args_os().any(|arg| arg == "--profiles").then(|| {
+        "The --profiles option was removed. Use Settings > Connections to manage logins.".into()
+    });
+
     let (saved_logins, login_status, logins_writable) = if smoke || workspace_smoke {
         (SavedLogins::default(), None, false)
     } else {
@@ -4058,11 +4000,9 @@ fn main() {
                 startup_profiles
                     .profiles
                     .extend(saved_logins.profiles.iter().cloned());
-                startup_profiles.profiles.extend(
-                    quick_shells()
-                        .iter()
-                        .map(|shell| profiles.configured_shell(shell)),
-                );
+                startup_profiles
+                    .profiles
+                    .extend(quick_shells().iter().cloned());
                 for panel_name in [terminal_view::PANEL_NAME, "TabbyTerminal"] {
                     let startup_profiles = startup_profiles.clone();
                     let kubectl_executable = kubectl_executable.clone();
@@ -4132,7 +4072,6 @@ fn main() {
                     layout_path: layout_path.clone(),
                     layout_status: None,
                     saving: false,
-                    _watch: config_path.map(|path| Workspace::watch(path, cx)),
                 });
                 workspace.update(cx, |workspace, cx| {
                     let restored = layout_path.as_ref().filter(|_| !split).is_some_and(|path| {
