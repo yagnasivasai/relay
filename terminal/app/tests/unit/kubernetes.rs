@@ -1,7 +1,33 @@
 use super::{
-    CheckResult, CustomPreset, Preset, RunPlan, Status, custom_plan, join_kubeconfigs, pod_rows,
-    report,
+    CheckResult, CustomPreset, Preset, RunPlan, Status, command_suggestion, custom_plan,
+    join_kubeconfigs, pod_rows,
 };
+
+#[test]
+fn suggests_clear_command_typos_without_rewriting_custom_resources() {
+    for (typed, expected) in [
+        ("get podss", "get pods"),
+        ("get pdos", "get pods"),
+        (
+            "kubectl get podss/web -n staging -o wide",
+            "kubectl get pods/web -n staging -o wide",
+        ),
+        ("gte pods -A", "get pods -A"),
+    ] {
+        assert_eq!(command_suggestion(typed).as_deref(), Some(expected));
+    }
+    for typed in [
+        "get pods",
+        "get pod",
+        "get po",
+        "get widgets.example.com",
+        "get podss -o unknown",
+        "get podss/",
+        "delete pods",
+    ] {
+        assert_eq!(command_suggestion(typed), None, "{typed}");
+    }
+}
 
 #[test]
 fn saved_custom_preset_keeps_its_name_and_revalidates_its_command() {
@@ -188,38 +214,11 @@ fn check(label: &'static str, summary: &str, failed: bool, issues: bool) -> Chec
         label,
         command: String::new(),
         summary: summary.into(),
-        output: String::new(),
+        output: Default::default(),
         failed,
         issues,
         pods: None,
     }
-}
-
-#[test]
-fn report_compares_contexts_and_escapes_table_syntax() {
-    let ok = [check("Pod issues", "0/9 pods need attention", false, false)];
-    let bad = [check(
-        "Pod issues",
-        "3/9 pods | need\nattention",
-        false,
-        true,
-    )];
-    let down = [check("Pod issues", "Request timed out", true, false)];
-    let report = report(
-        &RunPlan::Preset(Preset::Pods),
-        &[
-            ("prod|eu", Some(&ok[..])),
-            ("dev", Some(&bad[..])),
-            ("test", Some(&down[..])),
-            ("slow", None),
-        ],
-    );
-    assert!(report.starts_with("# Pod issues\n"));
-    assert!(report.contains("| Check | prod\\|eu | dev | test | slow |"));
-    assert!(
-        report.contains("| **Status** | Completed | Needs attention | Check failed | Incomplete |")
-    );
-    assert!(report.contains("| Pod issues | OK: 0/9 pods need attention | ATTENTION: 3/9 pods \\| need attention | FAILED: Request timed out | - |"));
 }
 
 #[test]
@@ -312,4 +311,10 @@ fn node_usage_flags_busy_and_unmeasured_nodes() {
     assert!(issues);
     assert!(Preset::NodeUsage.summarize("").is_err());
     assert!(Preset::NodeUsage.summarize("garbage line").is_err());
+}
+#[test]
+fn keeps_command_output_past_the_old_display_limit() {
+    let stdout = format!("{}\nlast output line\n", "x".repeat(9_000));
+    let stderr = format!("{}\nlast diagnostic\n", "y".repeat(9_000));
+    assert_eq!(super::command_output(&stdout, &stderr), stdout + &stderr);
 }

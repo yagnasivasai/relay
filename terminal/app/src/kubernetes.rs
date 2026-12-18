@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROFILE_PREFIX: &str = "builtin-kubernetes:";
+pub(crate) const PROFILE_PREFIX: &str = "builtin-kubernetes:";
 const CONTEXT_ENV: &str = "RELAY_KUBERNETES_CONTEXT";
 const EXECUTABLE_ENV: &str = "RELAY_KUBECTL_EXECUTABLE";
 pub(crate) const DEFAULT_EXECUTABLE: &str = "kubectl.exe";
@@ -419,6 +419,83 @@ impl CustomPreset {
 
 pub(crate) const CUSTOM_SYNTAX: &str = "Use get or describe with a resource and optional name, -A or -n NAMESPACE, and for get, -o wide|json|yaml|name. Or use top nodes, or top pods with optional -A or -n NAMESPACE.";
 
+pub(crate) fn command_suggestion(input: &str) -> Option<String> {
+    const VERBS: &[&str] = &["get", "describe", "top"];
+    const RESOURCES: &[&str] = &[
+        "pods",
+        "nodes",
+        "namespaces",
+        "services",
+        "deployments",
+        "replicasets",
+        "statefulsets",
+        "daemonsets",
+        "jobs",
+        "cronjobs",
+        "configmaps",
+        "events",
+        "secrets",
+        "ingresses",
+        "persistentvolumes",
+        "persistentvolumeclaims",
+    ];
+    const ALIASES: &[&str] = &[
+        "po", "no", "ns", "svc", "deploy", "rs", "sts", "ds", "cj", "cm", "ev", "ing", "pv", "pvc",
+    ];
+    let mut tokens: Vec<_> = input.split_whitespace().collect();
+    let start = usize::from(matches!(tokens.first(), Some(&"kubectl" | &"kubectl.exe")));
+    let verb = *tokens.get(start)?;
+    let resource = *tokens.get(start + 1)?;
+    let replacement;
+    if VERBS.contains(&verb) {
+        let (kind, name) = resource.split_once('/').unwrap_or((resource, ""));
+        if !kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            || (resource.contains('/') && name.is_empty())
+            || ALIASES.contains(&kind)
+            || RESOURCES
+                .iter()
+                .any(|plural| *plural == kind || plural.strip_suffix('s') == Some(kind))
+            || matches!(kind, "ingress" | "namespace" | "endpoints" | "endpoint")
+        {
+            return None;
+        }
+        let candidates = if verb == "top" {
+            &RESOURCES[..2]
+        } else {
+            RESOURCES
+        };
+        let corrected = unique_typo(kind, candidates)?;
+        replacement = if name.is_empty() {
+            corrected.to_owned()
+        } else {
+            format!("{corrected}/{name}")
+        };
+        tokens[start + 1] = &replacement;
+    } else {
+        tokens[start] = unique_typo(verb, VERBS)?;
+    }
+    let suggestion = tokens.join(" ");
+    custom_plan(&suggestion).ok().map(|_| suggestion)
+}
+
+fn unique_typo<'a>(word: &str, candidates: &'a [&str]) -> Option<&'a str> {
+    let mut matches = candidates.iter().copied().filter(|candidate| {
+        let left = word.as_bytes();
+        let right = candidate.as_bytes();
+        let prefix = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+        match (&left[prefix..], &right[prefix..]) {
+            ([a, b, tail_a @ ..], [c, d, tail_b @ ..]) if a == d && b == c && tail_a == tail_b => {
+                true
+            }
+            ([_, tail_a @ ..], [_, tail_b @ ..]) if tail_a == tail_b => true,
+            (a, [_, tail @ ..]) | ([_, tail @ ..], a) => a == tail,
+            _ => false,
+        }
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 pub(crate) fn custom_plan(input: &str) -> Result<RunPlan> {
     let mut tokens = input.split_whitespace().peekable();
     if matches!(tokens.peek(), Some(&"kubectl" | &"kubectl.exe")) {
@@ -495,7 +572,7 @@ pub(crate) struct CheckResult {
     pub(crate) label: &'static str,
     pub(crate) command: String,
     pub(crate) summary: String,
-    pub(crate) output: String,
+    pub(crate) output: gpui_kit::SharedString,
     pub(crate) failed: bool,
     pub(crate) issues: bool,
     pub(crate) pods: Option<Vec<PodRow>>,
@@ -598,74 +675,6 @@ impl Status {
             Some(_) => Self::Ok,
         }
     }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Pending => "Waiting for results…",
-            Self::Failed => "Check failed",
-            Self::Attention => "Needs attention",
-            Self::Ok => "Completed",
-        }
-    }
-}
-
-fn markdown_cell(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .replace('|', "\\|")
-}
-
-pub(crate) fn report(plan: &RunPlan, rows: &[(&str, Option<&[CheckResult]>)]) -> String {
-    let mut labels: Vec<&str> = Vec::new();
-    for (_, checks) in rows {
-        for check in checks.iter().flat_map(|checks| checks.iter()) {
-            if !labels.contains(&check.label) {
-                labels.push(check.label);
-            }
-        }
-    }
-    let mut text = format!("# {}\n\nScope: {}\n\n", plan.label(), plan.scope());
-    text.push_str("| Check |");
-    for (context, _) in rows {
-        text.push_str(&format!(" {} |", markdown_cell(context)));
-    }
-    text.push_str("\n|---|");
-    text.push_str(&"---|".repeat(rows.len()));
-    text.push('\n');
-    text.push_str("| **Status** |");
-    for (_, checks) in rows {
-        let status = if checks.is_some_and(|checks| checks.len() == plan.check_count()) {
-            Status::of(*checks).label()
-        } else {
-            "Incomplete"
-        };
-        text.push_str(&format!(" {status} |"));
-    }
-    text.push('\n');
-    for label in labels {
-        text.push_str(&format!("| {} |", markdown_cell(label)));
-        for (_, checks) in rows {
-            let cell = checks
-                .and_then(|checks| checks.iter().find(|check| check.label == label))
-                .map_or_else(
-                    || "-".to_owned(),
-                    |check| {
-                        let state = if check.failed {
-                            "FAILED"
-                        } else if check.issues {
-                            "ATTENTION"
-                        } else {
-                            "OK"
-                        };
-                        format!("{state}: {}", markdown_cell(&check.summary))
-                    },
-                );
-            text.push_str(&format!(" {cell} |"));
-        }
-        text.push('\n');
-    }
-    text
 }
 
 pub(crate) fn run_check(
@@ -696,7 +705,7 @@ pub(crate) fn run_check(
             args.join(" ")
         ),
         summary: String::new(),
-        output: String::new(),
+        output: Default::default(),
         failed: true,
         issues: false,
         pods: None,
@@ -749,25 +758,31 @@ pub(crate) fn run_check(
             "Metrics API not available. Check whether metrics-server is installed and ready."
         } else if diagnostic.contains("timeout") || diagnostic.contains("deadline exceeded") {
             "Request timed out"
+        } else if diagnostic.contains("the server doesn't have a resource type") {
+            "Unknown resource type in this context. Check the command."
         } else {
             "kubectl failed"
         }
         .into();
     }
-    for text in [&stdout, &stderr] {
+    result.output = command_output(&stdout, &stderr).into();
+    result
+}
+
+fn command_output(stdout: &str, stderr: &str) -> String {
+    let mut output = String::new();
+    for text in [stdout, stderr] {
         if !text.is_empty() {
-            result.output.extend(
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.extend(
                 text.chars()
-                    .take(8000)
                     .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')),
             );
-            if text.chars().nth(8000).is_some() {
-                result.output.push_str("\n… output truncated");
-            }
-            result.output.push('\n');
         }
     }
-    result
+    output
 }
 
 fn capture(
@@ -804,16 +819,20 @@ fn capture(
             }
         }
     };
-    fn read_capture(file: &mut File, limit: u64) -> Result<Vec<u8>> {
+    fn read_capture(file: &mut File, stream: &str) -> Result<Vec<u8>> {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        if file.metadata()?.len() > LIMIT {
+            bail!("kubectl {stream} exceeded 16 MiB. Narrow the command and run it again.");
+        }
         file.rewind()?;
         let mut bytes = Vec::new();
-        file.take(limit).read_to_end(&mut bytes)?;
+        file.take(LIMIT).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
     Ok((
         status.success(),
-        read_capture(&mut stdout, 16 * 1024 * 1024)?,
-        read_capture(&mut stderr, 32 * 1024)?,
+        read_capture(&mut stdout, "stdout")?,
+        read_capture(&mut stderr, "stderr")?,
     ))
 }
 

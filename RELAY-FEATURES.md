@@ -4,7 +4,7 @@ Relay is a native Windows terminal for local shells, remote connections, and Kub
 
 ## Tabs and panes
 
-- Click **+** to open the default profile. Use **▼** next to it to choose an available shell or saved connection. **Open tabs** lets you switch between tabs, and you can drag tabs to reorder them.
+- Click **+** to open the default profile. Use **▼** to browse **Local shells**, **SSH connections**, **EC2 connections**, and **Kubernetes**. **Open tabs** lets you switch between tabs, and you can drag tabs to reorder them.
 - Click the pane you want to split, then use **Split right** or **Split down** beside the gear. Use the corresponding submenu under **▼** to choose the new pane’s profile.
 - For a 2×2 grid, split right once. Click the left pane and split down, then click the right pane and split down.
 - Click **×** in the pane’s status bar to close it. Closing the last pane closes its tab. If the session exits or fails to start, use **Reconnect** to open a fresh session with the same profile.
@@ -46,6 +46,12 @@ Double-click a word or filename to select it, or drag to select a range. Scroll 
 
 Open **Settings > Connections > Add connection** and choose an option.
 
+Saved connections appear in collapsible SSH and EC2 folders. These groups stay visible in Connections and the terminal launcher when empty. Click a folder heading in Connections to expand or collapse it.
+
+Click **New folder**, enter a name, and click **Create**. Open a saved connection’s **⋯** menu and choose **Move to folder** to file it there or return it to its default group. Custom folders also appear under **▼** in the terminal launcher and its split menus.
+
+Open a custom folder’s **⋯** menu to rename or delete it. Deleting a folder returns its connections to their default SSH or EC2 groups, including in the terminal launcher.
+
 | Option | How to use it |
 | --- | --- |
 | **SSH login** | Enter a name, host, port, and username. Choose password, a key file, SSH agent, or keyboard-interactive authentication as available in the editor. Saved credentials go into Windows Credential Manager. |
@@ -65,15 +71,15 @@ Folders, symbolic links, and executables use distinct colors. Symbolic permissio
 
 ## Kubernetes
 
-1. Open **▼ > Kubernetes**. If Relay cannot find `kubectl.exe`, use the gear in the Kubernetes tab to choose it.
+1. Open **▼ > Kubernetes > Open dashboard**. If Relay cannot find `kubectl.exe`, use the gear in the Kubernetes tab to choose it.
 2. Use **+ Add kubeconfig** to select configuration files and **Refresh** to reload contexts. If you leave the file list empty, Relay uses the configuration that `kubectl` normally loads.
-3. Select one or more contexts. Choose **Quick health** or a built-in check from **Presets**. To run a read-only command, enter arguments such as `get namespaces` after the displayed `kubectl` prefix, then click **Run** or press **Ctrl+Enter**. Save recurring read-only commands with **Presets > New preset**.
-4. Expand context results to review output. Use **Copy** or **Export** to keep a report, and **History** to reopen earlier runs in the current app session. Use **Stop** to cancel a running batch.
+3. Select one or more contexts. Choose **Quick health** or a built-in check from **Presets**. For a read-only command, enter arguments such as `get namespaces` after the displayed `kubectl` prefix. Press **Tab** to accept a typo suggestion, then click **Run** or press **Ctrl+Enter** to run. Save recurring read-only commands with **Presets > New preset**.
+4. Expand context results to review output. With **Record new sessions** enabled, Relay saves a text file for each context that returns results. Select a context’s result tab and click **Open session log** to open its file in Notepad. Retries append to that context’s file. **History** lets you return to an earlier run, and **Stop** cancels a running batch.
 5. Click **Terminal** beside a context to open a shell for that context.
 
 ## Session transcripts
 
-Use **Settings > Open session logs** to open the UTF-8 transcripts under `%LOCALAPPDATA%\Relay\session-logs`. **Record new sessions** controls recording for future sessions. Tabs, splits, and reconnects get separate files. Transcripts include echoed commands and visible output, so any sensitive values printed on screen can appear in the file.
+Use **Settings > Open session logs** to find the `git`, `powershell`, `ssh`, and `kubernetes` folders under `%LOCALAPPDATA%\Relay\session-logs`. These folders are created as new sessions are recorded. Tabs, splits, and reconnects get separate files. Transcripts include echoed commands and visible output, so any sensitive values printed on screen can appear in the file.
 
 ## Concurrency and measurement
 
