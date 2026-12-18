@@ -2,15 +2,30 @@ use crate::profiles::{JumpLogin, Profile, ProxyProfile, SshProfile, Transport};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, AppContext, Context, Entity, Result, Window};
 use serde::{Deserialize, Serialize};
-use std::{io, path::PathBuf, time::SystemTime};
+use std::{collections::BTreeMap, io, path::PathBuf, time::SystemTime};
 
-#[derive(Default, Deserialize, Serialize)]
+#[cfg(test)]
+#[path = "../tests/unit/saved_logins.rs"]
+mod tests;
+
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedLogins {
     pub profiles: Vec<Profile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    folder_by_login: BTreeMap<String, String>,
+    #[serde(skip)]
+    path_override: Option<PathBuf>,
 }
 
 impl SavedLogins {
+    pub(crate) fn with_path(mut self, path: PathBuf) -> Self {
+        self.path_override = Some(path);
+        self
+    }
+
     fn path() -> Result<PathBuf> {
         Ok(crate::storage::directory()?.join("ssh-logins.toml"))
     }
@@ -36,9 +51,7 @@ impl SavedLogins {
     }
 
     pub fn upsert(&mut self, profile: Profile) -> Result<()> {
-        let mut updated = Self {
-            profiles: self.profiles.clone(),
-        };
+        let mut updated = self.clone();
         if let Some(existing) = updated
             .profiles
             .iter_mut()
@@ -52,9 +65,7 @@ impl SavedLogins {
     }
 
     pub fn extend(&mut self, profiles: Vec<Profile>) -> Result<(usize, usize)> {
-        let mut updated = Self {
-            profiles: self.profiles.clone(),
-        };
+        let mut updated = self.clone();
         let mut added = 0;
         let mut duplicates = 0;
         for profile in profiles {
@@ -86,17 +97,95 @@ impl SavedLogins {
                 store.forget()?;
             }
         }
-        let profiles = self
-            .profiles
-            .iter()
-            .filter(|profile| profile.id != id)
-            .cloned()
-            .collect();
-        self.commit(Self { profiles })
+        let mut updated = self.clone();
+        updated.profiles.retain(|profile| profile.id != id);
+        updated.folder_by_login.remove(id);
+        self.commit(updated)
+    }
+
+    pub fn folder_for(&self, id: &str) -> Option<&str> {
+        self.folder_by_login
+            .get(id)
+            .filter(|folder| self.folders.contains(folder))
+            .map(String::as_str)
+    }
+
+    pub fn create_folder(&mut self, name: &str) -> Result<()> {
+        self.commit(self.with_folder_name(None, name)?)
+    }
+
+    pub fn rename_folder(&mut self, old: &str, name: &str) -> Result<()> {
+        self.commit(self.with_folder_name(Some(old), name)?)
+    }
+
+    fn with_folder_name(&self, old: Option<&str>, name: &str) -> Result<Self> {
+        let name = name.trim();
+        anyhow::ensure!(
+            !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control),
+            "Enter a folder name of 1 to 64 characters"
+        );
+        anyhow::ensure!(
+            !self
+                .folders
+                .iter()
+                .any(|folder| Some(folder.as_str()) != old && folder.eq_ignore_ascii_case(name)),
+            "A folder with that name already exists"
+        );
+        let mut updated = self.clone();
+        if let Some(old) = old {
+            let folder = updated
+                .folders
+                .iter_mut()
+                .find(|folder| *folder == old)
+                .ok_or_else(|| io::Error::other("The folder is unavailable"))?;
+            *folder = name.into();
+            for assigned in updated
+                .folder_by_login
+                .values_mut()
+                .filter(|folder| *folder == old)
+            {
+                *assigned = name.into();
+            }
+        } else {
+            updated.folders.push(name.into());
+        }
+        Ok(updated)
+    }
+
+    pub fn delete_folder(&mut self, name: &str) -> Result<()> {
+        self.commit(self.without_folder(name))
+    }
+
+    fn without_folder(&self, name: &str) -> Self {
+        let mut updated = self.clone();
+        updated.folders.retain(|folder| folder != name);
+        updated.folder_by_login.retain(|_, folder| folder != name);
+        updated
+    }
+
+    pub fn move_to_folder(&mut self, id: &str, folder: Option<&str>) -> Result<()> {
+        anyhow::ensure!(
+            self.profiles.iter().any(|profile| profile.id == id),
+            "The connection is unavailable"
+        );
+        let mut updated = self.clone();
+        if let Some(folder) = folder {
+            anyhow::ensure!(
+                self.folders.iter().any(|name| name == folder),
+                "The folder is unavailable"
+            );
+            updated.folder_by_login.insert(id.into(), folder.into());
+        } else {
+            updated.folder_by_login.remove(id);
+        }
+        self.commit(updated)
     }
 
     fn commit(&mut self, updated: Self) -> Result<()> {
-        let path = Self::path()?;
+        let path = match &self.path_override {
+            Some(path) => path.clone(),
+            None => Self::path()?,
+        };
         let directory = path
             .parent()
             .ok_or_else(|| io::Error::other("Invalid saved login path"))?;

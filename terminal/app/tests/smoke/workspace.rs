@@ -207,11 +207,11 @@ fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Win
             return;
         }
         println!("GPUI Kubernetes command suggestion accepted with Tab");
-        check_tab_fire(window, cx);
+        check_tab_fire(workspace.clone(), window, cx);
     }
 }
 
-fn check_tab_fire(window: &mut Window, cx: &mut App) {
+fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
     cx.set_global(TabFireProbe::default());
     window.refresh();
     window
@@ -228,7 +228,8 @@ fn check_tab_fire(window: &mut Window, cx: &mut App) {
                     eprintln!("GPUI active-tab fire did not advance");
                 } else {
                     println!("GPUI active-tab fire painted its border and respected window focus");
-                    println!("GPUI workspace smoke completed");
+                    connections_smoke::run(workspace, window, cx);
+                    return;
                 }
                 cx.quit();
             })

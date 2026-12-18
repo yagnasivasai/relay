@@ -99,6 +99,8 @@ struct Workspace {
     _import_notice_timer: Option<Task<()>>,
     logins_writable: bool,
     profiles_open: bool,
+    collapsed_connection_folders: HashSet<String>,
+    connection_folder_input: Option<ConnectionFolderEditor>,
     profiles_focus: FocusHandle,
     _profiles_keys: Option<Subscription>,
     profiles_advanced_focus: FocusHandle,
@@ -108,6 +110,72 @@ struct Workspace {
     layout_path: Option<PathBuf>,
     layout_status: Option<SharedString>,
     saving: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ProfileFolder {
+    Local,
+    Ssh,
+    Ec2,
+    Other,
+}
+
+impl ProfileFolder {
+    const ALL: [Self; 4] = [Self::Local, Self::Ssh, Self::Ec2, Self::Other];
+
+    fn of(profile: &Profile) -> Self {
+        match &profile.transport {
+            Transport::Local { .. } => Self::Local,
+            Transport::Ssh(ssh) if ssh.ec2_key_pair || ssh.ec2_instance_connect.is_some() => {
+                Self::Ec2
+            }
+            Transport::Ssh(_) => Self::Ssh,
+            _ => Self::Other,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local shells",
+            Self::Ssh => "SSH connections",
+            Self::Ec2 => "EC2 connections",
+            Self::Other => "Other connections",
+        }
+    }
+}
+
+type ProfileGroups<T> = Vec<(String, Vec<(bool, T)>)>;
+
+fn grouped_profiles<'a>(
+    profiles: impl IntoIterator<Item = (bool, &'a Profile)>,
+    saved: &SavedLogins,
+) -> ProfileGroups<&'a Profile> {
+    let mut groups: ProfileGroups<_> = ProfileFolder::ALL
+        .into_iter()
+        .map(|folder| (folder.label().to_owned(), Vec::new()))
+        .chain(saved.folders.iter().map(|name| (name.clone(), Vec::new())))
+        .collect();
+    for (managed, profile) in profiles {
+        let folder = managed
+            .then(|| saved.folder_for(&profile.id))
+            .flatten()
+            .unwrap_or_else(|| ProfileFolder::of(profile).label());
+        if let Some((_, entries)) = groups.iter_mut().find(|(name, _)| name == folder) {
+            entries.push((managed, profile));
+        }
+    }
+    groups.retain(|(name, rows)| {
+        !rows.is_empty()
+            || name == ProfileFolder::Ssh.label()
+            || name == ProfileFolder::Ec2.label()
+            || saved.folders.contains(name)
+    });
+    groups
+}
+
+struct ConnectionFolderEditor {
+    original: Option<String>,
+    input: Entity<InputState>,
 }
 
 struct KubernetesRun {
@@ -1215,13 +1283,32 @@ impl Workspace {
                 };
                 let state = view.read(cx);
                 let profiles = state.launcher_profiles();
+                let profiles: ProfileGroups<Profile> = grouped_profiles(
+                    profiles
+                        .iter()
+                        .map(|(managed, profile)| (*managed, profile)),
+                    &state.saved_logins,
+                )
+                .into_iter()
+                .map(|(name, rows)| {
+                    (
+                        name,
+                        rows.into_iter()
+                            .map(|(managed, profile)| (managed, profile.clone()))
+                            .collect(),
+                    )
+                })
+                .collect();
+                if let Some(probe) = cx.try_global::<connections_smoke::Probe>() {
+                    probe.record_launcher(&profiles);
+                }
                 let active = state.active;
                 let tabs: Vec<_> = state
                     .tabs
                     .iter()
                     .map(|tab| (tab.id(), tab.title().to_owned()))
                     .collect();
-                let menu = Self::shell_menu_items(menu, &profiles, &workspace, None);
+                let menu = Self::profile_folders(menu, &profiles, &workspace, None, window, cx);
                 let terminal_focus = view.read(cx).tabs.get(active).and_then(|tab| {
                     let tab = tab.terminal()?;
                     terminal_target(tab.dock.read(cx), window, cx, tab.last_focus.as_ref())
@@ -1233,27 +1320,40 @@ impl Workspace {
                 let down_profiles = profiles;
                 let down_workspace = workspace.clone();
                 let kubernetes_workspace = workspace.clone();
-                menu.item(
-                    PopupMenuItem::new("Kubernetes").on_click(move |_, window, cx| {
-                        let _ = kubernetes_workspace.update(cx, |workspace, cx| {
-                            workspace.open_kubernetes(window, cx);
-                        });
-                    }),
+                menu.submenu_with_icon(
+                    Some(Icon::default().path("icons/folder.svg")),
+                    "Kubernetes",
+                    window,
+                    cx,
+                    move |menu, _, _| {
+                        let workspace = kubernetes_workspace.clone();
+                        menu.item(PopupMenuItem::new("Open dashboard").on_click(
+                            move |_, window, cx| {
+                                let _ = workspace.update(cx, |workspace, cx| {
+                                    workspace.open_kubernetes(window, cx);
+                                });
+                            },
+                        ))
+                    },
                 )
-                .submenu("Split right", window, cx, move |menu, _, _| {
-                    Self::shell_menu_items(
+                .submenu("Split right", window, cx, move |menu, window, cx| {
+                    Self::profile_folders(
                         menu,
                         &right_profiles,
                         &right_workspace,
                         Some((Placement::Right, right_focus.clone())),
+                        window,
+                        cx,
                     )
                 })
-                .submenu("Split down", window, cx, move |menu, _, _| {
-                    Self::shell_menu_items(
+                .submenu("Split down", window, cx, move |menu, window, cx| {
+                    Self::profile_folders(
                         menu,
                         &down_profiles,
                         &down_workspace,
                         Some((Placement::Bottom, terminal_focus.clone())),
+                        window,
+                        cx,
                     )
                 })
                 .submenu("Open tabs", window, cx, {
@@ -2775,6 +2875,35 @@ impl Workspace {
                     ),
             )
     }
+    fn profile_folders(
+        mut menu: PopupMenu,
+        profiles: &ProfileGroups<Profile>,
+        workspace: &WeakEntity<Self>,
+        split: Option<(Placement, Option<FocusHandle>)>,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        for (folder, entries) in profiles {
+            let entries = entries.clone();
+            let workspace = workspace.clone();
+            let split = split.clone();
+            menu = menu.submenu_with_icon(
+                Some(Icon::default().path("icons/folder.svg")),
+                folder.clone(),
+                window,
+                cx,
+                move |menu, _, _| {
+                    if entries.is_empty() {
+                        menu.item(PopupMenuItem::new("No saved connections").disabled(true))
+                    } else {
+                        Self::shell_menu_items(menu, &entries, &workspace, split.clone())
+                    }
+                },
+            );
+        }
+        menu
+    }
+
     fn shell_menu_items(
         mut menu: PopupMenu,
         profiles: &[(bool, Profile)],
@@ -2981,7 +3110,7 @@ impl Workspace {
                 .min_w_0()
                 .child(tabs)
                 .child(
-                    div()
+                    connections_smoke::track(div(), "launcher", 1, cx)
                         .id("workspace-controls")
                         .occlude()
                         .capture_any_mouse_down(cx.listener(|workspace, _, window, cx| {
@@ -3273,6 +3402,17 @@ impl Workspace {
         cx.notify();
     }
 
+    fn connection_list_label(icon: Icon, label: String) -> impl IntoElement {
+        div()
+            .flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .child(icon.small().flex_shrink_0())
+            .child(div().min_w_0().truncate().child(label))
+    }
+
     fn connection_row(
         &self,
         profile: &Profile,
@@ -3281,7 +3421,7 @@ impl Workspace {
     ) -> AnyElement {
         let profile = profile.clone();
         let open = profile.clone();
-        let mut row = div()
+        let mut row = connections_smoke::track(div(), "login actions", 1, cx)
             .flex()
             .items_center()
             .gap_1()
@@ -3293,9 +3433,11 @@ impl Workspace {
                     .small()
                     .flex_1()
                     .min_w_0()
-                    .justify_start()
-                    .icon(appearance::profile_icon(&profile.transport))
-                    .label(profile.name.clone())
+                    .accessibility_label(profile.name.clone())
+                    .child(Self::connection_list_label(
+                        appearance::profile_icon(&profile.transport),
+                        profile.name.clone(),
+                    ))
                     .tooltip("Open in a new tab")
                     .on_click(cx.listener(move |workspace, _, window, cx| {
                         workspace.toggle_profiles(window, cx);
@@ -3319,7 +3461,7 @@ impl Workspace {
                     .icon(Icon::default().path("icons/ellipsis.svg"))
                     .tooltip("Connection actions")
                     .accessibility_label(format!("Actions for {}", profile.name))
-                    .dropdown_menu(move |mut menu, _, _| {
+                    .dropdown_menu(move |mut menu, window, cx| {
                         if managed {
                             let edit = profile.clone();
                             let target = workspace.clone();
@@ -3332,6 +3474,56 @@ impl Workspace {
                                     });
                                 },
                             ));
+                            if let Some(view) = workspace.upgrade() {
+                                let saved = &view.read(cx).saved_logins;
+                                let folders = saved.folders.clone();
+                                let current = saved.folder_for(&profile.id).map(str::to_owned);
+                                if !folders.is_empty() {
+                                    let target = workspace.clone();
+                                    let id = profile.id.clone();
+                                    menu = menu.submenu(
+                                        "Move to folder",
+                                        window,
+                                        cx,
+                                        move |mut menu, _, _| {
+                                            let locations = std::iter::once(None)
+                                                .chain(folders.iter().cloned().map(Some));
+                                            for folder in locations {
+                                                let target = target.clone();
+                                                let id = id.clone();
+                                                let selected = current == folder;
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(
+                                                        folder
+                                                            .as_deref()
+                                                            .unwrap_or("Default group")
+                                                            .to_owned(),
+                                                    )
+                                                    .checked(selected)
+                                                    .disabled(selected)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ =
+                                                            target.update(cx, |workspace, cx| {
+                                                                workspace.login_status = workspace
+                                                                    .saved_logins
+                                                                    .move_to_folder(
+                                                                        &id,
+                                                                        folder.as_deref(),
+                                                                    )
+                                                                    .err()
+                                                                    .map(|error| {
+                                                                        format!("{error:#}").into()
+                                                                    });
+                                                                cx.notify();
+                                                            });
+                                                    }),
+                                                );
+                                            }
+                                            menu
+                                        },
+                                    );
+                                }
+                            }
                         }
                         for (enabled, is_password, label, cleared) in [
                             (
@@ -3401,6 +3593,55 @@ impl Workspace {
         row.into_any_element()
     }
 
+    fn edit_connection_folder(
+        &mut self,
+        original: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Folder name")
+                .default_value(original.clone().unwrap_or_default())
+        });
+        let focus = input.focus_handle(cx);
+        self.connection_folder_input = Some(ConnectionFolderEditor { original, input });
+        self.login_status = None;
+        window.on_next_frame(move |window, cx| focus.focus(window, cx));
+        cx.notify();
+    }
+
+    fn delete_connection_folder(
+        &mut self,
+        folder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = format!("Delete folder \"{folder}\"?");
+        let choice = window.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some("Saved connections in this folder will return to their default groups."),
+            &["Cancel", "Delete folder"],
+            cx,
+        );
+        cx.spawn(async move |workspace, cx| {
+            if matches!(choice.await, Ok(1)) {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    match workspace.saved_logins.delete_folder(&folder) {
+                        Ok(()) => {
+                            workspace.collapsed_connection_folders.remove(&folder);
+                            workspace.login_status = None;
+                        }
+                        Err(error) => workspace.login_status = Some(error.to_string().into()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     #[inline(never)]
     fn profile_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut drawer = div()
@@ -3414,43 +3655,145 @@ impl Workspace {
         if self.login_editor.is_none() {
             let workspace = cx.entity().downgrade();
             drawer = drawer.child(
-                div().flex().justify_end().child(
-                    Button::new("add-connection")
-                        .small()
-                        .icon(Icon::default().path(appearance::NEW_TAB))
-                        .label("Add connection")
-                        .disabled(!self.logins_writable)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (label, ec2) in [("SSH login", false), ("EC2 SSH login", true)] {
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_1()
+                    .child(
+                        Button::new("new-connection-folder")
+                            .small()
+                            .icon(Icon::default().path("icons/folder-plus.svg"))
+                            .label("New folder")
+                            .disabled(
+                                !self.logins_writable || self.connection_folder_input.is_some(),
+                            )
+                            .on_click(cx.listener(|workspace, _, window, cx| {
+                                workspace.edit_connection_folder(None, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("add-connection")
+                            .small()
+                            .primary()
+                            .icon(Icon::default().path(appearance::NEW_TAB))
+                            .label("Add connection")
+                            .disabled(!self.logins_writable)
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for (label, ec2) in [("SSH login", false), ("EC2 SSH login", true)]
+                                {
+                                    let target = workspace.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(label)
+                                            .icon(appearance::ssh_icon(ec2))
+                                            .on_click(move |_, window, cx| {
+                                                let _ = target.update(cx, |workspace, cx| {
+                                                    let editor = if ec2 {
+                                                        LoginEditor::new_ec2(window, cx)
+                                                    } else {
+                                                        LoginEditor::new(None, window, cx)
+                                                    };
+                                                    workspace.edit_login(editor, window, cx);
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu = menu.separator();
                                 let target = workspace.clone();
                                 menu = menu.item(
-                                    PopupMenuItem::new(label)
-                                        .icon(appearance::ssh_icon(ec2))
-                                        .on_click(move |_, window, cx| {
+                                    PopupMenuItem::new("Import OpenSSH config").on_click(
+                                        move |_, window, cx| {
                                             let _ = target.update(cx, |workspace, cx| {
-                                                let editor = if ec2 {
-                                                    LoginEditor::new_ec2(window, cx)
-                                                } else {
-                                                    LoginEditor::new(None, window, cx)
-                                                };
-                                                workspace.edit_login(editor, window, cx);
+                                                workspace.import_openssh_config(window, cx);
                                             });
-                                        }),
+                                        },
+                                    ),
                                 );
-                            }
-                            menu = menu.separator();
-                            let target = workspace.clone();
-                            menu = menu.item(PopupMenuItem::new("Import OpenSSH config").on_click(
-                                move |_, window, cx| {
-                                    let _ = target.update(cx, |workspace, cx| {
-                                        workspace.import_openssh_config(window, cx);
-                                    });
-                                },
-                            ));
-                            menu
-                        }),
-                ),
+                                menu
+                            }),
+                    ),
             );
+            if let Some(editor) = &self.connection_folder_input {
+                drawer = drawer.child(
+                    connections_smoke::track(div(), "rename", 1, cx)
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&editor.input).small().aria_label("Folder name")),
+                        )
+                        .child(
+                            Button::new("save-connection-folder")
+                                .small()
+                                .label(if editor.original.is_some() {
+                                    "Rename"
+                                } else {
+                                    "Create"
+                                })
+                                .on_click(cx.listener(|workspace, _, window, cx| {
+                                    let Some(editor) = &workspace.connection_folder_input else {
+                                        return;
+                                    };
+                                    let value = editor.input.read(cx).value();
+                                    let name = value.trim();
+                                    let original = editor.original.clone();
+                                    let reserved = ProfileFolder::ALL
+                                        .iter()
+                                        .any(|folder| folder.label().eq_ignore_ascii_case(name))
+                                        || [
+                                            "Kubernetes",
+                                            "Split right",
+                                            "Split down",
+                                            "Open tabs",
+                                            "Default group",
+                                        ]
+                                        .iter()
+                                        .any(|label| label.eq_ignore_ascii_case(name));
+                                    let result = if reserved {
+                                        Err(anyhow::anyhow!(
+                                            "Choose a name different from a built-in group"
+                                        ))
+                                    } else if let Some(original) = &original {
+                                        workspace.saved_logins.rename_folder(original, name)
+                                    } else {
+                                        workspace.saved_logins.create_folder(name)
+                                    };
+                                    match result {
+                                        Ok(()) => {
+                                            if let Some(original) = original
+                                                && workspace
+                                                    .collapsed_connection_folders
+                                                    .remove(&original)
+                                            {
+                                                workspace
+                                                    .collapsed_connection_folders
+                                                    .insert(name.into());
+                                            }
+                                            workspace.connection_folder_input = None;
+                                            workspace.login_status = None;
+                                            workspace.profiles_focus.focus(window, cx);
+                                        }
+                                        Err(error) => {
+                                            workspace.login_status = Some(error.to_string().into())
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("cancel-connection-folder")
+                                .small()
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(cx.listener(|workspace, _, window, cx| {
+                                    workspace.connection_folder_input = None;
+                                    workspace.profiles_focus.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
         }
         if let Some(notice) = &self.import_notice {
             drawer = drawer.child(
@@ -3641,7 +3984,7 @@ impl Workspace {
                 );
         }
         if self.login_editor.is_none() {
-            let mut connections = self
+            let connections = self
                 .profiles
                 .profiles
                 .iter()
@@ -3652,19 +3995,130 @@ impl Workspace {
                         .profiles
                         .iter()
                         .map(|profile| (true, profile)),
-                )
-                .peekable();
-            if connections.peek().is_none() {
-                drawer = drawer.child(
-                    div()
-                        .py_1()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No saved connections"),
                 );
+            let connections = grouped_profiles(connections, &self.saved_logins);
+            if let Some(probe) = cx.try_global::<connections_smoke::Probe>() {
+                probe.record_connections(&connections);
             }
-            for (managed, profile) in connections {
-                drawer = drawer.child(self.connection_row(profile, managed, cx));
+            for (folder, rows) in connections {
+                let collapsed = self.collapsed_connection_folders.contains(&folder);
+                let custom = self.saved_logins.folders.contains(&folder);
+                let toggle = folder.clone();
+                let actions = cx.entity().downgrade();
+                let header = if custom {
+                    connections_smoke::track(div(), "folder actions", 2, cx)
+                } else {
+                    div()
+                };
+                let header = header
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .rounded_md()
+                    .bg(cx.theme().muted.opacity(0.55))
+                    .child(
+                        Button::new(SharedString::from(format!("connection-folder-{folder}")))
+                            .small()
+                            .ghost()
+                            .flex_1()
+                            .min_w_0()
+                            .accessibility_label(folder.clone())
+                            .child(Self::connection_list_label(
+                                Icon::default().path(if collapsed {
+                                    "icons/folder.svg"
+                                } else {
+                                    "icons/folder-open.svg"
+                                }),
+                                folder.clone(),
+                            ))
+                            .on_click(cx.listener(move |workspace, _, _, cx| {
+                                if !workspace.collapsed_connection_folders.remove(&toggle) {
+                                    workspace
+                                        .collapsed_connection_folders
+                                        .insert(toggle.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(rows.len().to_string()),
+                    )
+                    .when(custom, |header| {
+                        header.child(
+                            Button::new(SharedString::from(format!(
+                                "connection-folder-actions-{folder}"
+                            )))
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::default().path("icons/ellipsis.svg"))
+                            .accessibility_label(format!("Actions for {folder}"))
+                            .disabled(
+                                !self.logins_writable || self.connection_folder_input.is_some(),
+                            )
+                            .dropdown_menu(move |menu, _, _| {
+                                let rename = actions.clone();
+                                let delete = actions.clone();
+                                let original = folder.clone();
+                                let removed = folder.clone();
+                                menu.item(PopupMenuItem::new("Rename folder").on_click(
+                                    move |_, window, cx| {
+                                        let _ = rename.update(cx, |workspace, cx| {
+                                            workspace.edit_connection_folder(
+                                                Some(original.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new("Delete folder").on_click(
+                                        move |_, window, cx| {
+                                            let _ = delete.update(cx, |workspace, cx| {
+                                                workspace.delete_connection_folder(
+                                                    removed.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                )
+                            }),
+                        )
+                    });
+                let section =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(header)
+                        .when(!collapsed, |section| {
+                            section.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .pl_2()
+                                    .gap_1()
+                                    .when(rows.is_empty(), |body| {
+                                        body.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child("No saved connections"),
+                                        )
+                                    })
+                                    .children(rows.into_iter().map(|(managed, profile)| {
+                                        self.connection_row(profile, managed, cx)
+                                    })),
+                            )
+                        });
+                drawer = drawer.child(section);
             }
             if self.layout_path.is_some() {
                 drawer = drawer.child(
@@ -3822,6 +4276,8 @@ impl Render for Workspace {
     }
 }
 
+#[path = "../tests/smoke/connections.rs"]
+mod connections_smoke;
 #[path = "../tests/smoke/workspace.rs"]
 mod workspace_smoke;
 
@@ -4134,6 +4590,8 @@ fn main() {
                     recent_profiles_path,
                     config_status,
                     profiles_open: false,
+                    collapsed_connection_folders: HashSet::new(),
+                    connection_folder_input: None,
                     profiles_focus: cx.focus_handle(),
                     _profiles_keys: None,
                     profiles_advanced_focus: cx.focus_handle().tab_stop(true),
