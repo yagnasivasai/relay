@@ -34,7 +34,7 @@ use gpui_kit::{actions, prelude::*, *};
 use profiles::{Profile, Profiles, Transport};
 use saved_logins::{JUMP_FIELDS, LOGIN_FIELDS, LoginEditor, SavedLogins};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashSet,
     path::PathBuf,
     rc::Rc,
@@ -71,6 +71,7 @@ struct Workspace {
     kubeconfig: Option<String>,
     kubernetes_selected: HashSet<String>,
     kubernetes_input: Option<Entity<InputState>>,
+    _kubernetes_command_keys: Option<Subscription>,
     kubernetes_filter: Option<Entity<InputState>>,
     kubernetes_sidebar_width: Pixels,
     kubernetes_custom_presets: Vec<kubernetes::CustomPreset>,
@@ -115,6 +116,12 @@ struct KubernetesRun {
     active: usize,
     started: Instant,
     elapsed: Option<Duration>,
+    log: Option<KubernetesRunLog>,
+}
+
+struct KubernetesRunLog {
+    path: Rc<OnceCell<PathBuf>>,
+    entries: async_channel::Sender<session_log::KubernetesLogEntry>,
 }
 
 struct KubernetesRunRow {
@@ -152,15 +159,8 @@ impl KubernetesRun {
             .any(|row| !self.complete(row) || row.checks.iter().flatten().any(|check| check.failed))
     }
 
-    fn report(&self) -> String {
-        kubernetes::report(
-            &self.plan,
-            &self
-                .rows
-                .iter()
-                .map(|row| (row.context.as_str(), row.checks.as_deref()))
-                .collect::<Vec<_>>(),
-        )
+    fn log_path(&self) -> Option<&PathBuf> {
+        self.log.as_ref()?.path.get()
     }
 }
 
@@ -1284,7 +1284,31 @@ impl Workspace {
             self.kubernetes_filter = Some(filter);
         }
         let input = self.kubernetes_input.get_or_insert_with(|| {
-            cx.new(|cx| InputState::new(window, cx).placeholder("Enter a read-only command"))
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Enter a read-only command"));
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            let focus = input.focus_handle(cx);
+            let command = input.downgrade();
+            let target = window.window_handle();
+            self._kubernetes_command_keys =
+                Some(cx.intercept_keystrokes(move |event, window, cx| {
+                    let mods = event.keystroke.modifiers;
+                    if window.window_handle() == target
+                        && event.keystroke.key == "tab"
+                        && !mods.control
+                        && !mods.alt
+                        && !mods.platform
+                        && !mods.shift
+                        && focus.is_focused(window)
+                        && let Some(command) = command.upgrade()
+                        && let Some(suggestion) =
+                            kubernetes::command_suggestion(&command.read(cx).value())
+                    {
+                        command.update(cx, |input, cx| input.set_value(suggestion, window, cx));
+                        cx.stop_propagation();
+                    }
+                }));
+            input
         });
         WorkspaceTab::Kubernetes(input.entity_id())
     }
@@ -1476,14 +1500,53 @@ impl Workspace {
             self.kubernetes_history.insert(0, previous);
             self.kubernetes_history.truncate(12);
         }
+        let log = Self::start_kubernetes_log(&plan, cx);
         self.kubernetes_run = Some(KubernetesRun {
             plan,
             rows,
             active: 0,
             started: Instant::now(),
             elapsed: None,
+            log: Some(log),
         });
         self.start_kubernetes_checks(cx);
+    }
+
+    fn start_kubernetes_log(
+        plan: &kubernetes::RunPlan,
+        cx: &mut Context<Self>,
+    ) -> KubernetesRunLog {
+        let (entries, pending) = async_channel::unbounded();
+        let path = Rc::new(OnceCell::new());
+        let saved_path = Rc::clone(&path);
+        let label = plan.label().to_owned();
+        let scope = plan.scope().to_owned();
+        let executor = cx.background_executor().clone();
+        let open = executor.spawn(async { session_log::open_kubernetes_run() });
+        cx.spawn(async move |workspace, cx| {
+            let result = async {
+                if let Some((file, path)) = open.await? {
+                    let _ = saved_path.set(path);
+                    let _ = workspace.update(cx, |_, cx| cx.notify());
+                    executor
+                        .spawn(async move {
+                            session_log::write_kubernetes_run(file, &label, &scope, pending).await
+                        })
+                        .await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            if let Err(error) = result {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.config_status =
+                        Some(format!("Could not record Kubernetes run: {error}").into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        KubernetesRunLog { path, entries }
     }
 
     fn retry_kubernetes_checks(&mut self, cx: &mut Context<Self>) {
@@ -1558,6 +1621,7 @@ impl Workspace {
                 .detach();
         }
         drop(results);
+        let log_results = run.log.as_ref().map(|log| log.entries.clone());
         self.kubernetes_task = Some(cx.spawn(async move |workspace, cx| {
             while let Ok((row_index, check)) = updates.recv().await {
                 if workspace
@@ -1567,6 +1631,16 @@ impl Workspace {
                             .as_mut()
                             .and_then(|run| run.rows.get_mut(row_index))
                         {
+                            if let Some(log_results) = &log_results
+                                && !log_results.is_closed()
+                            {
+                                let _ = log_results.try_send(session_log::KubernetesLogEntry {
+                                    context: row.context.clone(),
+                                    command: check.command.clone(),
+                                    summary: check.summary.clone(),
+                                    output: check.output.clone(),
+                                });
+                            }
                             let checks = row.checks.get_or_insert_with(Vec::new);
                             let position =
                                 checks.partition_point(|result| result.index < check.index);
@@ -1589,29 +1663,21 @@ impl Workspace {
         cx.notify();
     }
 
-    fn confirm_kubernetes_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_kubernetes_command(&mut self, cx: &mut Context<Self>) {
         let Some(input) = &self.kubernetes_input else {
             return;
         };
-        let plan = kubernetes::custom_plan(&input.read(cx).value());
-        self.confirm_kubernetes_plan(plan, window, cx);
+        if let Ok(plan) = kubernetes::custom_plan(&input.read(cx).value()) {
+            self.run_kubernetes(plan, self.kubernetes_targets(), cx);
+        }
     }
 
-    fn confirm_kubernetes_plan(
+    fn run_custom_kubernetes_preset(
         &mut self,
         plan: anyhow::Result<kubernetes::RunPlan>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let targets = self.kubernetes_targets();
-        if targets.is_empty()
-            || self
-                .kubernetes_run
-                .as_ref()
-                .is_some_and(KubernetesRun::running)
-        {
-            return;
-        }
         let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
@@ -1625,34 +1691,7 @@ impl Workspace {
                 return;
             }
         };
-        let kubernetes::RunPlan::Custom { name, args, scope } = &plan else {
-            return;
-        };
-        let title = name.as_ref().map_or_else(
-            || "Run on the selected contexts?".to_owned(),
-            |name| format!("Run {name} on the selected contexts?"),
-        );
-        let detail = format!(
-            "kubectl {}\n{}\n\n{}",
-            args.join(" "),
-            scope,
-            targets.join("\n")
-        );
-        let choice = window.prompt(
-            PromptLevel::Info,
-            &title,
-            Some(&detail),
-            &["Cancel", "Run"],
-            cx,
-        );
-        cx.spawn(async move |workspace, cx| {
-            if matches!(choice.await, Ok(1)) {
-                let _ = workspace.update(cx, |workspace, cx| {
-                    workspace.run_kubernetes(plan, targets, cx)
-                });
-            }
-        })
-        .detach();
+        self.run_kubernetes(plan, self.kubernetes_targets(), cx);
     }
 
     fn save_kubernetes_presets(
@@ -1829,7 +1868,7 @@ impl Workspace {
                         .disabled(!can_run)
                         .on_click(move |_, window, cx| {
                             let _ = workspace.update(cx, |workspace, cx| {
-                                workspace.confirm_kubernetes_plan(preset.plan(), window, cx);
+                                workspace.run_custom_kubernetes_preset(preset.plan(), window, cx);
                             });
                         }),
                 );
@@ -1875,41 +1914,6 @@ impl Workspace {
             kubernetes::Status::Attention => theme.warning,
             kubernetes::Status::Ok => theme.success,
         }
-    }
-
-    fn export_kubernetes_report(
-        &mut self,
-        report: String,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let directory =
-            std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("."), PathBuf::from);
-        let selection = cx.prompt_for_new_path(&directory, Some("kubernetes-report.md"));
-        let executor = cx.background_executor().clone();
-        cx.spawn_in(window, async move |_, cx| {
-            let result = async {
-                if let Some(path) = selection.await?? {
-                    executor
-                        .spawn(async move { std::fs::write(path, report) })
-                        .await?;
-                }
-                Ok::<_, anyhow::Error>(())
-            }
-            .await;
-            if let Err(error) = result {
-                let _ = cx.update(|window, cx| {
-                    drop(window.prompt(
-                        PromptLevel::Warning,
-                        "Could not export Kubernetes results",
-                        Some(&error.to_string()),
-                        &["OK"],
-                        cx,
-                    ));
-                });
-            }
-        })
-        .detach();
     }
 
     fn kubernetes_results(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2123,7 +2127,15 @@ impl Workspace {
                                 .text_xs()
                                 .font_family("Cascadia Mono")
                                 .child(div().text_color(muted).child(check.command.clone()))
-                                .child(div().child(check.output.clone())),
+                                .child(
+                                    div()
+                                        .id(("kube-check-output", check.index))
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_x_scroll()
+                                        .whitespace_nowrap()
+                                        .child(check.output.clone()),
+                                ),
                         );
                     }
                     content = content.child(summary);
@@ -2175,26 +2187,31 @@ impl Workspace {
                     .child(tabs)
                     .child(div().text_xs().text_color(muted).flex_none().child(timing))
                     .child(
-                        Button::new("copy-kube-results")
+                        Button::new("open-kube-session-log")
                             .small()
                             .ghost()
-                            .label("Copy")
-                            .disabled(finished == 0)
-                            .on_click(cx.listener(|workspace, _, _, cx| {
-                                if let Some(run) = &workspace.kubernetes_run {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(run.report()));
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("export-kube-results")
-                            .small()
-                            .ghost()
-                            .label("Export")
-                            .disabled(finished == 0)
+                            .label("Open session log")
+                            .tooltip(if run.log_path().is_some() {
+                                "Open this run’s transcript in Notepad"
+                            } else {
+                                "Available for runs recorded with Record new sessions enabled"
+                            })
+                            .disabled(run.log_path().is_none())
                             .on_click(cx.listener(|workspace, _, window, cx| {
-                                if let Some(run) = &workspace.kubernetes_run {
-                                    workspace.export_kubernetes_report(run.report(), window, cx);
+                                if let Some(path) = workspace
+                                    .kubernetes_run
+                                    .as_ref()
+                                    .and_then(KubernetesRun::log_path)
+                                    && let Err(error) =
+                                        std::process::Command::new("notepad.exe").arg(path).spawn()
+                                {
+                                    drop(window.prompt(
+                                        PromptLevel::Warning,
+                                        "Could not open Kubernetes session log",
+                                        Some(&error.to_string()),
+                                        &["OK"],
+                                        cx,
+                                    ));
                                 }
                             })),
                     ),
@@ -2630,37 +2647,74 @@ impl Workspace {
             .bg(panel.opacity(0.35))
             .child(presets)
             .children(self.kubernetes_input.as_ref().map(|input| {
+                let value = input.read(cx).value();
+                let validation =
+                    (!value.trim().is_empty()).then(|| kubernetes::custom_plan(&value));
+                let valid = validation.as_ref().is_some_and(Result::is_ok);
+                let suggestion = kubernetes::command_suggestion(&value);
+                let invalid =
+                    validation.as_ref().is_some_and(Result::is_err) || suggestion.is_some();
+                let command_input = input.clone();
+                let field = div().flex_1().min_w_0().relative().child(
+                    Input::new(input)
+                        .small()
+                        .bordered(!invalid)
+                        .prefix(div().text_color(muted).child("kubectl"))
+                        .aria_label(if invalid {
+                            "Invalid kubectl command"
+                        } else {
+                            "Read-only kubectl command"
+                        }),
+                );
+                let field = if invalid {
+                    field
+                        .border_1()
+                        .border_color(cx.theme().danger)
+                        .rounded_md()
+                        .with_animation(
+                            "invalid-kubectl-command",
+                            Animation::new(Duration::from_millis(280)),
+                            |field, phase| {
+                                let shake = (phase * std::f32::consts::TAU * 3.).sin();
+                                field.left(px(4. * (1. - phase) * shake))
+                            },
+                        )
+                        .into_any_element()
+                } else {
+                    field.into_any_element()
+                };
                 div()
                     .flex()
                     .items_center()
                     .flex_1()
                     .min_w(px(180.))
                     .gap_1()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(input)
-                                .small()
-                                .prefix(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .font_family("Cascadia Mono")
-                                        .child("kubectl"),
-                                )
-                                .aria_label("Read-only kubectl command"),
-                        ),
-                    )
+                    .child(field)
                     .child(
                         Button::new("run-kubernetes-command")
                             .small()
                             .primary()
                             .label("Run")
                             .tooltip("Run command (Ctrl+Enter)")
-                            .disabled(!can_run)
-                            .on_click(cx.listener(|workspace, _, window, cx| {
-                                workspace.confirm_kubernetes_command(window, cx)
+                            .disabled(!can_run || !valid)
+                            .on_click(cx.listener(|workspace, _, _, cx| {
+                                workspace.run_kubernetes_command(cx)
                             })),
                     )
+                    .flex_wrap()
+                    .children(suggestion.map(|suggestion| {
+                        div().w_full().child(
+                            Button::new("apply-kubernetes-command-suggestion")
+                                .xsmall()
+                                .ghost()
+                                .label(format!("Did you mean {suggestion}? Press Tab to accept"))
+                                .on_click(move |_, window, cx| {
+                                    command_input.update(cx, |input, cx| {
+                                        input.set_value(suggestion.clone(), window, cx);
+                                    });
+                                }),
+                        )
+                    }))
             }))
             .child(controls);
         div()
@@ -2676,11 +2730,9 @@ impl Workspace {
             ))
             .track_focus(&self.kubernetes_focus)
             .key_context("KubernetesTab")
-            .on_action(
-                cx.listener(|workspace, _: &RunKubernetesCommand, window, cx| {
-                    workspace.confirm_kubernetes_command(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|workspace, _: &RunKubernetesCommand, _, cx| {
+                workspace.run_kubernetes_command(cx)
+            }))
             .size_full()
             .min_h_0()
             .min_w_0()
@@ -4048,6 +4100,7 @@ fn main() {
                     kubeconfig: kubeconfig.clone(),
                     kubernetes_selected: HashSet::new(),
                     kubernetes_input: None,
+                    _kubernetes_command_keys: None,
                     kubernetes_filter: None,
                     kubernetes_sidebar_width: px(260.),
                     kubernetes_custom_presets: kubernetes_custom_presets.clone(),

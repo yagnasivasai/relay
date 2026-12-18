@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn kubernetes_transcript_records_each_context_and_keeps_long_output() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (file, path) = create_in(root.path(), "kubernetes", "Kubernetes")?;
+    let (sender, receiver) = async_channel::unbounded();
+    for context in ["one", "two"] {
+        sender.try_send(KubernetesLogEntry {
+            context: context.into(),
+            command: "kubectl get pods".into(),
+            summary: "Completed".into(),
+            output: format!("{}\nlast line for {context}", "x".repeat(9_000)).into(),
+        })?;
+    }
+    drop(sender);
+    tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(write_kubernetes_run(
+            file,
+            "Pods",
+            "All namespaces",
+            receiver,
+        ))?;
+    let mut files = fs::read_dir(profile_directory(root.path(), "kubernetes"))?;
+    assert_eq!(files.next().unwrap()?.path(), path);
+    let transcript = fs::read_to_string(path)?;
+    assert!(files.next().is_none());
+    assert!(transcript.contains("Scope: All namespaces"));
+    for context in ["one", "two"] {
+        assert!(transcript.contains(&format!("[{context}] kubectl get pods")));
+        assert!(transcript.contains(&format!("last line for {context}")));
+    }
+    Ok(())
+}
+
+#[test]
 fn files_are_unique_and_grouped_by_stable_profile_id() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = r"..\test";
@@ -25,7 +59,7 @@ fn two_conpty_sessions_keep_separate_transcripts() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let created = time::OffsetDateTime::UNIX_EPOCH;
     let launch = || -> anyhow::Result<Session> {
-        let transcript = create_at(root.path(), "cmd", "Command Prompt", created)?;
+        let (transcript, _) = create_at(root.path(), "cmd", "Command Prompt", created)?;
         Session::open_with_transcript(
             "cmd.exe".into(),
             vec!["/D".into()],

@@ -117,6 +117,7 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                             active: 0,
                                             started: Instant::now(),
                                             elapsed: Some(Duration::from_millis(100)),
+                                            log: None,
                                             rows: vec![KubernetesRunRow {
                                                 context: "fixture".into(),
                                                 checks: Some(vec![kubernetes::CheckResult {
@@ -124,7 +125,7 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                                     label: "Pod issues",
                                                     command: "kubectl get pods -A -o json".into(),
                                                     summary: "1/1 pods need attention".into(),
-                                                    output: String::new(),
+                                                    output: Default::default(),
                                                     failed: false,
                                                     issues: true,
                                                     pods: Some(vec![kubernetes::PodRow {
@@ -189,6 +190,23 @@ fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Win
         cx.quit();
     } else {
         println!("GPUI Kubernetes dashboard rendered fixture results and resized its sidebar");
+        let input = workspace.read(cx).kubernetes_input.clone().unwrap();
+        input.update(cx, |input, cx| input.set_value("get podss", window, cx));
+        input.focus_handle(cx).focus(window, cx);
+        window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse("tab").expect("smoke keystroke"),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        if input.read(cx).value().as_str() != "get pods" {
+            eprintln!("GPUI Kubernetes command suggestion was not accepted with Tab");
+            cx.quit();
+            return;
+        }
+        println!("GPUI Kubernetes command suggestion accepted with Tab");
         check_tab_fire(window, cx);
     }
 }

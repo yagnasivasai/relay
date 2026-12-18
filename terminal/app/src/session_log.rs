@@ -41,14 +41,50 @@ fn profile_directory(root: &Path, id: &str) -> PathBuf {
 }
 
 pub fn create(profile: &Profile) -> io::Result<File> {
-    create_in(&directory()?, &profile.id, &profile.name)
+    create_in(&directory()?, &profile.id, &profile.name).map(|(file, _)| file)
 }
 
-fn create_in(root: &Path, id: &str, name: &str) -> io::Result<File> {
+pub(crate) struct KubernetesLogEntry {
+    pub context: String,
+    pub command: String,
+    pub summary: String,
+    pub output: gpui_kit::SharedString,
+}
+
+pub(crate) fn open_kubernetes_run() -> gpui_kit::Result<Option<(File, PathBuf)>> {
+    if !enabled()? {
+        return Ok(None);
+    }
+    Ok(Some(create_in(&directory()?, "kubernetes", "Kubernetes")?))
+}
+
+pub(crate) async fn write_kubernetes_run(
+    mut file: File,
+    label: &str,
+    scope: &str,
+    results: async_channel::Receiver<KubernetesLogEntry>,
+) -> io::Result<()> {
+    writeln!(file, "Run: {label}\nScope: {scope}")?;
+    while let Ok(entry) = results.recv().await {
+        writeln!(
+            file,
+            "\n[{}] {}\n{}\n{}",
+            entry.context, entry.command, entry.summary, entry.output
+        )?;
+    }
+    Ok(())
+}
+
+fn create_in(root: &Path, id: &str, name: &str) -> io::Result<(File, PathBuf)> {
     create_at(root, id, name, time::OffsetDateTime::now_utc())
 }
 
-fn create_at(root: &Path, id: &str, name: &str, created: time::OffsetDateTime) -> io::Result<File> {
+fn create_at(
+    root: &Path,
+    id: &str,
+    name: &str,
+    created: time::OffsetDateTime,
+) -> io::Result<(File, PathBuf)> {
     let directory = profile_directory(root, id);
     fs::create_dir_all(&directory)?;
     let timestamp = format!(
@@ -77,10 +113,10 @@ fn create_at(root: &Path, id: &str, name: &str, created: time::OffsetDateTime) -
     // Reserve the final path exclusively so two Relay processes can record the same profile.
     for number in 1..=u32::MAX {
         let path = directory.join(format!("{timestamp} - {label} - {number:03}.txt"));
-        match OpenOptions::new().write(true).create_new(true).open(path) {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 writeln!(file, "{display_name} ({created})\n")?;
-                return Ok(file);
+                return Ok((file, path));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
