@@ -1,6 +1,7 @@
-use crate::profiles::Profile;
+use crate::profiles::{Profile, Transport};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     fs::{File, OpenOptions},
     io::{self, Write},
@@ -41,7 +42,31 @@ fn profile_directory(root: &Path, id: &str) -> PathBuf {
 }
 
 pub fn create(profile: &Profile) -> io::Result<File> {
-    create_in(&directory()?, &profile.id, &profile.name).map(|(file, _)| file)
+    create_at(
+        &terminal_log_directory(&directory()?, profile),
+        &profile.name,
+        time::OffsetDateTime::now_utc(),
+    )
+    .map(|(file, _)| file)
+}
+
+fn terminal_log_directory(root: &Path, profile: &Profile) -> PathBuf {
+    let folder = match &profile.transport {
+        Transport::Ssh(_) => "ssh",
+        Transport::Local { command, .. } => {
+            if profile.id.starts_with(crate::kubernetes::PROFILE_PREFIX) {
+                return root.join("kubernetes");
+            }
+            let program = command.rsplit(['/', '\\']).next().unwrap_or(command);
+            match program.to_ascii_lowercase().trim_end_matches(".exe") {
+                "bash" | "git-bash" if profile.id == "builtin-git-bash" => "git",
+                "powershell" | "pwsh" => "powershell",
+                _ => return profile_directory(root, &profile.id),
+            }
+        }
+        _ => return profile_directory(root, &profile.id),
+    };
+    root.join(folder)
 }
 
 pub(crate) struct KubernetesLogEntry {
@@ -51,42 +76,61 @@ pub(crate) struct KubernetesLogEntry {
     pub output: gpui_kit::SharedString,
 }
 
-pub(crate) fn open_kubernetes_run() -> gpui_kit::Result<Option<(File, PathBuf)>> {
-    if !enabled()? {
-        return Ok(None);
+pub(crate) async fn record_kubernetes_run(
+    label: String,
+    scope: String,
+    results: async_channel::Receiver<KubernetesLogEntry>,
+    ready: async_channel::Sender<(String, PathBuf)>,
+) -> gpui_kit::Result<()> {
+    if enabled()? {
+        write_kubernetes_run(
+            &directory()?.join("kubernetes"),
+            &label,
+            &scope,
+            results,
+            ready,
+        )
+        .await?;
     }
-    Ok(Some(create_in(&directory()?, "kubernetes", "Kubernetes")?))
+    Ok(())
 }
 
-pub(crate) async fn write_kubernetes_run(
-    mut file: File,
+async fn write_kubernetes_run(
+    directory: &Path,
     label: &str,
     scope: &str,
     results: async_channel::Receiver<KubernetesLogEntry>,
+    ready: async_channel::Sender<(String, PathBuf)>,
 ) -> io::Result<()> {
-    writeln!(file, "Run: {label}\nScope: {scope}")?;
+    let created = time::OffsetDateTime::now_utc();
+    let mut files = HashMap::new();
     while let Ok(entry) = results.recv().await {
+        let (file, path) = match files.entry(entry.context.clone()) {
+            std::collections::hash_map::Entry::Occupied(file) => (file.into_mut(), None),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let (mut file, path) = create_at(directory, &entry.context, created)?;
+                writeln!(file, "Run: {label}\nScope: {scope}")?;
+                (slot.insert(file), Some(path))
+            }
+        };
         writeln!(
             file,
             "\n[{}] {}\n{}\n{}",
             entry.context, entry.command, entry.summary, entry.output
         )?;
+        if let Some(path) = path {
+            let _ = ready.try_send((entry.context, path));
+        }
     }
     Ok(())
 }
 
-fn create_in(root: &Path, id: &str, name: &str) -> io::Result<(File, PathBuf)> {
-    create_at(root, id, name, time::OffsetDateTime::now_utc())
-}
-
 fn create_at(
-    root: &Path,
-    id: &str,
+    directory: &Path,
     name: &str,
     created: time::OffsetDateTime,
 ) -> io::Result<(File, PathBuf)> {
-    let directory = profile_directory(root, id);
-    fs::create_dir_all(&directory)?;
+    fs::create_dir_all(directory)?;
     let timestamp = format!(
         "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}Z",
         created.year(),

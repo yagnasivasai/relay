@@ -3,9 +3,10 @@ use super::*;
 #[test]
 fn kubernetes_transcript_records_each_context_and_keeps_long_output() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    let (file, path) = create_in(root.path(), "kubernetes", "Kubernetes")?;
+    let directory = root.path().join("kubernetes");
+    let (ready, paths) = async_channel::unbounded();
     let (sender, receiver) = async_channel::unbounded();
-    for context in ["one", "two"] {
+    for context in ["one", "two", "one"] {
         sender.try_send(KubernetesLogEntry {
             context: context.into(),
             command: "kubectl get pods".into(),
@@ -17,19 +18,27 @@ fn kubernetes_transcript_records_each_context_and_keeps_long_output() -> anyhow:
     tokio::runtime::Builder::new_current_thread()
         .build()?
         .block_on(write_kubernetes_run(
-            file,
+            &directory,
             "Pods",
             "All namespaces",
             receiver,
+            ready,
         ))?;
-    let mut files = fs::read_dir(profile_directory(root.path(), "kubernetes"))?;
-    assert_eq!(files.next().unwrap()?.path(), path);
-    let transcript = fs::read_to_string(path)?;
-    assert!(files.next().is_none());
-    assert!(transcript.contains("Scope: All namespaces"));
-    for context in ["one", "two"] {
+    assert_eq!(fs::read_dir(&directory)?.count(), 2);
+    for (context, other, checks) in [("one", "two", 2), ("two", "one", 1)] {
+        let (ready_context, path) = paths.try_recv()?;
+        assert_eq!(ready_context, context);
+        assert_eq!(path.parent(), Some(directory.as_path()));
+        let transcript = fs::read_to_string(path)?;
+        assert!(transcript.contains("Scope: All namespaces"));
         assert!(transcript.contains(&format!("[{context}] kubectl get pods")));
-        assert!(transcript.contains(&format!("last line for {context}")));
+        assert_eq!(
+            transcript
+                .matches(&format!("last line for {context}"))
+                .count(),
+            checks
+        );
+        assert!(!transcript.contains(&format!("last line for {other}")));
     }
     Ok(())
 }
@@ -41,10 +50,42 @@ fn files_are_unique_and_grouped_by_stable_profile_id() -> io::Result<()> {
     let folder = profile_directory(root.path(), id);
     assert_eq!(folder.parent(), Some(root.path()));
     assert_ne!(folder, profile_directory(root.path(), r"..\Test"));
-    create_in(root.path(), id, "Original")?;
-    create_in(root.path(), id, "Renamed")?;
+    create_at(&folder, "Original", time::OffsetDateTime::UNIX_EPOCH)?;
+    create_at(&folder, "Renamed", time::OffsetDateTime::UNIX_EPOCH)?;
     assert_eq!(fs::read_dir(folder)?.count(), 2);
     Ok(())
+}
+
+#[test]
+fn terminal_log_folders_follow_the_transport_and_shell() {
+    let root = Path::new("session-logs");
+    let mut profile = crate::profiles::Profiles::default()
+        .default_profile()
+        .clone();
+    for (id, command, expected) in [
+        (
+            "builtin-git-bash",
+            r"C:\Program Files\Git\bin\bash.exe",
+            "git",
+        ),
+        ("builtin-powershell", "powershell.exe", "powershell"),
+        ("builtin-pwsh", "PWSH.EXE", "powershell"),
+        ("builtin-kubernetes:fixture", "powershell.exe", "kubernetes"),
+    ] {
+        profile.id = id.into();
+        profile.transport = Transport::Local {
+            command: command.into(),
+            args: vec![],
+        };
+        assert_eq!(terminal_log_directory(root, &profile), root.join(expected));
+    }
+    profile.transport = Transport::Ssh(crate::profiles::SshProfile::password_login(
+        "fixture.invalid".into(),
+        "user".into(),
+        22,
+        String::new(),
+    ));
+    assert_eq!(terminal_log_directory(root, &profile), root.join("ssh"));
 }
 
 #[cfg(windows)]
@@ -58,8 +99,9 @@ fn two_conpty_sessions_keep_separate_transcripts() -> anyhow::Result<()> {
 
     let root = tempfile::tempdir()?;
     let created = time::OffsetDateTime::UNIX_EPOCH;
+    let folder = profile_directory(root.path(), "cmd");
     let launch = || -> anyhow::Result<Session> {
-        let (transcript, _) = create_at(root.path(), "cmd", "Command Prompt", created)?;
+        let (transcript, _) = create_at(&folder, "Command Prompt", created)?;
         Session::open_with_transcript(
             "cmd.exe".into(),
             vec!["/D".into()],
@@ -72,7 +114,6 @@ fn two_conpty_sessions_keep_separate_transcripts() -> anyhow::Result<()> {
     };
     let first = launch()?;
     let second = launch()?;
-    let folder = profile_directory(root.path(), "cmd");
 
     for (number, session, marker, other) in [
         (1, first, "relay-first-session", "relay-second-session"),

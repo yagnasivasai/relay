@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROFILE_PREFIX: &str = "builtin-kubernetes:";
+pub(crate) const PROFILE_PREFIX: &str = "builtin-kubernetes:";
 const CONTEXT_ENV: &str = "RELAY_KUBERNETES_CONTEXT";
 const EXECUTABLE_ENV: &str = "RELAY_KUBECTL_EXECUTABLE";
 pub(crate) const DEFAULT_EXECUTABLE: &str = "kubectl.exe";

@@ -68,12 +68,12 @@ Folders, symbolic links, and executables use distinct colors. Symbolic permissio
 1. Open **▼ > Kubernetes**. If Relay cannot find `kubectl.exe`, use the gear in the Kubernetes tab to choose it.
 2. Use **+ Add kubeconfig** to select configuration files and **Refresh** to reload contexts. If you leave the file list empty, Relay uses the configuration that `kubectl` normally loads.
 3. Select one or more contexts. Choose **Quick health** or a built-in check from **Presets**. For a read-only command, enter arguments such as `get namespaces` after the displayed `kubectl` prefix. Press **Tab** to accept a typo suggestion, then click **Run** or press **Ctrl+Enter** to run. Save recurring read-only commands with **Presets > New preset**.
-4. Expand context results to review output. With **Record new sessions** enabled when a run starts, **Open session log** opens that run’s text file in Notepad. Results and retries append to the same file. Select a run from **History** to open its log. **Stop** cancels a running batch.
+4. Expand context results to review output. With **Record new sessions** enabled, Relay saves a text file for each context that returns results. Select a context’s result tab and click **Open session log** to open its file in Notepad. Retries append to that context’s file. **History** lets you return to an earlier run, and **Stop** cancels a running batch.
 5. Click **Terminal** beside a context to open a shell for that context.
 
 ## Session transcripts
 
-Use **Settings > Open session logs** to open the UTF-8 transcripts under `%LOCALAPPDATA%\Relay\session-logs`. **Record new sessions** controls recording for future sessions. Tabs, splits, and reconnects get separate files. Transcripts include echoed commands and visible output, so any sensitive values printed on screen can appear in the file.
+Use **Settings > Open session logs** to find the `git`, `powershell`, `ssh`, and `kubernetes` folders under `%LOCALAPPDATA%\Relay\session-logs`. These folders are created as new sessions are recorded. Tabs, splits, and reconnects get separate files. Transcripts include echoed commands and visible output, so any sensitive values printed on screen can appear in the file.
 
 ## Concurrency and measurement
 

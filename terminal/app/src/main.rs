@@ -27,15 +27,15 @@ use gpui_kit::component::{
         DockArea, DockAreaState, DockLayout, DockPlacement, DockSkin, InsertTarget, PaneRef,
         PanelId, PanelInfo, PanelState, panel_handle, register_panel,
     },
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use gpui_kit::{actions, prelude::*, *};
 use profiles::{Profile, Profiles, Transport};
 use saved_logins::{JUMP_FIELDS, LOGIN_FIELDS, LoginEditor, SavedLogins};
 use std::{
-    cell::{Cell, OnceCell, RefCell},
-    collections::HashSet,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -120,7 +120,7 @@ struct KubernetesRun {
 }
 
 struct KubernetesRunLog {
-    path: Rc<OnceCell<PathBuf>>,
+    paths: Rc<RefCell<HashMap<String, PathBuf>>>,
     entries: async_channel::Sender<session_log::KubernetesLogEntry>,
 }
 
@@ -159,8 +159,9 @@ impl KubernetesRun {
             .any(|row| !self.complete(row) || row.checks.iter().flatten().any(|check| check.failed))
     }
 
-    fn log_path(&self) -> Option<&PathBuf> {
-        self.log.as_ref()?.path.get()
+    fn log_path(&self) -> Option<PathBuf> {
+        let context = &self.rows.get(self.active)?.context;
+        self.log.as_ref()?.paths.borrow().get(context).cloned()
     }
 }
 
@@ -1517,27 +1518,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> KubernetesRunLog {
         let (entries, pending) = async_channel::unbounded();
-        let path = Rc::new(OnceCell::new());
-        let saved_path = Rc::clone(&path);
+        let (ready, paths_ready) = async_channel::unbounded();
+        let paths = Rc::new(RefCell::new(HashMap::new()));
+        let saved_paths = Rc::clone(&paths);
         let label = plan.label().to_owned();
         let scope = plan.scope().to_owned();
-        let executor = cx.background_executor().clone();
-        let open = executor.spawn(async { session_log::open_kubernetes_run() });
+        let recording = cx
+            .background_executor()
+            .spawn(session_log::record_kubernetes_run(
+                label, scope, pending, ready,
+            ));
         cx.spawn(async move |workspace, cx| {
-            let result = async {
-                if let Some((file, path)) = open.await? {
-                    let _ = saved_path.set(path);
-                    let _ = workspace.update(cx, |_, cx| cx.notify());
-                    executor
-                        .spawn(async move {
-                            session_log::write_kubernetes_run(file, &label, &scope, pending).await
-                        })
-                        .await?;
-                }
-                Ok::<_, anyhow::Error>(())
+            while let Ok((context, path)) = paths_ready.recv().await {
+                saved_paths.borrow_mut().insert(context, path);
+                let _ = workspace.update(cx, |_, cx| cx.notify());
             }
-            .await;
-            if let Err(error) = result {
+            if let Err(error) = recording.await {
                 let _ = workspace.update(cx, |workspace, cx| {
                     workspace.config_status =
                         Some(format!("Could not record Kubernetes run: {error}").into());
@@ -1546,7 +1542,7 @@ impl Workspace {
             }
         })
         .detach();
-        KubernetesRunLog { path, entries }
+        KubernetesRunLog { paths, entries }
     }
 
     fn retry_kubernetes_checks(&mut self, cx: &mut Context<Self>) {
@@ -1916,7 +1912,7 @@ impl Workspace {
         }
     }
 
-    fn kubernetes_results(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn kubernetes_results(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let ring = cx.theme().ring;
@@ -2119,6 +2115,21 @@ impl Workspace {
                             ),
                         );
                     if row.expanded {
+                        let output = (!check.output.is_empty()).then(|| {
+                            window.use_keyed_state(
+                                format!(
+                                    "kube-output-{:?}-{}-{}",
+                                    run.started, run.active, check.index
+                                ),
+                                cx,
+                                |window, cx| {
+                                    TextareaState::new(window, cx)
+                                        .auto_grow(1, 24)
+                                        .soft_wrap(false)
+                                        .default_value(check.output.clone())
+                                },
+                            )
+                        });
                         summary = summary.child(
                             div()
                                 .bg(cx.theme().muted)
@@ -2127,15 +2138,16 @@ impl Workspace {
                                 .text_xs()
                                 .font_family("Cascadia Mono")
                                 .child(div().text_color(muted).child(check.command.clone()))
-                                .child(
-                                    div()
-                                        .id(("kube-check-output", check.index))
+                                .children(output.as_ref().map(|output| {
+                                    Textarea::new(output)
+                                        .readonly(true)
+                                        .appearance(false)
                                         .w_full()
                                         .min_w_0()
-                                        .overflow_x_scroll()
-                                        .whitespace_nowrap()
-                                        .child(check.output.clone()),
-                                ),
+                                        .font_family("Cascadia Mono")
+                                        .text_xs()
+                                        .aria_label("Kubernetes command output")
+                                })),
                         );
                     }
                     content = content.child(summary);
@@ -2192,9 +2204,9 @@ impl Workspace {
                             .ghost()
                             .label("Open session log")
                             .tooltip(if run.log_path().is_some() {
-                                "Open this run’s transcript in Notepad"
+                                "Open the selected context’s transcript in Notepad"
                             } else {
-                                "Available for runs recorded with Record new sessions enabled"
+                                "Available after this context returns results with recording enabled"
                             })
                             .disabled(run.log_path().is_none())
                             .on_click(cx.listener(|workspace, _, window, cx| {
@@ -2260,7 +2272,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn kubernetes_picker(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn kubernetes_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (muted, panel, border) = {
             let theme = cx.theme();
             (theme.muted_foreground, theme.muted, theme.border)
@@ -2758,7 +2770,7 @@ impl Workspace {
                                     .min_h_0()
                                     .min_w_0()
                                     .child(toolbar)
-                                    .child(self.kubernetes_results(cx)),
+                                    .child(self.kubernetes_results(window, cx)),
                             ),
                     ),
             )

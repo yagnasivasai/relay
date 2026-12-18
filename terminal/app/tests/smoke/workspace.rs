@@ -125,7 +125,7 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                                     label: "Pod issues",
                                                     command: "kubectl get pods -A -o json".into(),
                                                     summary: "1/1 pods need attention".into(),
-                                                    output: Default::default(),
+                                                    output: "NAME          STATUS\nfixture-pod   CrashLoopBackOff\n".into(),
                                                     failed: false,
                                                     issues: true,
                                                     pods: Some(vec![kubernetes::PodRow {
@@ -138,7 +138,7 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                                         state: kubernetes::Status::Failed,
                                                     }]),
                                                 }]),
-                                                expanded: false,
+                                                expanded: true,
                                             }],
                                         });
                                         cx.notify();
