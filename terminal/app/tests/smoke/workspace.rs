@@ -102,7 +102,7 @@ pub(super) fn track_kubernetes_run_bar(element: Div, cx: &App) -> Div {
 
 // GPUI runs next-frame callbacks before layout. The second callback observes
 // the first frame's painted controls, including their updated hit targets.
-async fn painted(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+pub(super) async fn painted(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     let (done, ready) = async_channel::bounded(1);
     cx.update(|window, _| {
         window.on_next_frame(move |window, _| {
@@ -377,6 +377,14 @@ async fn verify_kubernetes_comparison(
     workspace: &Entity<Workspace>,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
+    // Exercise horizontal overflow even on desktops wider than the CI runner.
+    let original = cx.update(|window, _| {
+        let original = window.viewport_size();
+        if original.width > px(976.) {
+            window.resize(size(px(976.), original.height));
+        }
+        original
+    })?;
     let fixture = tempfile::tempdir()?;
     let path = fixture.path().join("kubernetes-view.json");
     cx.update(|_, cx| {
@@ -464,7 +472,7 @@ async fn verify_kubernetes_comparison(
         Ok::<_, anyhow::Error>(())
     })??;
     painted(cx).await?;
-    let start = cx.update(|_, cx| {
+    cx.update(|_, cx| {
         let view = workspace.read(cx);
         let columns = view.kubernetes_column_bounds.borrow();
         let first = columns[0];
@@ -476,9 +484,8 @@ async fn verify_kubernetes_comparison(
                     <= px(1.)),
             "Opening the first context did not widen just its card: expanded={}, bounds={columns:?}", view.kubernetes_run.as_ref().unwrap().rows[0].compare_output_expanded
         );
-        Ok::<_, anyhow::Error>(first)
+        Ok::<_, anyhow::Error>(())
     })??;
-    painted(cx).await?;
     let before_drag = cx.update(|window, cx| {
         anyhow::ensure!(
             workspace.read(cx).kubernetes_view.resize_columns,
@@ -510,10 +517,12 @@ async fn verify_kubernetes_comparison(
     cx.update(|window, cx| {
         let view = workspace.read(cx);
         let columns = view.kubernetes_column_bounds.borrow();
+        println!("GPUI comparison at {:?}: automatic width {before_drag:?}, restored {:?}", window.viewport_size().width, columns[0].size.width);
         anyhow::ensure!(
             !view.kubernetes_view.resize_columns
-                && (columns[0].size.width - start.size.width).abs() <= px(1.),
-            "Turning resize off did not restore the first column's automatic width"
+                && view.kubernetes_column_widths.is_empty()
+                && (columns[0].size.width - before_drag).abs() <= px(1.),
+            "Automatic width reset failed: before_drag={before_drag:?}, columns={columns:?}, stored={:?}",view.kubernetes_column_widths
         );
         drop(columns);
         let position = cx
@@ -630,7 +639,12 @@ async fn verify_kubernetes_comparison(
             "Six contexts did not render in one row"
         );
         Ok::<_, anyhow::Error>(())
-    })?
+    })??;
+    if original.width > px(976.) {
+        cx.update(|window, _| window.resize(original))?;
+        painted(cx).await?;
+    }
+    Ok(())
 }
 
 fn drag_first_column(first: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -694,9 +708,23 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
     window.refresh();
     window
         .spawn(cx, async move |cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(400))
-                .await;
+            // Observe the animation's own paints without requesting frames that
+            // would mask a stalled animation. A background window paints once.
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                if cx.update(|window, cx| {
+                    let probe = cx.global::<TabFireProbe>();
+                    probe.painted.get()
+                        && (!window.is_window_active()
+                            || cx.reduce_motion()
+                            || probe.advanced.get())
+                })? {
+                    break;
+                }
+            }
             cx.update(|window, cx| {
                 let probe = cx.global::<TabFireProbe>();
                 if !probe.painted.get() {

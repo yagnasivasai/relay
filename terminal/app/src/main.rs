@@ -2147,13 +2147,14 @@ impl Workspace {
 
     fn kubernetes_column_divider(index: usize, cx: &App) -> impl IntoElement {
         let ring = cx.theme().ring;
-        let border = cx.theme().border;
+        // Keep the drag target out of the column's intrinsic width on narrow windows.
         div()
             .id(("kube-column-divider", index))
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
             .w(px(6.))
-            .flex_none()
-            .border_r_1()
-            .border_color(border)
             .cursor_col_resize()
             .occlude()
             .hover(move |style| style.bg(ring.opacity(0.55)))
@@ -2229,6 +2230,7 @@ impl Workspace {
                         let expanded = row.compare_output_expanded;
                         let can_resize = expanded && self.kubernetes_view.resize_columns;
                         div()
+                            .relative()
                             .flex()
                             .min_h_0()
                             .when(expanded, |column| {
@@ -5206,7 +5208,8 @@ fn main() {
                 let timeout = cx
                     .background_executor()
                     .timer(std::time::Duration::from_secs(if workspace_smoke {
-                        24
+                        // The full desktop fixture waits for paints on throttled Windows runners.
+                        60
                     } else {
                         12
                     }));

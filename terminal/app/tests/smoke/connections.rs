@@ -114,7 +114,7 @@ connections-smoke = "Connections smoke folder"
         });
     })?;
 
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         let probe = cx.global::<Probe>();
         let (toolbar, folder) = probe
@@ -149,7 +149,7 @@ connections-smoke = "Connections smoke folder"
     cx.update(|window, cx| workspace.update(cx, |view, cx| view.toggle_profiles(window, cx)))?;
     click(cx, "folder actions").await?;
     press(cx, &["up", "enter"]).await?;
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         let view = workspace.read(cx);
         anyhow::ensure!(
@@ -175,7 +175,7 @@ connections-smoke = "Connections smoke folder"
             Ok::<_, anyhow::Error>(())
         })
     })??;
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         anyhow::ensure!(
             workspace.read(cx).saved_logins.profiles.is_empty(),
@@ -192,7 +192,7 @@ connections-smoke = "Connections smoke folder"
 
     cx.update(|window, cx| workspace.update(cx, |view, cx| view.toggle_profiles(window, cx)))?;
     click(cx, "Default visibility").await?;
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         anyhow::ensure!(
             !cx.global::<Probe>().default_visible.get(),
@@ -228,7 +228,7 @@ connections-smoke = "Connections smoke folder"
         Ok::<_, anyhow::Error>(())
     })??;
     click(cx, "save login").await?;
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     let added = cx.update(|_, cx| {
         let view = workspace.read(cx);
         anyhow::ensure!(
@@ -244,7 +244,7 @@ connections-smoke = "Connections smoke folder"
     cx.update(|window, cx| workspace.update(cx, |view, cx| view.toggle_profiles(window, cx)))?;
     click(cx, "connection actions").await?;
     press(cx, &["down", "up", "enter"]).await?;
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         anyhow::ensure!(
             workspace.read(cx).saved_logins.profiles.is_empty(),
@@ -315,7 +315,7 @@ connections-smoke = "Connections smoke folder"
         Ok::<_, anyhow::Error>(())
     })??;
     click(cx, "save login").await?;
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     let direct_save = cx.update(|_, cx| {
         let view = workspace.read(cx);
         let profile =
@@ -355,7 +355,7 @@ connections-smoke = "Connections smoke folder"
 async fn check_visible_launcher(cx: &mut AsyncWindowContext, expected: bool) -> anyhow::Result<()> {
     cx.update(|_, cx| cx.global::<Probe>().launcher_default_visible.set(None))?;
     click(cx, "launcher").await?;
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         let groups = cx.global::<Probe>().launcher_default_visible.get();
         anyhow::ensure!(
@@ -373,7 +373,7 @@ async fn check_launcher(
     expected: &[(&str, &[&str])],
     absent: &[&str],
 ) -> anyhow::Result<()> {
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|window, cx| {
         let launcher = workspace.read(cx).launcher_profile_groups();
         workspace.update(cx, |view, cx| {
@@ -403,14 +403,8 @@ async fn check_launcher(
     })?
 }
 
-async fn settle(cx: &AsyncWindowContext) {
-    cx.background_executor()
-        .timer(Duration::from_millis(160))
-        .await;
-}
-
 async fn click(cx: &mut AsyncWindowContext, control: &str) -> anyhow::Result<()> {
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|window, cx| {
         let position = cx
             .global::<Probe>()
@@ -443,7 +437,7 @@ pub(super) async fn press(
     cx: &mut AsyncWindowContext,
     keys: &[&'static str],
 ) -> anyhow::Result<()> {
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|window, cx| {
         for key in keys {
             window.dispatch_event(
