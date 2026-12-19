@@ -2,11 +2,18 @@ use crate::profiles::{JumpLogin, Profile, ProxyProfile, SshProfile, Transport};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, AppContext, Context, Entity, Result, Window};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, path::PathBuf, time::SystemTime};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::PathBuf,
+    time::SystemTime,
+};
 
 #[cfg(test)]
 #[path = "../tests/unit/saved_logins.rs"]
 mod tests;
+
+pub(crate) const DEFAULT_CONNECTION_FOLDER: &str = "Default";
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +23,8 @@ pub struct SavedLogins {
     pub folders: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     folder_by_login: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    hidden_empty_folders: BTreeSet<String>,
     #[serde(skip)]
     path_override: Option<PathBuf>,
 }
@@ -31,7 +40,7 @@ impl SavedLogins {
     }
 
     pub fn load() -> Result<Self> {
-        let config: Self = match std::fs::read_to_string(Self::path()?) {
+        let mut config: Self = match std::fs::read_to_string(Self::path()?) {
             Ok(text) => toml::from_str(&text)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(error) => return Err(error.into()),
@@ -47,11 +56,25 @@ impl SavedLogins {
                 return Err(io::Error::other("Saved logins must use SSH").into());
             }
         }
+        config.merge_default_folder();
         Ok(config)
     }
 
+    fn merge_default_folder(&mut self) {
+        let is_default = |name: &str| name.eq_ignore_ascii_case(DEFAULT_CONNECTION_FOLDER);
+        self.folders.retain(|name| !is_default(name));
+        self.folder_by_login.retain(|_, name| !is_default(name));
+        self.hidden_empty_folders.retain(|name| !is_default(name));
+    }
+
     pub fn upsert(&mut self, profile: Profile) -> Result<()> {
+        let folder = self.folder_for(&profile.id).map(str::to_owned);
+        self.save_to_folder(profile, folder.as_deref())
+    }
+
+    fn save_to_folder(&mut self, profile: Profile, folder: Option<&str>) -> Result<()> {
         let mut updated = self.clone();
+        updated.assign_folder(&profile.id, folder)?;
         if let Some(existing) = updated
             .profiles
             .iter_mut()
@@ -110,6 +133,21 @@ impl SavedLogins {
             .map(String::as_str)
     }
 
+    pub fn hides_empty_folder(&self, folder: &str) -> bool {
+        self.hidden_empty_folders.contains(folder)
+    }
+
+    pub fn set_hide_empty_folder(&mut self, folder: &str, hidden: bool) -> Result<()> {
+        self.validate_folder(folder)?;
+        let mut updated = self.clone();
+        if hidden {
+            updated.hidden_empty_folders.insert(folder.into());
+        } else {
+            updated.hidden_empty_folders.remove(folder);
+        }
+        self.commit(updated)
+    }
+
     pub fn create_folder(&mut self, name: &str) -> Result<()> {
         self.commit(self.with_folder_name(None, name)?)
     }
@@ -123,6 +161,10 @@ impl SavedLogins {
         anyhow::ensure!(
             !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control),
             "Enter a folder name of 1 to 64 characters"
+        );
+        anyhow::ensure!(
+            !name.eq_ignore_ascii_case(DEFAULT_CONNECTION_FOLDER),
+            "Choose a name different from Default"
         );
         anyhow::ensure!(
             !self
@@ -139,6 +181,9 @@ impl SavedLogins {
                 .find(|folder| *folder == old)
                 .ok_or_else(|| io::Error::other("The folder is unavailable"))?;
             *folder = name.into();
+            if updated.hidden_empty_folders.remove(old) {
+                updated.hidden_empty_folders.insert(name.into());
+            }
             for assigned in updated
                 .folder_by_login
                 .values_mut()
@@ -160,6 +205,7 @@ impl SavedLogins {
         let mut updated = self.clone();
         updated.folders.retain(|folder| folder != name);
         updated.folder_by_login.retain(|_, folder| folder != name);
+        updated.hidden_empty_folders.remove(name);
         updated
     }
 
@@ -169,16 +215,26 @@ impl SavedLogins {
             "The connection is unavailable"
         );
         let mut updated = self.clone();
-        if let Some(folder) = folder {
-            anyhow::ensure!(
-                self.folders.iter().any(|name| name == folder),
-                "The folder is unavailable"
-            );
-            updated.folder_by_login.insert(id.into(), folder.into());
-        } else {
-            updated.folder_by_login.remove(id);
-        }
+        updated.assign_folder(id, folder)?;
         self.commit(updated)
+    }
+
+    fn validate_folder(&self, folder: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.folders.iter().any(|name| name == folder),
+            "The folder is unavailable"
+        );
+        Ok(())
+    }
+
+    fn assign_folder(&mut self, id: &str, folder: Option<&str>) -> Result<()> {
+        if let Some(folder) = folder {
+            self.validate_folder(folder)?;
+            self.folder_by_login.insert(id.into(), folder.into());
+        } else {
+            self.folder_by_login.remove(id);
+        }
+        Ok(())
     }
 
     fn commit(&mut self, updated: Self) -> Result<()> {
@@ -202,6 +258,7 @@ impl SavedLogins {
 
 pub struct LoginEditor {
     original: Option<Profile>,
+    pub folder: Option<String>,
     pub ec2: bool,
     pub iam: bool,
     pub advanced: bool,
@@ -297,6 +354,7 @@ impl LoginEditor {
         let iam = ssh.is_some_and(|ssh| ssh.ec2_instance_connect.is_some());
         Self {
             original: profile,
+            folder: None,
             ec2,
             iam,
             advanced: false,
@@ -513,7 +571,7 @@ impl LoginEditor {
                 store.save(secret)?;
                 written += 1;
             }
-            saved.upsert(profile)
+            saved.save_to_folder(profile, self.folder.as_deref())
         })();
         if let Err(error) = result {
             for (store, _, previous) in credentials.iter().take(written).rev() {

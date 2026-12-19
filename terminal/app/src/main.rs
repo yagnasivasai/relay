@@ -27,8 +27,9 @@ use gpui_kit::component::{
         DockArea, DockAreaState, DockLayout, DockPlacement, DockSkin, InsertTarget, PaneRef,
         PanelId, PanelInfo, PanelState, panel_handle, register_panel,
     },
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    scroll::ScrollableElement,
 };
 use gpui_kit::{actions, prelude::*, *};
 use profiles::{Profile, Profiles, Transport};
@@ -71,9 +72,15 @@ struct Workspace {
     kubeconfig: Option<String>,
     kubernetes_selected: HashSet<String>,
     kubernetes_input: Option<Entity<InputState>>,
+    kubernetes_invalid: bool,
+    kubernetes_suggestion: Option<String>,
     _kubernetes_command_keys: Option<Subscription>,
     kubernetes_filter: Option<Entity<InputState>>,
     kubernetes_sidebar_width: Pixels,
+    kubernetes_view: KubernetesView,
+    kubernetes_view_path: Option<PathBuf>,
+    kubernetes_column_widths: HashMap<String, Pixels>,
+    kubernetes_column_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     kubernetes_custom_presets: Vec<kubernetes::CustomPreset>,
     kubernetes_preset_path: Option<PathBuf>,
     kubernetes_run: Option<KubernetesRun>,
@@ -99,11 +106,14 @@ struct Workspace {
     _import_notice_timer: Option<Task<()>>,
     logins_writable: bool,
     profiles_open: bool,
+    hide_empty_default_folder: bool,
+    default_folder_visibility_path: Option<PathBuf>,
     collapsed_connection_folders: HashSet<String>,
     connection_folder_input: Option<ConnectionFolderEditor>,
     profiles_focus: FocusHandle,
     _profiles_keys: Option<Subscription>,
     profiles_advanced_focus: FocusHandle,
+    profiles_folder_focus: FocusHandle,
     profiles_save_focus: FocusHandle,
     profiles_cancel_focus: FocusHandle,
     config_status: Option<SharedString>,
@@ -115,21 +125,17 @@ struct Workspace {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ProfileFolder {
     Local,
-    Ssh,
-    Ec2,
+    Default,
     Other,
 }
 
 impl ProfileFolder {
-    const ALL: [Self; 4] = [Self::Local, Self::Ssh, Self::Ec2, Self::Other];
+    const ALL: [Self; 3] = [Self::Local, Self::Default, Self::Other];
 
     fn of(profile: &Profile) -> Self {
         match &profile.transport {
             Transport::Local { .. } => Self::Local,
-            Transport::Ssh(ssh) if ssh.ec2_key_pair || ssh.ec2_instance_connect.is_some() => {
-                Self::Ec2
-            }
-            Transport::Ssh(_) => Self::Ssh,
+            Transport::Ssh(_) => Self::Default,
             _ => Self::Other,
         }
     }
@@ -137,8 +143,7 @@ impl ProfileFolder {
     fn label(self) -> &'static str {
         match self {
             Self::Local => "Local shells",
-            Self::Ssh => "SSH connections",
-            Self::Ec2 => "EC2 connections",
+            Self::Default => saved_logins::DEFAULT_CONNECTION_FOLDER,
             Self::Other => "Other connections",
         }
     }
@@ -149,6 +154,7 @@ type ProfileGroups<T> = Vec<(String, Vec<(bool, T)>)>;
 fn grouped_profiles<'a>(
     profiles: impl IntoIterator<Item = (bool, &'a Profile)>,
     saved: &SavedLogins,
+    hide_empty_default: bool,
 ) -> ProfileGroups<&'a Profile> {
     let mut groups: ProfileGroups<_> = ProfileFolder::ALL
         .into_iter()
@@ -166,9 +172,8 @@ fn grouped_profiles<'a>(
     }
     groups.retain(|(name, rows)| {
         !rows.is_empty()
-            || name == ProfileFolder::Ssh.label()
-            || name == ProfileFolder::Ec2.label()
-            || saved.folders.contains(name)
+            || (name == ProfileFolder::Default.label() && !hide_empty_default)
+            || (saved.folders.contains(name) && !saved.hides_empty_folder(name))
     });
     groups
 }
@@ -195,7 +200,18 @@ struct KubernetesRunLog {
 struct KubernetesRunRow {
     context: String,
     checks: Option<Vec<kubernetes::CheckResult>>,
-    expanded: bool,
+    single_output_expanded: bool,
+    compare_output_expanded: bool,
+}
+
+impl KubernetesRunRow {
+    fn output_expanded(&self, compare: bool) -> bool {
+        if compare {
+            self.compare_output_expanded
+        } else {
+            self.single_output_expanded
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -205,6 +221,46 @@ struct KubernetesSidebarDrag {
 }
 
 impl Render for KubernetesSidebarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+const MIN_KUBERNETES_COLUMN_WIDTH: Pixels = px(320.);
+const COLLAPSED_KUBERNETES_COLUMN_WIDTH: Pixels = px(180.);
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct KubernetesView {
+    layout: KubernetesResultLayout,
+    resize_columns: bool,
+}
+
+impl Default for KubernetesView {
+    fn default() -> Self {
+        Self {
+            layout: KubernetesResultLayout::Single,
+            resize_columns: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum KubernetesResultLayout {
+    Single,
+    SideBySide,
+    Grid,
+}
+
+#[derive(Clone)]
+struct KubernetesColumnDrag {
+    index: usize,
+    initial_width: Cell<Option<Pixels>>,
+    start_x: Cell<Pixels>,
+}
+
+impl Render for KubernetesColumnDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
@@ -227,8 +283,16 @@ impl KubernetesRun {
             .any(|row| !self.complete(row) || row.checks.iter().flatten().any(|check| check.failed))
     }
 
-    fn log_path(&self) -> Option<PathBuf> {
-        let context = &self.rows.get(self.active)?.context;
+    fn status(&self, row: &KubernetesRunRow) -> kubernetes::Status {
+        if self.complete(row) {
+            kubernetes::Status::of(row.checks.as_deref())
+        } else {
+            kubernetes::Status::Pending
+        }
+    }
+
+    fn log_path(&self, index: usize) -> Option<PathBuf> {
+        let context = &self.rows.get(index)?.context;
         self.log.as_ref()?.paths.borrow().get(context).cloned()
     }
 }
@@ -474,6 +538,24 @@ fn write_json(path: &std::path::Path, state: &impl serde::Serialize) -> gpui_kit
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
+}
+
+fn load_default_folder_visibility(path: &std::path::Path) -> bool {
+    #[derive(Default, serde::Deserialize)]
+    struct LegacyVisibility {
+        hide_empty_ssh: bool,
+        hide_empty_ec2: bool,
+    }
+
+    if let Ok(Some(hidden)) = read_json::<Option<bool>>(path) {
+        return hidden;
+    }
+    if let Ok(Some(legacy)) = read_json::<Option<LegacyVisibility>>(
+        &path.with_file_name("connection-folder-visibility.json"),
+    ) {
+        return legacy.hide_empty_ssh && legacy.hide_empty_ec2;
+    }
+    read_json(&path.with_file_name("hide-empty-connection-folders.json")).unwrap_or_default()
 }
 
 impl Workspace {
@@ -1269,6 +1351,27 @@ impl Workspace {
         cx.notify();
     }
 
+    fn launcher_profile_groups(&self) -> ProfileGroups<Profile> {
+        let profiles = self.launcher_profiles();
+        grouped_profiles(
+            profiles
+                .iter()
+                .map(|(managed, profile)| (*managed, profile)),
+            &self.saved_logins,
+            self.hide_empty_default_folder,
+        )
+        .into_iter()
+        .map(|(name, rows)| {
+            (
+                name,
+                rows.into_iter()
+                    .map(|(managed, profile)| (managed, profile.clone()))
+                    .collect(),
+            )
+        })
+        .collect()
+    }
+
     fn quick_launch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
         Button::new("quick-launch")
@@ -1282,23 +1385,7 @@ impl Workspace {
                     return menu;
                 };
                 let state = view.read(cx);
-                let profiles = state.launcher_profiles();
-                let profiles: ProfileGroups<Profile> = grouped_profiles(
-                    profiles
-                        .iter()
-                        .map(|(managed, profile)| (*managed, profile)),
-                    &state.saved_logins,
-                )
-                .into_iter()
-                .map(|(name, rows)| {
-                    (
-                        name,
-                        rows.into_iter()
-                            .map(|(managed, profile)| (managed, profile.clone()))
-                            .collect(),
-                    )
-                })
-                .collect();
+                let profiles = state.launcher_profile_groups();
                 if let Some(probe) = cx.try_global::<connections_smoke::Probe>() {
                     probe.record_launcher(&profiles);
                 }
@@ -1381,13 +1468,37 @@ impl Workspace {
     fn kubernetes_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> WorkspaceTab {
         if self.kubernetes_filter.is_none() {
             let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter clusters"));
-            cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&filter, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
             self.kubernetes_filter = Some(filter);
         }
         let input = self.kubernetes_input.get_or_insert_with(|| {
-            let input =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Enter a read-only command"));
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Type a read-only command, then press Enter")
+            });
+            cx.subscribe(&input, |workspace, input, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value();
+                    workspace.kubernetes_suggestion = kubernetes::command_suggestion(&value);
+                    workspace.kubernetes_invalid = workspace.kubernetes_suggestion.is_some()
+                        || (!value.trim().is_empty() && kubernetes::custom_plan(&value).is_err());
+                    cx.notify();
+                } else if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    }
+                ) {
+                    workspace.run_kubernetes_command(cx);
+                }
+            })
+            .detach();
             let focus = input.focus_handle(cx);
             let command = input.downgrade();
             let target = window.window_handle();
@@ -1594,7 +1705,8 @@ impl Workspace {
             .map(|context| KubernetesRunRow {
                 context,
                 checks: None,
-                expanded: matches!(plan, kubernetes::RunPlan::Custom { .. }),
+                single_output_expanded: matches!(plan, kubernetes::RunPlan::Custom { .. }),
+                compare_output_expanded: false,
             })
             .collect();
         if let Some(previous) = self.kubernetes_run.take() {
@@ -1763,7 +1875,11 @@ impl Workspace {
         let Some(input) = &self.kubernetes_input else {
             return;
         };
-        if let Ok(plan) = kubernetes::custom_plan(&input.read(cx).value()) {
+        let value = input.read(cx).value();
+        if kubernetes::command_suggestion(&value).is_none()
+            && let Ok(plan) = kubernetes::custom_plan(&value)
+        {
+            workspace_smoke::record_kubernetes_command_submission(cx);
             self.run_kubernetes(plan, self.kubernetes_targets(), cx);
         }
     }
@@ -2012,10 +2128,51 @@ impl Workspace {
         }
     }
 
+    fn save_kubernetes_view(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = &self.kubernetes_view_path
+            && let Err(error) = write_json(path, &self.kubernetes_view)
+        {
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "Kubernetes view settings",
+                Some(&format!(
+                    "Using these settings for this session. Could not save them: {error}"
+                )),
+                &["OK"],
+                cx,
+            ));
+        }
+        cx.notify();
+    }
+
+    fn kubernetes_column_divider(index: usize, cx: &App) -> impl IntoElement {
+        let ring = cx.theme().ring;
+        let border = cx.theme().border;
+        div()
+            .id(("kube-column-divider", index))
+            .w(px(6.))
+            .flex_none()
+            .border_r_1()
+            .border_color(border)
+            .cursor_col_resize()
+            .occlude()
+            .hover(move |style| style.bg(ring.opacity(0.55)))
+            .on_drag(
+                KubernetesColumnDrag {
+                    index,
+                    initial_width: Cell::new(None),
+                    start_x: Cell::new(px(0.)),
+                },
+                move |drag, _, window, cx| {
+                    drag.start_x.set(window.mouse_position().x);
+                    cx.new(|_| drag.clone())
+                },
+            )
+    }
+
     fn kubernetes_results(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
-        let ring = cx.theme().ring;
         let Some(run) = &self.kubernetes_run else {
             return div()
                 .flex_1()
@@ -2047,6 +2204,263 @@ impl Workspace {
                 }
             },
         );
+        let layout = if run.rows.len() > 1 {
+            self.kubernetes_view.layout
+        } else {
+            KubernetesResultLayout::Single
+        };
+        let compare = layout != KubernetesResultLayout::Single;
+        let body = match layout {
+            KubernetesResultLayout::Single => self
+                .kubernetes_context_result(run, run.active, false, window, cx)
+                .into_any_element(),
+            KubernetesResultLayout::SideBySide => {
+                let column_bounds = self.kubernetes_column_bounds.clone();
+                div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        column_bounds.replace(bounds);
+                    })
+                    .id("kube-results-compare")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .children(run.rows.iter().enumerate().map(|(index, row)| {
+                        let expanded = row.compare_output_expanded;
+                        let can_resize = expanded && self.kubernetes_view.resize_columns;
+                        div()
+                            .flex()
+                            .min_h_0()
+                            .when(expanded, |column| {
+                                column.flex_1().min_w(MIN_KUBERNETES_COLUMN_WIDTH)
+                            })
+                            .when(!expanded, |column| {
+                                column.flex_none().w(COLLAPSED_KUBERNETES_COLUMN_WIDTH)
+                            })
+                            .when_some(
+                                self.kubernetes_column_widths
+                                    .get(&row.context)
+                                    .copied()
+                                    .filter(|_| expanded && self.kubernetes_view.resize_columns),
+                                |column, width| column.flex_none().w(width),
+                            )
+                            .border_r_1()
+                            .border_color(border)
+                            .child(
+                                self.kubernetes_comparison_card(run, index, window, cx)
+                                    .flex_1(),
+                            )
+                            .when(can_resize, |column| {
+                                column.child(Self::kubernetes_column_divider(index, cx))
+                            })
+                    }))
+                    .overflow_x_scrollbar()
+                    .into_any_element()
+            }
+            KubernetesResultLayout::Grid => self
+                .kubernetes_results_grid(run, window, cx)
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .border_t_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .min_w_0()
+                    .border_b_1()
+                    .border_color(border)
+                    .gap_1()
+                    .px_2()
+                    .when(!compare, |header| {
+                        header.child(self.kubernetes_result_tabs(run, cx))
+                    })
+                    .when(compare, |header| header.child(div().flex_1()))
+                    .child(div().text_xs().text_color(muted).flex_none().child(timing))
+                    .when(!compare, |header| {
+                        header.child(Self::open_kubernetes_log(run, run.active))
+                    }),
+            )
+            .child(
+                workspace_smoke::track_kubernetes_run_bar(div(), cx)
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "{} · {}",
+                        run.plan.label(),
+                        run.plan.scope()
+                    )))
+                    .children(run.running().then(|| {
+                        Button::new("stop-kubernetes")
+                            .small()
+                            .ghost()
+                            .label("Stop")
+                            .on_click(cx.listener(|workspace, _, _, cx| {
+                                workspace.stop_kubernetes_checks(cx)
+                            }))
+                    }))
+                    .children((!run.running()).then(|| {
+                        Button::new("retry-kubernetes")
+                            .disabled(!run.can_retry())
+                            .small()
+                            .ghost()
+                            .label(if finished == total {
+                                "Retry failed"
+                            } else {
+                                "Retry incomplete"
+                            })
+                            .on_click(cx.listener(|workspace, _, _, cx| {
+                                workspace.retry_kubernetes_checks(cx)
+                            }))
+                    })),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    fn kubernetes_results_grid(
+        &self,
+        run: &KubernetesRun,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let sidebar_max = (window.viewport_size().width * 0.55).min(px(520.));
+        let sidebar = self
+            .kubernetes_sidebar_width
+            .clamp(px(150.).min(sidebar_max), sidebar_max);
+        let available = window.viewport_size().width - sidebar - px(5.);
+        let columns = if available >= MIN_KUBERNETES_COLUMN_WIDTH * 2. + px(24.) {
+            2
+        } else {
+            1
+        };
+        workspace_smoke::track_kubernetes_grid_rows(div(), cx)
+            .id("kube-results-grid")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap_2()
+            .p_2()
+            .children(run.rows.chunks(columns).enumerate().map(|(row, contexts)| {
+                workspace_smoke::track_kubernetes_grid_row(div(), cx, row)
+                    .flex()
+                    .flex_none()
+                    .h(px(238.))
+                    .gap_2()
+                    .children(contexts.iter().enumerate().map(|(column, context)| {
+                        let expanded = context.compare_output_expanded;
+                        div().flex().flex_1().min_w_0().child(
+                            self.kubernetes_comparison_card(
+                                run,
+                                row * columns + column,
+                                window,
+                                cx,
+                            )
+                            .when(expanded, |card| card.flex_1().border_1())
+                            .when(!expanded, |card| {
+                                card.w(COLLAPSED_KUBERNETES_COLUMN_WIDTH).max_w_full()
+                            })
+                            .rounded_md()
+                            .border_color(cx.theme().border),
+                        )
+                    }))
+                    .when(contexts.len() < columns, |row| row.child(div().flex_1()))
+            }))
+            .overflow_y_scrollbar()
+    }
+
+    fn kubernetes_comparison_card(
+        &self,
+        run: &KubernetesRun,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let row = &run.rows[index];
+        let color = Self::kubernetes_status_color(run.status(row), cx);
+        let expanded = row.compare_output_expanded;
+        let header = workspace_smoke::track_kubernetes_output_toggle(div(), cx, index)
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .bg(cx.theme().muted)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(Self::kubernetes_output_toggle(row, index, true, cx))
+            .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .truncate()
+                    .child(row.context.clone()),
+            )
+            .when(expanded, |header| {
+                header.child(Self::open_kubernetes_log(run, index))
+            });
+        let content = if expanded {
+            self.kubernetes_context_result(run, index, true, window, cx)
+        } else {
+            let summary = row
+                .checks
+                .as_ref()
+                .and_then(|checks| checks.first())
+                .map_or_else(
+                    || {
+                        SharedString::from(if run.running() {
+                            "Waiting for checks…"
+                        } else {
+                            "No completed checks"
+                        })
+                    },
+                    |check| check.summary.clone().into(),
+                );
+            div()
+                .p_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(div().truncate().child(summary))
+                .child(Self::open_kubernetes_log(run, index).xsmall())
+        };
+        div()
+            .id(("kube-context-column", index))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(header)
+            .child(content)
+    }
+
+    fn kubernetes_result_tabs(
+        &self,
+        run: &KubernetesRun,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let border = cx.theme().border;
+        let muted = cx.theme().muted_foreground;
+        let ring = cx.theme().ring;
         let mut tabs = div()
             .id("kube-result-tabs")
             .flex()
@@ -2055,12 +2469,7 @@ impl Workspace {
             .overflow_x_scroll()
             .gap_1();
         for (index, row) in run.rows.iter().enumerate() {
-            let status = if run.complete(row) {
-                kubernetes::Status::of(row.checks.as_deref())
-            } else {
-                kubernetes::Status::Pending
-            };
-            let color = Self::kubernetes_status_color(status, cx);
+            let color = Self::kubernetes_status_color(run.status(row), cx);
             let active = run.active == index;
             tabs = tabs.child(
                 div()
@@ -2087,7 +2496,101 @@ impl Workspace {
                     .child(div().text_sm().truncate().child(row.context.clone())),
             );
         }
-        let row = &run.rows[run.active];
+        tabs
+    }
+
+    fn open_kubernetes_log(run: &KubernetesRun, index: usize) -> Button {
+        let path = run.log_path(index);
+        Button::new("open-kube-session-log")
+            .small()
+            .ghost()
+            .label("Open session log")
+            .tooltip(if path.is_some() {
+                "Open this context’s transcript in Notepad"
+            } else {
+                "Available after this context returns results with recording enabled"
+            })
+            .disabled(path.is_none())
+            .on_click(move |_, window, cx| {
+                if let Some(path) = &path
+                    && let Err(error) = std::process::Command::new("notepad.exe").arg(path).spawn()
+                {
+                    drop(window.prompt(
+                        PromptLevel::Warning,
+                        "Could not open Kubernetes session log",
+                        Some(&error.to_string()),
+                        &["OK"],
+                        cx,
+                    ));
+                }
+            })
+    }
+
+    fn kubernetes_output_toggle(
+        row: &KubernetesRunRow,
+        index: usize,
+        compare: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let expanded = row.output_expanded(compare);
+        let label = if expanded {
+            "Hide output"
+        } else {
+            "Show output"
+        };
+        Button::new("kube-raw-output")
+            .ghost()
+            .when(compare, |button| {
+                button
+                    .xsmall()
+                    .icon(Icon::new(if expanded {
+                        IconName::ChevronLeft
+                    } else {
+                        IconName::ChevronRight
+                    }))
+                    .tooltip(label)
+                    .accessibility_label(format!("{label} for {}", row.context))
+            })
+            .when(!compare, |button| {
+                button
+                    .small()
+                    .icon(Icon::default().path(if expanded {
+                        "icons/eye-off.svg"
+                    } else {
+                        "icons/eye.svg"
+                    }))
+                    .tooltip(label)
+                    .accessibility_label(label)
+            })
+            .on_click(cx.listener(move |workspace, _, _, cx| {
+                if let Some(row) = workspace
+                    .kubernetes_run
+                    .as_mut()
+                    .and_then(|run| run.rows.get_mut(index))
+                {
+                    let expanded = if compare {
+                        &mut row.compare_output_expanded
+                    } else {
+                        &mut row.single_output_expanded
+                    };
+                    *expanded = !*expanded;
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn kubernetes_context_result(
+        &self,
+        run: &KubernetesRun,
+        index: usize,
+        compare: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let border = cx.theme().border;
+        let muted = cx.theme().muted_foreground;
+        let row = &run.rows[index];
+        let expanded = row.output_expanded(compare);
         let mut content = div()
             .id("kube-result-content")
             .min_h_0()
@@ -2189,7 +2692,7 @@ impl Workspace {
                     );
                 }
             }
-            if run.plan.check_count() > 1 || pods.is_none() || row.expanded {
+            if run.plan.check_count() > 1 || pods.is_none() || expanded {
                 for check in checks {
                     let state = if check.failed {
                         kubernetes::Status::Failed
@@ -2214,13 +2717,10 @@ impl Workspace {
                                     .child(check.summary.clone()),
                             ),
                         );
-                    if row.expanded {
+                    if expanded {
                         let output = (!check.output.is_empty()).then(|| {
                             window.use_keyed_state(
-                                format!(
-                                    "kube-output-{:?}-{}-{}",
-                                    run.started, run.active, check.index
-                                ),
+                                format!("kube-output-{:?}-{}-{}", run.started, index, check.index),
                                 cx,
                                 |window, cx| {
                                     TextareaState::new(window, cx)
@@ -2253,22 +2753,6 @@ impl Workspace {
                     content = content.child(summary);
                 }
             }
-            footer = footer.child(
-                Button::new("kube-raw-output")
-                    .small()
-                    .ghost()
-                    .label(if row.expanded {
-                        "Hide output"
-                    } else {
-                        "Show output"
-                    })
-                    .on_click(cx.listener(|workspace, _, _, cx| {
-                        if let Some(run) = &mut workspace.kubernetes_run {
-                            run.rows[run.active].expanded = !run.rows[run.active].expanded;
-                            cx.notify();
-                        }
-                    })),
-            );
         }
         if !run.complete(row) {
             content = content.child(div().p_2().text_sm().text_color(muted).child(
@@ -2285,91 +2769,8 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .border_t_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .border_b_1()
-                    .border_color(border)
-                    .gap_1()
-                    .px_2()
-                    .child(tabs)
-                    .child(div().text_xs().text_color(muted).flex_none().child(timing))
-                    .child(
-                        Button::new("open-kube-session-log")
-                            .small()
-                            .ghost()
-                            .label("Open session log")
-                            .tooltip(if run.log_path().is_some() {
-                                "Open the selected context’s transcript in Notepad"
-                            } else {
-                                "Available after this context returns results with recording enabled"
-                            })
-                            .disabled(run.log_path().is_none())
-                            .on_click(cx.listener(|workspace, _, window, cx| {
-                                if let Some(path) = workspace
-                                    .kubernetes_run
-                                    .as_ref()
-                                    .and_then(KubernetesRun::log_path)
-                                    && let Err(error) =
-                                        std::process::Command::new("notepad.exe").arg(path).spawn()
-                                {
-                                    drop(window.prompt(
-                                        PromptLevel::Warning,
-                                        "Could not open Kubernetes session log",
-                                        Some(&error.to_string()),
-                                        &["OK"],
-                                        cx,
-                                    ));
-                                }
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "{} · {}",
-                        run.plan.label(),
-                        run.plan.scope()
-                    )))
-                    .children(run.running().then(|| {
-                        Button::new("stop-kubernetes")
-                            .small()
-                            .ghost()
-                            .label("Stop")
-                            .on_click(cx.listener(|workspace, _, _, cx| {
-                                workspace.stop_kubernetes_checks(cx)
-                            }))
-                    }))
-                    .children((!run.running() && run.can_retry()).then(|| {
-                        Button::new("retry-kubernetes")
-                            .small()
-                            .ghost()
-                            .label(if finished == total {
-                                "Retry failed"
-                            } else {
-                                "Retry incomplete"
-                            })
-                            .on_click(cx.listener(|workspace, _, _, cx| {
-                                workspace.retry_kubernetes_checks(cx)
-                            }))
-                    })),
-            )
             .child(content)
             .child(footer)
-            .into_any_element()
     }
 
     fn kubernetes_picker(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2381,13 +2782,17 @@ impl Workspace {
             .kubernetes_run
             .as_ref()
             .is_some_and(KubernetesRun::running);
-        let targets = self.kubernetes_targets();
-        let can_run = !targets.is_empty() && !running;
         let contexts = self
             .kubernetes_contexts
             .as_ref()
             .and_then(|result| result.as_ref().ok());
         let total = contexts.map_or(0, Vec::len);
+        let selected_count = contexts
+            .into_iter()
+            .flatten()
+            .filter(|context| self.kubernetes_selected.contains(*context))
+            .count();
+        let can_run = selected_count > 0 && !running;
         let query = self
             .kubernetes_filter
             .as_ref()
@@ -2404,15 +2809,15 @@ impl Workspace {
             .iter()
             .filter(|(_, context)| self.kubernetes_selected.contains(*context))
             .count();
-        let hidden = targets.len() - selected_shown;
+        let hidden = selected_count - selected_shown;
         let clear_shown = !shown.is_empty() && selected_shown == shown.len();
         let selection_label = if hidden == 0 {
-            format!("Clusters · {}/{total}", targets.len())
+            format!("Clusters · {}/{total}", selected_count)
         } else {
-            format!("{} selected · {hidden} hidden", targets.len())
+            format!("{} selected · {hidden} hidden", selected_count)
         };
         let workspace = cx.entity().downgrade();
-        let controls = div()
+        let controls = workspace_smoke::track_kubernetes_settings(div(), cx)
             .flex()
             .items_center()
             .gap_1()
@@ -2427,31 +2832,110 @@ impl Workspace {
                         cx.listener(|workspace, _, _, cx| workspace.load_kubernetes_contexts(cx)),
                     ),
             )
+            .when_some(self.kubernetes_run.as_ref(), |controls, run| {
+                if run.rows.len() <= 1
+                    || self.kubernetes_view.layout == KubernetesResultLayout::Single
+                {
+                    return controls.children(
+                        run.rows
+                            .get(run.active)
+                            .filter(|row| {
+                                row.checks.as_ref().is_some_and(|checks| !checks.is_empty())
+                            })
+                            .map(|row| Self::kubernetes_output_toggle(row, run.active, false, cx)),
+                    );
+                }
+                let show = !run.rows.iter().any(|row| row.compare_output_expanded);
+                let label = if show {
+                    "Show all output"
+                } else {
+                    "Hide all output"
+                };
+                controls.child(
+                    Button::new("kube-toggle-all-output")
+                        .small()
+                        .ghost()
+                        .icon(Icon::default().path(if show {
+                            "icons/eye.svg"
+                        } else {
+                            "icons/eye-off.svg"
+                        }))
+                        .tooltip(label)
+                        .accessibility_label(label)
+                        .on_click(cx.listener(move |workspace, _, _, cx| {
+                            if let Some(run) = &mut workspace.kubernetes_run {
+                                for row in &mut run.rows {
+                                    row.compare_output_expanded = show;
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
             .child(
                 Button::new("kube-settings")
                     .small()
                     .ghost()
                     .icon(Icon::new(IconName::Settings))
                     .tooltip("Kubernetes settings")
-                    .disabled(running)
                     .dropdown_menu({
+                        let settings = workspace.clone();
+                        let layout = self.kubernetes_view.layout;
+                        let resize = self.kubernetes_view.resize_columns;
                         let change = workspace.clone();
                         let reset = workspace.clone();
                         let can_reset = !self.kubeconfig_files.is_empty();
                         move |mut menu, _, _| {
                             let change = change.clone();
                             let reset = reset.clone();
-                            menu = menu.item(PopupMenuItem::new("Choose kubectl.exe…").on_click(
-                                move |_, window, cx| {
-                                    let _ = change.update(cx, |workspace, cx| {
-                                        workspace.choose_kubectl(window, cx)
-                                    });
-                                },
-                            ));
+                            for (option, label) in [
+                                (KubernetesResultLayout::Single, "Single context"),
+                                (KubernetesResultLayout::SideBySide, "Side by side"),
+                                (KubernetesResultLayout::Grid, "Grid"),
+                            ] {
+                                let target = settings.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(label)
+                                        .checked(layout == option)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = target.update(cx, |workspace, cx| {
+                                                workspace.kubernetes_view.layout = option;
+                                                workspace.save_kubernetes_view(window, cx);
+                                            });
+                                        }),
+                                );
+                            }
+                            let target = settings.clone();
+                            menu = menu
+                                .item(
+                                    PopupMenuItem::new("Resize columns")
+                                        .checked(resize)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = target.update(cx, |workspace, cx| {
+                                                workspace.kubernetes_view.resize_columns =
+                                                    !workspace.kubernetes_view.resize_columns;
+                                                if !workspace.kubernetes_view.resize_columns {
+                                                    workspace.kubernetes_column_widths.clear();
+                                                }
+                                                workspace.save_kubernetes_view(window, cx);
+                                            });
+                                        }),
+                                )
+                                .separator();
+                            menu = menu.item(
+                                PopupMenuItem::new("Choose kubectl.exe…")
+                                    .disabled(running)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = change.update(cx, |workspace, cx| {
+                                            workspace.choose_kubectl(window, cx)
+                                        });
+                                    }),
+                            );
                             if can_reset {
                                 menu = menu.item(
-                                    PopupMenuItem::new("Reset kubeconfig files").on_click(
-                                        move |_, window, cx| {
+                                    PopupMenuItem::new("Reset kubeconfig files")
+                                        .disabled(running)
+                                        .on_click(move |_, window, cx| {
                                             let _ = reset.update(cx, |workspace, cx| {
                                                 workspace.set_kubeconfig_files(
                                                     Vec::new(),
@@ -2459,8 +2943,7 @@ impl Workspace {
                                                     cx,
                                                 )
                                             });
-                                        },
-                                    ),
+                                        }),
                                 );
                             }
                             menu
@@ -2493,19 +2976,24 @@ impl Workspace {
                 )
             }
             Some(Ok(contexts)) => {
+                let statuses: HashMap<_, _> = self
+                    .kubernetes_run
+                    .iter()
+                    .flat_map(|run| {
+                        run.rows.iter().filter(|row| run.complete(row)).map(|row| {
+                            (
+                                row.context.as_str(),
+                                kubernetes::Status::of(row.checks.as_deref()),
+                            )
+                        })
+                    })
+                    .collect();
                 for &(index, context) in &shown {
                     let selected = self.kubernetes_selected.contains(context);
-                    let status = self
-                        .kubernetes_run
-                        .as_ref()
-                        .and_then(|run| {
-                            run.rows
-                                .iter()
-                                .find(|row| row.context == *context && run.complete(row))
-                        })
-                        .map_or(kubernetes::Status::Pending, |row| {
-                            kubernetes::Status::of(row.checks.as_deref())
-                        });
+                    let status = statuses
+                        .get(context.as_str())
+                        .copied()
+                        .unwrap_or(kubernetes::Status::Pending);
                     let target = context.clone();
                     let terminal_context = context.clone();
                     list = list.child(
@@ -2759,13 +3247,8 @@ impl Workspace {
             .bg(panel.opacity(0.35))
             .child(presets)
             .children(self.kubernetes_input.as_ref().map(|input| {
-                let value = input.read(cx).value();
-                let validation =
-                    (!value.trim().is_empty()).then(|| kubernetes::custom_plan(&value));
-                let valid = validation.as_ref().is_some_and(Result::is_ok);
-                let suggestion = kubernetes::command_suggestion(&value);
-                let invalid =
-                    validation.as_ref().is_some_and(Result::is_err) || suggestion.is_some();
+                let invalid = self.kubernetes_invalid;
+                let suggestion = self.kubernetes_suggestion.clone();
                 let command_input = input.clone();
                 let field = div().flex_1().min_w_0().relative().child(
                     Input::new(input)
@@ -2802,17 +3285,6 @@ impl Workspace {
                     .min_w(px(180.))
                     .gap_1()
                     .child(field)
-                    .child(
-                        Button::new("run-kubernetes-command")
-                            .small()
-                            .primary()
-                            .label("Run")
-                            .tooltip("Run command (Ctrl+Enter)")
-                            .disabled(!can_run || !valid)
-                            .on_click(cx.listener(|workspace, _, _, cx| {
-                                workspace.run_kubernetes_command(cx)
-                            })),
-                    )
                     .flex_wrap()
                     .children(suggestion.map(|suggestion| {
                         div().w_full().child(
@@ -2837,6 +3309,54 @@ impl Workspace {
                     workspace.kubernetes_sidebar_width = (drag.width + event.event.position.x
                         - drag.start_x.get())
                     .clamp(min_width, max_width);
+                    cx.notify();
+                },
+            ))
+            .on_drag_move(cx.listener(
+                |workspace, event: &DragMoveEvent<KubernetesColumnDrag>, _, cx| {
+                    if workspace.kubernetes_view.layout != KubernetesResultLayout::SideBySide
+                        || !workspace.kubernetes_view.resize_columns
+                    {
+                        return;
+                    }
+                    let drag = event.drag(cx);
+                    let delta = event.event.position.x - drag.start_x.get();
+                    let Some(run) = &workspace.kubernetes_run else {
+                        return;
+                    };
+                    let Some(row) = run
+                        .rows
+                        .get(drag.index)
+                        .filter(|row| row.compare_output_expanded)
+                    else {
+                        return;
+                    };
+                    let widths = &mut workspace.kubernetes_column_widths;
+                    // Freeze the measured flex widths once so siblings never absorb the drag.
+                    let initial = match drag.initial_width.get() {
+                        Some(width) => width,
+                        None => {
+                            let bounds = workspace.kubernetes_column_bounds.borrow();
+                            let Some(column) = bounds.get(drag.index) else {
+                                return;
+                            };
+                            for (item, rect) in run.rows.iter().zip(bounds.iter()) {
+                                if item.compare_output_expanded {
+                                    widths.insert(item.context.clone(), rect.size.width);
+                                }
+                            }
+                            drag.initial_width.set(Some(column.size.width));
+                            column.size.width
+                        }
+                    };
+                    let Some(width) = widths.get_mut(&row.context) else {
+                        return;
+                    };
+                    let next = (initial + delta).max(MIN_KUBERNETES_COLUMN_WIDTH);
+                    if *width == next {
+                        return;
+                    }
+                    *width = next;
                     cx.notify();
                 },
             ))
@@ -3362,6 +3882,7 @@ impl Workspace {
                 .into_iter()
                 .map(|index| editor.fields[index].focus_handle(cx))
                 .collect();
+            fields.insert(0, self.profiles_folder_focus.clone());
             fields.push(editor.passphrase.focus_handle(cx));
             fields.push(self.profiles_advanced_focus.clone());
             if editor.advanced && editor.require_known_hosts {
@@ -3394,8 +3915,12 @@ impl Workspace {
         }
     }
 
-    fn edit_login(&mut self, editor: LoginEditor, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_login(&mut self, mut editor: LoginEditor, window: &mut Window, cx: &mut Context<Self>) {
         let focus = editor.fields[0].focus_handle(cx);
+        editor.folder = editor
+            .original_id()
+            .and_then(|id| self.saved_logins.folder_for(id))
+            .map(str::to_owned);
         self.login_editor = Some(editor);
         self.login_status = None;
         window.on_next_frame(move |window, cx| focus.focus(window, cx));
@@ -3421,7 +3946,7 @@ impl Workspace {
     ) -> AnyElement {
         let profile = profile.clone();
         let open = profile.clone();
-        let mut row = connections_smoke::track(div(), "login actions", 1, cx)
+        let mut row = connections_smoke::track(div(), "connection actions", 1, cx)
             .flex()
             .items_center()
             .gap_1()
@@ -3496,7 +4021,9 @@ impl Workspace {
                                                     PopupMenuItem::new(
                                                         folder
                                                             .as_deref()
-                                                            .unwrap_or("Default group")
+                                                            .unwrap_or(
+                                                                ProfileFolder::Default.label(),
+                                                            )
                                                             .to_owned(),
                                                     )
                                                     .checked(selected)
@@ -3642,21 +4169,123 @@ impl Workspace {
         .detach();
     }
 
+    fn connection_folder_eye(&self, name: &str, label: bool, cx: &mut Context<Self>) -> Div {
+        let builtin = name == ProfileFolder::Default.label();
+        let hidden = if builtin {
+            self.hide_empty_default_folder
+        } else {
+            self.saved_logins.hides_empty_folder(name)
+        };
+        let action = if hidden {
+            format!("Show {name} when empty")
+        } else {
+            format!("Hide {name} when empty")
+        };
+        let name = SharedString::from(name.to_owned());
+        let folder_name = name.clone();
+        let button = Button::new(SharedString::from(format!("empty-visibility-{name}")))
+            .xsmall()
+            .ghost()
+            .icon(Icon::default().path(if hidden {
+                "icons/eye-off.svg"
+            } else {
+                "icons/eye.svg"
+            }))
+            .when(label, |button| button.label(name))
+            .tooltip(action.clone())
+            .accessibility_label(action)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let saved = if builtin {
+                    let saved =
+                        view.default_folder_visibility_path
+                            .as_deref()
+                            .map_or(Ok(()), |path| {
+                                if let Some(parent) = path.parent() {
+                                    std::fs::create_dir_all(parent)?;
+                                }
+                                write_json(path, &!hidden)
+                            });
+                    if saved.is_ok() {
+                        view.hide_empty_default_folder = !hidden;
+                    }
+                    saved
+                } else {
+                    view.saved_logins
+                        .set_hide_empty_folder(folder_name.as_ref(), !hidden)
+                };
+                match saved {
+                    Ok(()) => view.login_status = None,
+                    Err(error) => {
+                        view.login_status =
+                            Some(format!("Could not save folder visibility: {error:#}").into());
+                    }
+                }
+                cx.notify();
+            }));
+        let container = if builtin {
+            connections_smoke::track(div(), "Default visibility", 0, cx)
+        } else {
+            connections_smoke::track(div(), "custom folder visibility", 0, cx)
+        };
+        container.child(button)
+    }
+
+    fn login_folder_picker(&self, editor: &LoginEditor, cx: &mut Context<Self>) -> Div {
+        let default = ProfileFolder::Default.label();
+        let selected = editor.folder.clone();
+        let folders = self.saved_logins.folders.clone();
+        let workspace = cx.entity().downgrade();
+        let button = Button::new("login-destination-folder")
+            .small()
+            .track_focus(&self.profiles_folder_focus)
+            .icon(Icon::new(IconName::ChevronDown))
+            .label(selected.as_deref().unwrap_or(default).to_owned())
+            .accessibility_label("Save login to folder")
+            .dropdown_menu(move |mut menu, _, _| {
+                for folder in std::iter::once(None).chain(folders.iter().cloned().map(Some)) {
+                    let target = workspace.clone();
+                    let label = folder.as_deref().unwrap_or(default).to_owned();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(folder == selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = target.update(cx, |view, cx| {
+                                    if let Some(editor) = &mut view.login_editor {
+                                        editor.folder = folder.clone();
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+        connections_smoke::track(div(), "save destination", 1, cx)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(div().text_sm().child("Save to folder"))
+            .child(button)
+    }
+
     #[inline(never)]
     fn profile_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut footer = None;
         let mut drawer = div()
             .id("profile-dialog-content")
             .flex()
             .flex_col()
             .min_h_0()
             .overflow_y_scroll()
-            .gap_1()
-            .p_2();
+            .gap_2()
+            .p_3();
         if self.login_editor.is_none() {
             let workspace = cx.entity().downgrade();
             drawer = drawer.child(
-                div()
+                connections_smoke::track(div(), "add connection", 1, cx)
                     .flex()
+                    .items_center()
                     .justify_between()
                     .gap_1()
                     .child(
@@ -3679,7 +4308,8 @@ impl Workspace {
                             .label("Add connection")
                             .disabled(!self.logins_writable)
                             .dropdown_menu(move |mut menu, _, _| {
-                                for (label, ec2) in [("SSH login", false), ("EC2 SSH login", true)]
+                                for (label, ec2) in
+                                    [("Add SSH login", false), ("Add EC2 login", true)]
                                 {
                                     let target = workspace.clone();
                                     menu = menu.item(
@@ -3741,15 +4371,9 @@ impl Workspace {
                                     let reserved = ProfileFolder::ALL
                                         .iter()
                                         .any(|folder| folder.label().eq_ignore_ascii_case(name))
-                                        || [
-                                            "Kubernetes",
-                                            "Split right",
-                                            "Split down",
-                                            "Open tabs",
-                                            "Default group",
-                                        ]
-                                        .iter()
-                                        .any(|label| label.eq_ignore_ascii_case(name));
+                                        || ["Kubernetes", "Split right", "Split down", "Open tabs"]
+                                            .iter()
+                                            .any(|label| label.eq_ignore_ascii_case(name));
                                     let result = if reserved {
                                         Err(anyhow::anyhow!(
                                             "Choose a name different from a built-in group"
@@ -3819,6 +4443,7 @@ impl Workspace {
             drawer = drawer.child(div().text_sm().child(status.clone()));
         }
         if let Some(editor) = &self.login_editor {
+            drawer = drawer.child(self.login_folder_picker(editor, cx));
             if editor.ec2 {
                 drawer = drawer.child(self.ec2_key_form(editor, cx));
             } else {
@@ -3950,38 +4575,63 @@ impl Workspace {
                         );
                 }
             }
-            drawer = drawer
-                .child(
-                    Button::new("save-ssh-login")
-                        .track_focus(&self.profiles_save_focus)
-                        .label("Save login")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            let Some(editor) = &view.login_editor else {
-                                return;
-                            };
-                            match editor.save(&mut view.saved_logins, cx) {
-                                Ok(()) => {
-                                    view.login_editor = None;
-                                    view.profiles_focus.focus(window, cx);
-                                    view.login_status = Some("SSH login saved".into());
+            footer = Some(
+                connections_smoke::track(div(), "save login", 1, cx)
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("cancel-ssh-login")
+                            .track_focus(&self.profiles_cancel_focus)
+                            .small()
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.login_editor = None;
+                                view.profiles_focus.focus(window, cx);
+                                view.login_status = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("save-ssh-login")
+                            .track_focus(&self.profiles_save_focus)
+                            .small()
+                            .primary()
+                            .label(if editor.ec2 || editor.iam {
+                                "Save EC2 login"
+                            } else {
+                                "Save SSH login"
+                            })
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                let Some(editor) = &view.login_editor else {
+                                    return;
+                                };
+                                match editor.save(&mut view.saved_logins, cx) {
+                                    Ok(()) => {
+                                        let status = if editor.ec2 || editor.iam {
+                                            "EC2 login saved"
+                                        } else {
+                                            "SSH login saved"
+                                        };
+                                        view.login_editor = None;
+                                        view.profiles_focus.focus(window, cx);
+                                        view.login_status = Some(status.into());
+                                    }
+                                    Err(error) => {
+                                        view.login_status = Some(format!("{error:#}").into())
+                                    }
                                 }
-                                Err(error) => view.login_status = Some(format!("{error:#}").into()),
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("cancel-ssh-login")
-                        .track_focus(&self.profiles_cancel_focus)
-                        .ghost()
-                        .label("Cancel")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.login_editor = None;
-                            view.profiles_focus.focus(window, cx);
-                            view.login_status = None;
-                            cx.notify();
-                        })),
-                );
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
         if self.login_editor.is_none() {
             let connections = self
@@ -3996,17 +4646,44 @@ impl Workspace {
                         .iter()
                         .map(|profile| (true, profile)),
                 );
-            let connections = grouped_profiles(connections, &self.saved_logins);
+            let connections = grouped_profiles(
+                connections,
+                &self.saved_logins,
+                self.hide_empty_default_folder,
+            );
             if let Some(probe) = cx.try_global::<connections_smoke::Probe>() {
                 probe.record_connections(&connections);
             }
+            if connections.is_empty() {
+                drawer = drawer.child(
+                    div()
+                        .py_1()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("No saved connections"),
+                );
+            }
+            let hidden = self
+                .hide_empty_default_folder
+                .then(|| ProfileFolder::Default.label().to_owned())
+                .into_iter()
+                .chain(
+                    self.saved_logins
+                        .folders
+                        .iter()
+                        .filter(|name| self.saved_logins.hides_empty_folder(name))
+                        .cloned(),
+                )
+                .filter(|hidden| !connections.iter().any(|(name, _)| name == hidden))
+                .collect::<Vec<_>>();
             for (folder, rows) in connections {
                 let collapsed = self.collapsed_connection_folders.contains(&folder);
                 let custom = self.saved_logins.folders.contains(&folder);
+                let builtin = folder == ProfileFolder::Default.label();
                 let toggle = folder.clone();
                 let actions = cx.entity().downgrade();
                 let header = if custom {
-                    connections_smoke::track(div(), "folder actions", 2, cx)
+                    connections_smoke::track(div(), "folder actions", 3, cx)
                 } else {
                     div()
                 };
@@ -4015,7 +4692,6 @@ impl Workspace {
                     .w_full()
                     .items_center()
                     .gap_1()
-                    .px_1()
                     .rounded_md()
                     .bg(cx.theme().muted.opacity(0.55))
                     .child(
@@ -4048,6 +4724,10 @@ impl Workspace {
                             .text_color(cx.theme().muted_foreground)
                             .child(rows.len().to_string()),
                     )
+                    .when(custom || builtin, |header| {
+                        header.child(self.connection_folder_eye(&folder, false, cx))
+                    })
+                    .when(builtin, |header| header.child(div().size_5()))
                     .when(custom, |header| {
                         header.child(
                             Button::new(SharedString::from(format!(
@@ -4103,7 +4783,7 @@ impl Workspace {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .pl_2()
+                                    .px_2()
                                     .gap_1()
                                     .when(rows.is_empty(), |body| {
                                         body.child(
@@ -4119,6 +4799,15 @@ impl Workspace {
                             )
                         });
                 drawer = drawer.child(section);
+            }
+            if !hidden.is_empty() {
+                drawer = drawer.child(
+                    div().flex().items_center().gap_1().flex_wrap().children(
+                        hidden
+                            .into_iter()
+                            .map(|folder| self.connection_folder_eye(&folder, true, cx)),
+                    ),
+                );
             }
             if self.layout_path.is_some() {
                 drawer = drawer.child(
@@ -4136,15 +4825,15 @@ impl Workspace {
             .items_center()
             .justify_between()
             .flex_none()
-            .px_2()
-            .py_1()
+            .px_3()
+            .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
-                if self.login_editor.is_some() {
-                    "SSH connection"
-                } else {
-                    "Connections"
+                match &self.login_editor {
+                    Some(editor) if editor.ec2 || editor.iam => "EC2 login",
+                    Some(_) => "SSH login",
+                    None => "Connections",
                 },
             ))
             .child(
@@ -4206,7 +4895,8 @@ impl Workspace {
                     .border_color(cx.theme().border)
                     .bg(cx.theme().popover)
                     .child(header)
-                    .child(drawer),
+                    .child(drawer)
+                    .children(footer),
             )
             .into_any_element()
     }
@@ -4342,6 +5032,22 @@ fn main() {
             (Vec::new(), None)
         })
     };
+    let kubernetes_view_path = if smoke || workspace_smoke {
+        None
+    } else {
+        preference_path("kubernetes-view.json")
+            .inspect_err(|error| eprintln!("Kubernetes view settings unavailable: {error}"))
+            .ok()
+    };
+    let kubernetes_view: KubernetesView = kubernetes_view_path
+        .as_deref()
+        .map(read_json)
+        .transpose()
+        .unwrap_or_else(|error| {
+            eprintln!("Could not read Kubernetes view settings: {error}");
+            None
+        })
+        .unwrap_or_default();
     let kubeconfig_files: Vec<String> = if smoke || workspace_smoke {
         Vec::new()
     } else {
@@ -4418,6 +5124,14 @@ fn main() {
         .as_deref()
         .and_then(|path| read_json(path).ok())
         .unwrap_or_default();
+    let default_folder_visibility_path = if smoke || workspace_smoke {
+        None
+    } else {
+        preference_path("hide-empty-default-folder.json").ok()
+    };
+    let hide_empty_default_folder = default_folder_visibility_path
+        .as_deref()
+        .is_some_and(load_default_folder_visibility);
     gpui_kit::application()
         .with_assets(appearance::Assets)
         .run(move |cx| {
@@ -4491,7 +5205,11 @@ fn main() {
             if smoke || workspace_smoke {
                 let timeout = cx
                     .background_executor()
-                    .timer(std::time::Duration::from_secs(12));
+                    .timer(std::time::Duration::from_secs(if workspace_smoke {
+                        24
+                    } else {
+                        12
+                    }));
                 cx.spawn(async move |cx| {
                     timeout.await;
                     eprintln!("GPUI smoke check timed out");
@@ -4568,9 +5286,15 @@ fn main() {
                     kubeconfig: kubeconfig.clone(),
                     kubernetes_selected: HashSet::new(),
                     kubernetes_input: None,
+                    kubernetes_invalid: false,
+                    kubernetes_suggestion: None,
                     _kubernetes_command_keys: None,
                     kubernetes_filter: None,
                     kubernetes_sidebar_width: px(260.),
+                    kubernetes_view,
+                    kubernetes_view_path: kubernetes_view_path.clone(),
+                    kubernetes_column_widths: HashMap::new(),
+                    kubernetes_column_bounds: Rc::default(),
                     kubernetes_custom_presets: kubernetes_custom_presets.clone(),
                     kubernetes_preset_path: kubernetes_preset_path.clone(),
                     kubernetes_run: None,
@@ -4590,11 +5314,14 @@ fn main() {
                     recent_profiles_path,
                     config_status,
                     profiles_open: false,
+                    hide_empty_default_folder,
+                    default_folder_visibility_path,
                     collapsed_connection_folders: HashSet::new(),
                     connection_folder_input: None,
                     profiles_focus: cx.focus_handle(),
                     _profiles_keys: None,
                     profiles_advanced_focus: cx.focus_handle().tab_stop(true),
+                    profiles_folder_focus: cx.focus_handle().tab_stop(true),
                     profiles_save_focus: cx.focus_handle().tab_stop(true),
                     profiles_cancel_focus: cx.focus_handle().tab_stop(true),
                     saved_logins,
