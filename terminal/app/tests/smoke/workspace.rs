@@ -21,6 +21,117 @@ impl TabFireProbe {
     }
 }
 
+#[derive(Default)]
+struct KubernetesCompareProbe {
+    settings: Cell<Option<Point<Pixels>>>,
+    grid_rows: RefCell<Vec<Bounds<Pixels>>>,
+    grid_columns: RefCell<HashMap<usize, usize>>,
+    context_output: Cell<Option<Point<Pixels>>>,
+    output_eye: Cell<Option<Point<Pixels>>>,
+    command_submissions: Cell<usize>,
+    run_bar: Cell<bool>,
+}
+
+pub(super) fn record_kubernetes_command_submission(cx: &App) {
+    if let Some(probe) = cx.try_global::<KubernetesCompareProbe>() {
+        probe
+            .command_submissions
+            .set(probe.command_submissions.get() + 1);
+    }
+}
+
+pub(super) fn track_kubernetes_grid_rows(element: Div, cx: &App) -> Div {
+    if !cx.has_global::<KubernetesCompareProbe>() {
+        return element;
+    }
+    element.on_children_prepainted(|bounds, _, cx| {
+        cx.global::<KubernetesCompareProbe>()
+            .grid_rows
+            .replace(bounds);
+    })
+}
+
+pub(super) fn track_kubernetes_grid_row(element: Div, cx: &App, row: usize) -> Div {
+    if !cx.has_global::<KubernetesCompareProbe>() {
+        return element;
+    }
+    element.on_children_prepainted(move |bounds, _, cx| {
+        cx.global::<KubernetesCompareProbe>()
+            .grid_columns
+            .borrow_mut()
+            .insert(row, bounds.len());
+    })
+}
+
+pub(super) fn track_kubernetes_output_toggle(element: Div, cx: &App, index: usize) -> Div {
+    if index != 0 || !cx.has_global::<KubernetesCompareProbe>() {
+        return element;
+    }
+    element.on_children_prepainted(|bounds, _, cx| {
+        cx.global::<KubernetesCompareProbe>()
+            .context_output
+            .set(bounds.first().map(Bounds::center));
+    })
+}
+
+impl Global for KubernetesCompareProbe {}
+
+pub(super) fn track_kubernetes_settings(element: Div, cx: &App) -> Div {
+    if !cx.has_global::<KubernetesCompareProbe>() {
+        return element;
+    }
+    element.on_children_prepainted(|bounds, _, cx| {
+        let probe = cx.global::<KubernetesCompareProbe>();
+        probe.settings.set(bounds.last().map(Bounds::center));
+        probe
+            .output_eye
+            .set((bounds.len() == 3).then(|| bounds[1].center()));
+    })
+}
+
+pub(super) fn track_kubernetes_run_bar(element: Div, cx: &App) -> Div {
+    if !cx.has_global::<KubernetesCompareProbe>() {
+        return element;
+    }
+    element.on_children_prepainted(|bounds, _, cx| {
+        cx.global::<KubernetesCompareProbe>()
+            .run_bar
+            .set(bounds.len() == 2 && bounds.iter().all(|b| b.size.height > px(0.)));
+    })
+}
+
+// GPUI runs next-frame callbacks before layout. The second callback observes
+// the first frame's painted controls, including their updated hit targets.
+pub(super) async fn painted(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    let (done, ready) = async_channel::bounded(1);
+    cx.update(|window, _| {
+        window.on_next_frame(move |window, _| {
+            window.refresh();
+            window.on_next_frame(move |_, _| {
+                let _ = done.try_send(());
+            });
+        });
+    })?;
+    ready.recv().await?;
+    Ok(())
+}
+
+async fn choose_kubernetes_setting(
+    cx: &mut AsyncWindowContext,
+    keys: &[&'static str],
+) -> anyhow::Result<()> {
+    cx.update(|window, cx| {
+        let gear = cx
+            .global::<KubernetesCompareProbe>()
+            .settings
+            .get()
+            .ok_or_else(|| anyhow::anyhow!("Kubernetes settings gear did not render"))?;
+        click_kubernetes_control(gear, window, cx);
+        Ok::<_, anyhow::Error>(())
+    })??;
+    connections_smoke::press(cx, keys).await
+}
+
 pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
                         let outcome = test_workspace.update(cx, |workspace, cx| {
@@ -105,27 +216,29 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                         cx.quit();
                                         return;
                                     }
+                                    cx.set_global(KubernetesCompareProbe::default());
                                     test_workspace.update(cx, |workspace, cx| {
                                         let tab = workspace.kubernetes_tab(window, cx);
                                         workspace.tabs.push(tab);
                                         workspace.select_tab(workspace.tabs.len() - 1, window, cx);
                                         workspace.kubernetes_load = None;
-                                        workspace.kubernetes_contexts = Some(Ok(vec!["fixture".into()]));
-                                        workspace.kubernetes_selected.insert("fixture".into());
+                                        let contexts = ["fixture-a", "fixture-b", "fixture-c", "fixture-d"];
+                                        workspace.kubernetes_contexts = Some(Ok(contexts.map(str::to_owned).into()));
+                                        workspace.kubernetes_selected.extend(contexts.map(str::to_owned));
                                         workspace.kubernetes_run = Some(KubernetesRun {
                                             plan: kubernetes::RunPlan::Preset(kubernetes::Preset::Pods),
                                             active: 0,
                                             started: Instant::now(),
                                             elapsed: Some(Duration::from_millis(100)),
                                             log: None,
-                                            rows: vec![KubernetesRunRow {
-                                                context: "fixture".into(),
+                                            rows: contexts.map(|context| KubernetesRunRow {
+                                                context: context.into(),
                                                 checks: Some(vec![kubernetes::CheckResult {
                                                     index: 0,
                                                     label: "Pod issues",
                                                     command: "kubectl get pods -A -o json".into(),
                                                     summary: "1/1 pods need attention".into(),
-                                                    output: "NAME          STATUS\nfixture-pod   CrashLoopBackOff\n".into(),
+                                                    output: format!("NAME          STATUS\n{context}-pod   CrashLoopBackOff\n").into(),
                                                     failed: false,
                                                     issues: true,
                                                     pods: Some(vec![kubernetes::PodRow {
@@ -138,8 +251,9 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
                                                         state: kubernetes::Status::Failed,
                                                     }]),
                                                 }]),
-                                                expanded: true,
-                                            }],
+                                                single_output_expanded: true,
+                                                compare_output_expanded: false,
+                                            }).into(),
                                         });
                                         cx.notify();
                                     });
@@ -193,22 +307,400 @@ fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Win
         let input = workspace.read(cx).kubernetes_input.clone().unwrap();
         input.update(cx, |input, cx| input.set_value("get podss", window, cx));
         input.focus_handle(cx).focus(window, cx);
-        window.dispatch_event(
+        // Exercise command submission without starting a process or touching a real kubeconfig.
+        let selected =
+            workspace.update(cx, |view, _| std::mem::take(&mut view.kubernetes_selected));
+        let key = |name| {
             PlatformInput::KeyDown(KeyDownEvent {
-                keystroke: Keystroke::parse("tab").expect("smoke keystroke"),
+                keystroke: Keystroke::parse(name).expect("smoke keystroke"),
                 is_held: false,
                 prefer_character_input: false,
+            })
+        };
+        window.dispatch_event(key("enter"), cx);
+        let workspace = workspace.clone();
+        window.on_next_frame(move |window, cx| {
+            let rejected_typo = cx
+                .global::<KubernetesCompareProbe>()
+                .command_submissions
+                .get()
+                == 0;
+            window.dispatch_event(key("tab"), cx);
+            if input.read(cx).value().as_str() != "get pods" {
+                eprintln!("GPUI Kubernetes command suggestion was not accepted with Tab");
+                cx.quit();
+                return;
+            }
+            println!("GPUI Kubernetes command suggestion accepted with Tab");
+            window.dispatch_event(key("enter"), cx);
+            window.on_next_frame(move |window, cx| {
+                workspace.update(cx, |view, cx| {
+                    view.kubernetes_selected = selected;
+                    cx.notify();
+                });
+                if !rejected_typo
+                    || cx
+                        .global::<KubernetesCompareProbe>()
+                        .command_submissions
+                        .get()
+                        != 1
+                {
+                    eprintln!("GPUI Kubernetes Enter did not submit exactly one valid command");
+                    cx.quit();
+                    return;
+                }
+                println!("GPUI Kubernetes Enter submitted the corrected command");
+                check_kubernetes_compare(workspace, window, cx);
+            });
+        });
+    }
+}
+
+fn check_kubernetes_compare(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            match verify_kubernetes_comparison(&workspace, cx).await {
+                Ok(()) => cx.update(|window, cx| {
+                    println!("GPUI Kubernetes checked a 2×2 grid, six side-by-side contexts, resizing, and horizontal collapse");
+                    check_tab_fire(workspace, window, cx);
+                }),
+                Err(error) => cx.update(|_, cx| {
+                    eprintln!("GPUI Kubernetes compare layout failed: {error:#}");
+                    cx.quit();
+                }),
+            }
+        })
+        .detach_and_log_err(cx);
+}
+
+async fn verify_kubernetes_comparison(
+    workspace: &Entity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    // Exercise horizontal overflow even on desktops wider than the CI runner.
+    let original = cx.update(|window, _| {
+        let original = window.viewport_size();
+        if original.width > px(976.) {
+            window.resize(size(px(976.), original.height));
+        }
+        original
+    })?;
+    let fixture = tempfile::tempdir()?;
+    let path = fixture.path().join("kubernetes-view.json");
+    cx.update(|_, cx| {
+        workspace.update(cx, |view, _| view.kubernetes_view_path = Some(path.clone()))
+    })?;
+    painted(cx).await?;
+    cx.update(|_, cx| {
+        let bar = &cx.global::<KubernetesCompareProbe>().run_bar;
+        anyhow::ensure!(bar.replace(false), "Preset result bar missing");
+        let plan = kubernetes::custom_plan("get pods")?;
+        workspace.update(cx, |view, cx| {
+            let run = view.kubernetes_run.as_mut().unwrap();
+            run.plan = plan;
+            run.rows[0].checks.as_mut().unwrap()[0].failed = true;
+            cx.notify();
+        });
+        Ok::<_, anyhow::Error>(())
+    })??;
+    painted(cx).await?;
+    cx.update(|_, cx| {
+        anyhow::ensure!(
+            cx.global::<KubernetesCompareProbe>().run_bar.get()
+                && workspace
+                    .read(cx)
+                    .kubernetes_run
+                    .as_ref()
+                    .unwrap()
+                    .can_retry(),
+            "Custom command retry bar missing"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    for expanded in [false, true] {
+        cx.update(|window, cx| {
+            let eye = cx
+                .global::<KubernetesCompareProbe>()
+                .output_eye
+                .get()
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Single context output eye missing beside settings")
+                })?;
+            click_kubernetes_control(eye, window, cx);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        painted(cx).await?;
+        cx.update(|_, cx| {
+            let run = workspace.read(cx).kubernetes_run.as_ref().unwrap();
+            anyhow::ensure!(
+                run.rows
+                    .iter()
+                    .enumerate()
+                    .all(
+                        |(i, row)| row.single_output_expanded == (i != run.active || expanded)
+                            && !row.compare_output_expanded
+                    ),
+                "Single context eye must toggle only the active output"
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+    }
+    choose_kubernetes_setting(cx, &["down", "down", "enter"]).await?;
+    painted(cx).await?;
+    cx.update(|window, cx| {
+        let view = workspace.read(cx);
+        let columns = view.kubernetes_column_bounds.borrow();
+        anyhow::ensure!(
+            view.kubernetes_run.as_ref().unwrap().rows.iter().all(|row| {
+                row.single_output_expanded && !row.compare_output_expanded
+            }),
+            "Side by side should begin with all four outputs collapsed independently of the single-context view"
+        );
+        anyhow::ensure!(
+            columns.len() == 4
+                && columns.iter().all(|column| (column.size.width - COLLAPSED_KUBERNETES_COLUMN_WIDTH).abs() <= px(1.)
+                    && column.size.height > px(0.))
+                && columns
+                    .windows(2)
+                    .all(|pair| pair[1].left() >= pair[0].right() - px(1.)),
+            "Expected four adjacent context boxes, got {columns:?}"
+        );
+        let position = cx.global::<KubernetesCompareProbe>().context_output.get()
+            .ok_or_else(|| anyhow::anyhow!("Context output chevron did not render"))?;
+        drop(columns);
+        click_kubernetes_control(position, window, cx);
+        Ok::<_, anyhow::Error>(())
+    })??;
+    painted(cx).await?;
+    cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        let columns = view.kubernetes_column_bounds.borrow();
+        let first = columns[0];
+        anyhow::ensure!(
+            first.size.width > COLLAPSED_KUBERNETES_COLUMN_WIDTH
+                && columns[1..].iter().all(|column| (column.size.width
+                    - COLLAPSED_KUBERNETES_COLUMN_WIDTH)
+                    .abs()
+                    <= px(1.)),
+            "Opening the first context did not widen just its card: expanded={}, bounds={columns:?}", view.kubernetes_run.as_ref().unwrap().rows[0].compare_output_expanded
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    let before_drag = cx.update(|window, cx| {
+        anyhow::ensure!(
+            workspace.read(cx).kubernetes_view.resize_columns,
+            "Resize columns should be enabled by default"
+        );
+        let first = workspace.read(cx).kubernetes_column_bounds.borrow()[0];
+        drag_first_column(first, window, cx);
+        Ok::<_, anyhow::Error>(first.size.width)
+    })??;
+    painted(cx).await?;
+    cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        let columns = view.kubernetes_column_bounds.borrow();
+        anyhow::ensure!(
+            columns[0].size.width >= before_drag + px(40.),
+            "Dragging the comparison divider changed column width from {before_drag:?} to {:?} with {} stored widths",
+            columns[0].size.width,
+            view.kubernetes_column_widths.len()
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    choose_kubernetes_setting(cx, &["down", "down", "down", "down", "enter"]).await?;
+    painted(cx).await?;
+    let saved: KubernetesView = read_json(&path)?;
+    anyhow::ensure!(
+        saved.layout == KubernetesResultLayout::SideBySide && !saved.resize_columns,
+        "Kubernetes view preferences did not survive reload"
+    );
+    cx.update(|window, cx| {
+        let view = workspace.read(cx);
+        let columns = view.kubernetes_column_bounds.borrow();
+        println!("GPUI comparison at {:?}: automatic width {before_drag:?}, restored {:?}", window.viewport_size().width, columns[0].size.width);
+        anyhow::ensure!(
+            !view.kubernetes_view.resize_columns
+                && view.kubernetes_column_widths.is_empty()
+                && (columns[0].size.width - before_drag).abs() <= px(1.),
+            "Automatic width reset failed: before_drag={before_drag:?}, columns={columns:?}, stored={:?}",view.kubernetes_column_widths
+        );
+        drop(columns);
+        let position = cx
+            .global::<KubernetesCompareProbe>()
+            .context_output
+            .get()
+            .ok_or_else(|| anyhow::anyhow!("Context output chevron did not render"))?;
+        click_kubernetes_control(position, window, cx);
+        Ok::<_, anyhow::Error>(())
+    })??;
+    let expanded = |cx: &App| {
+        workspace
+            .read(cx)
+            .kubernetes_run
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|row| row.compare_output_expanded)
+            .collect::<Vec<_>>()
+    };
+    for expected in [[false; 4], [true; 4]] {
+        if expected[0] {
+            painted(cx).await?;
+            choose_kubernetes_setting(cx, &["down", "down", "down", "down", "enter"]).await?;
+            painted(cx).await?;
+            let before = cx.update(|window, cx| {
+                let columns = workspace.read(cx).kubernetes_column_bounds.borrow().clone();
+                drag_first_column(columns[0], window, cx);
+                columns
+            })?;
+            painted(cx).await?;
+            cx.update(|_, cx| {
+                let columns = workspace.read(cx).kubernetes_column_bounds.borrow();
+                anyhow::ensure!(
+                    columns.len() == 4
+                        && columns[0].size.width >= before[0].size.width + px(40.)
+                        && columns[1..]
+                            .iter()
+                            .zip(&before[1..])
+                            .all(|(a, b)| (a.size.width - b.size.width).abs() <= px(1.)),
+                    "Resizing with all outputs open must preserve the other widths"
+                );
+                Ok::<_, anyhow::Error>(())
+            })??;
+        }
+        painted(cx).await?;
+        cx.update(|window, cx| {
+            anyhow::ensure!(
+                expanded(cx) == expected,
+                "Unexpected visibility for the four context outputs"
+            );
+            let position = cx
+                .global::<KubernetesCompareProbe>()
+                .output_eye
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("All output button did not render"))?;
+            click_kubernetes_control(position, window, cx);
+            Ok::<_, anyhow::Error>(())
+        })??;
+    }
+    painted(cx).await?;
+    anyhow::ensure!(
+        cx.update(|_, cx| expanded(cx))? == [false; 4],
+        "Hide all output did not collapse all four outputs"
+    );
+    choose_kubernetes_setting(cx, &["down", "down", "down", "enter"]).await?;
+    painted(cx).await?;
+    let saved: KubernetesView = read_json(&path)?;
+    anyhow::ensure!(
+        saved.layout == KubernetesResultLayout::Grid && saved.resize_columns,
+        "Grid and resizing preferences did not survive reload"
+    );
+    cx.update(|_, cx| {
+        let probe = cx.global::<KubernetesCompareProbe>();
+        anyhow::ensure!(
+            probe.grid_rows.borrow().len() == 2
+                && (0..2).all(|row| probe.grid_columns.borrow().get(&row) == Some(&2)),
+            "Four contexts did not render in a 2×2 grid"
+        );
+        workspace.update(cx, |view, cx| {
+            let run = view.kubernetes_run.as_mut().unwrap();
+            run.rows
+                .extend(["fixture-e", "fixture-f"].map(|context| KubernetesRunRow {
+                    context: context.into(),
+                    checks: None,
+                    single_output_expanded: false,
+                    compare_output_expanded: false,
+                }));
+            cx.notify();
+        });
+        Ok::<_, anyhow::Error>(())
+    })??;
+    painted(cx).await?;
+    cx.update(|_, cx| {
+        let probe = cx.global::<KubernetesCompareProbe>();
+        anyhow::ensure!(
+            probe.grid_rows.borrow().len() == 3
+                && (0..3).all(|row| probe.grid_columns.borrow().get(&row) == Some(&2)),
+            "Six contexts did not wrap to three grid rows"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    choose_kubernetes_setting(cx, &["down", "down", "enter"]).await?;
+    painted(cx).await?;
+    cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        let columns = view.kubernetes_column_bounds.borrow();
+        anyhow::ensure!(
+            columns.len() == 6
+                && columns
+                    .windows(2)
+                    .all(|pair| pair[1].left() >= pair[0].right() - px(1.)),
+            "Six contexts did not render in one row"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    if original.width > px(976.) {
+        cx.update(|window, _| window.resize(original))?;
+        painted(cx).await?;
+    }
+    Ok(())
+}
+
+fn drag_first_column(first: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let position = point(first.right() - px(2.), first.top() + px(12.));
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    for delta in [12., 32., 72., 112.] {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(position.x + px(delta), position.y),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
             }),
             cx,
         );
-        if input.read(cx).value().as_str() != "get pods" {
-            eprintln!("GPUI Kubernetes command suggestion was not accepted with Tab");
-            cx.quit();
-            return;
-        }
-        println!("GPUI Kubernetes command suggestion accepted with Tab");
-        check_tab_fire(workspace.clone(), window, cx);
     }
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: point(position.x + px(112.), position.y),
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+fn click_kubernetes_control(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
 }
 
 fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
@@ -216,9 +708,23 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
     window.refresh();
     window
         .spawn(cx, async move |cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(400))
-                .await;
+            // Observe the animation's own paints without requesting frames that
+            // would mask a stalled animation. A background window paints once.
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                if cx.update(|window, cx| {
+                    let probe = cx.global::<TabFireProbe>();
+                    probe.painted.get()
+                        && (!window.is_window_active()
+                            || cx.reduce_motion()
+                            || probe.advanced.get())
+                })? {
+                    break;
+                }
+            }
             cx.update(|window, cx| {
                 let probe = cx.global::<TabFireProbe>();
                 if !probe.painted.get() {

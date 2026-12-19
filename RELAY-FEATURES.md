@@ -4,7 +4,7 @@ Relay is a native Windows terminal for local shells, remote connections, and Kub
 
 ## Tabs and panes
 
-- Click **+** to open the default profile. Use **▼** to browse **Local shells**, **SSH connections**, **EC2 connections**, and **Kubernetes**. **Open tabs** lets you switch between tabs, and you can drag tabs to reorder them.
+- Click **+** to open the default profile. Use **▼** to browse **Local shells**, your **Default** and custom connection folders, and **Kubernetes**. **Open tabs** lets you switch between tabs, and you can drag tabs to reorder them.
 - Click the pane you want to split, then use **Split right** or **Split down** beside the gear. Use the corresponding submenu under **▼** to choose the new pane’s profile.
 - For a 2×2 grid, split right once. Click the left pane and split down, then click the right pane and split down.
 - Click **×** in the pane’s status bar to close it. Closing the last pane closes its tab. If the session exits or fails to start, use **Reconnect** to open a fresh session with the same profile.
@@ -46,16 +46,18 @@ Double-click a word or filename to select it, or drag to select a range. Scroll 
 
 Open **Settings > Connections > Add connection** and choose an option.
 
-Saved connections appear in collapsible SSH and EC2 folders. These groups stay visible in Connections and the terminal launcher when empty. Click a folder heading in Connections to expand or collapse it.
+SSH and EC2 logins share the **Default** folder unless you assign them to a custom folder. Click the eye beside a folder to hide it when empty in Connections and the terminal launcher. Click the folder’s crossed-out eye at the bottom of Connections to show it again. Saving a login in the folder brings it back automatically.
 
 Click **New folder**, enter a name, and click **Create**. Open a saved connection’s **⋯** menu and choose **Move to folder** to file it there or return it to its default group. Custom folders also appear under **▼** in the terminal launcher and its split menus.
 
-Open a custom folder’s **⋯** menu to rename or delete it. Deleting a folder returns its connections to their default SSH or EC2 groups, including in the terminal launcher.
+Open a custom folder’s **⋯** menu to rename or delete it. Deleting a folder returns its connections to **Default** in Connections and the terminal launcher.
+
+Use **Save to folder** in either login form to choose **Default** or a custom folder before saving.
 
 | Option | How to use it |
 | --- | --- |
-| **SSH login** | Enter a name, host, port, and username. Choose password, a key file, SSH agent, or keyboard-interactive authentication as available in the editor. Saved credentials go into Windows Credential Manager. |
-| **EC2 SSH login** | Choose Ubuntu, Amazon Linux, or Debian to fill in the username. Enter a reachable host and choose the SSH private key. When opening the saved profile, you can enter a new address or leave it blank to use the saved address. |
+| **Add SSH login** | Enter a name, host, port, and username. Choose password, a key file, SSH agent, or keyboard-interactive authentication as available in the editor. Saved credentials go into Windows Credential Manager. |
+| **Add EC2 login** | Choose Ubuntu, Amazon Linux, or Debian to fill in the username. Enter a reachable host and choose the SSH private key. When opening the saved profile, you can enter a new address or leave it blank to use the saved address. |
 | **Import OpenSSH config** | Choose a trusted OpenSSH configuration file to import named host aliases and supported defaults, keys, and routes. Review any shell-based proxy commands before saving. |
 
 Use a verified fingerprint or a trusted OpenSSH `known_hosts` file when available. With Trust on First Use, Relay records the first host key and rejects later key changes. Use **Advanced settings** for jump hosts, Pageant, agent forwarding, keyboard-interactive prompts, and connection reuse. Select a saved connection in the launcher to open it. The connection’s action menu lets you edit or remove it.
@@ -73,8 +75,8 @@ Folders, symbolic links, and executables use distinct colors. Symbolic permissio
 
 1. Open **▼ > Kubernetes > Open dashboard**. If Relay cannot find `kubectl.exe`, use the gear in the Kubernetes tab to choose it.
 2. Use **+ Add kubeconfig** to select configuration files and **Refresh** to reload contexts. If you leave the file list empty, Relay uses the configuration that `kubectl` normally loads.
-3. Select one or more contexts. Choose **Quick health** or a built-in check from **Presets**. For a read-only command, enter arguments such as `get namespaces` after the displayed `kubectl` prefix. Press **Tab** to accept a typo suggestion, then click **Run** or press **Ctrl+Enter** to run. Save recurring read-only commands with **Presets > New preset**.
-4. Expand context results to review output. With **Record new sessions** enabled, Relay saves a text file for each context that returns results. Select a context’s result tab and click **Open session log** to open its file in Notepad. Retries append to that context’s file. **History** lets you return to an earlier run, and **Stop** cancels a running batch.
+3. Select one or more contexts. Choose **Quick health** or a built-in check from **Presets**. For a read-only command, enter arguments such as `get namespaces` after the displayed `kubectl` prefix. Press **Tab** to accept a typo suggestion and **Enter** in the command box to run it. Save recurring read-only commands with **Presets > New preset**.
+4. Open the **Kubernetes settings** gear beside **Refresh**. Choose **Grid** to wrap result boxes into two columns and scroll down for more. Narrow windows use one column. Choose **Side by side** for a single row with horizontal scrolling, or **Single context** for tabs. Output starts collapsed into a compact card on the left. Use its chevron to open it, or click the eye beside the gear to show or hide all output. Relay remembers your layout and **Resize columns** setting across restarts. **Resize columns** is enabled by default in **Side by side**. Drag the right edge of any open result. Other columns keep their widths. Turn resizing off to restore automatic widths. In **Single context**, the eye beside the gear toggles only the active context�s output. Each context has an **Open session log** button when recording is enabled. Retries append to that context’s file. **History** lets you return to an earlier run, and **Stop** cancels a running batch.
 5. Click **Terminal** beside a context to open a shell for that context.
 
 ## Session transcripts

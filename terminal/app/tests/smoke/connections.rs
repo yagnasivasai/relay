@@ -7,35 +7,28 @@ const LOGIN: &str = "connections-smoke";
 #[derive(Default)]
 pub(super) struct Probe {
     points: RefCell<HashMap<&'static str, Point<Pixels>>>,
-    launcher: RefCell<HashMap<String, Vec<String>>>,
-    empty_ec2: Cell<bool>,
+    toolbar_edges: Cell<Option<(Pixels, Pixels)>>,
+    folder_row_edges: Cell<Option<(Pixels, Pixels)>>,
+    default_visible: Cell<bool>,
+    launcher_default_visible: Cell<Option<bool>>,
 }
 
 impl Global for Probe {}
 
 impl Probe {
-    pub(super) fn record_connections(&self, groups: &ProfileGroups<&Profile>) {
-        self.empty_ec2.set(
+    pub(super) fn record_launcher(&self, groups: &ProfileGroups<Profile>) {
+        self.launcher_default_visible.set(Some(
             groups
                 .iter()
-                .any(|(name, entries)| name == ProfileFolder::Ec2.label() && entries.is_empty()),
-        );
+                .any(|(name, _)| name == ProfileFolder::Default.label()),
+        ));
     }
 
-    pub(super) fn record_launcher(&self, profiles: &ProfileGroups<Profile>) {
-        self.launcher.replace(
-            profiles
+    pub(super) fn record_connections(&self, groups: &ProfileGroups<&Profile>) {
+        self.default_visible.set(
+            groups
                 .iter()
-                .map(|(name, profiles)| {
-                    (
-                        name.clone(),
-                        profiles
-                            .iter()
-                            .map(|(_, profile)| profile.id.clone())
-                            .collect(),
-                    )
-                })
-                .collect(),
+                .any(|(name, _)| name == ProfileFolder::Default.label()),
         );
     }
 }
@@ -45,11 +38,17 @@ pub(super) fn track(element: Div, control: &'static str, child: usize, cx: &App)
         return element;
     }
     element.on_children_prepainted(move |bounds, _, cx| {
-        if let Some(bounds) = bounds.get(child) {
-            cx.global::<Probe>()
-                .points
-                .borrow_mut()
-                .insert(control, bounds.center());
+        let probe = cx.global::<Probe>();
+        if let Some(target) = bounds.get(child) {
+            probe.points.borrow_mut().insert(control, target.center());
+        }
+        if let Some((first, last)) = bounds.first().zip(bounds.last()) {
+            let edges = Some((first.left(), last.right()));
+            match control {
+                "add connection" => probe.toolbar_edges.set(edges),
+                "folder actions" => probe.folder_row_edges.set(edges),
+                _ => {}
+            }
         }
     })
 }
@@ -62,7 +61,7 @@ pub(super) fn run(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 match result {
                     Ok(()) => {
                         println!(
-                            "GPUI Connections rename, delete, empty EC2 group, and launcher passed"
+                            "GPUI Connections rename, delete, folder visibility, and launcher passed"
                         );
                         println!("GPUI workspace smoke completed");
                     }
@@ -76,6 +75,7 @@ pub(super) fn run(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
 
 async fn check(workspace: Entity<Workspace>, cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
+    let preference = directory.path().join("folder-visibility.json");
     let saved: SavedLogins = toml::from_str(
         r#"
 folders = ["Connections smoke folder"]
@@ -108,11 +108,26 @@ connections-smoke = "Connections smoke folder"
         });
         workspace.update(cx, |workspace, cx| {
             workspace.saved_logins = saved.with_path(directory.path().join("ssh-logins.toml"));
+            workspace.default_folder_visibility_path = Some(preference.clone());
             workspace.logins_writable = true;
             workspace.toggle_profiles(window, cx);
         });
     })?;
 
+    workspace_smoke::painted(cx).await?;
+    cx.update(|_, cx| {
+        let probe = cx.global::<Probe>();
+        let (toolbar, folder) = probe
+            .toolbar_edges
+            .get()
+            .zip(probe.folder_row_edges.get())
+            .ok_or_else(|| anyhow::anyhow!("Connections toolbar or folder row did not render"))?;
+        anyhow::ensure!(
+            (toolbar.0 - folder.0).abs() <= px(1.) && (toolbar.1 - folder.1).abs() <= px(1.),
+            "Connections toolbar edges {toolbar:?} differ from folder row edges {folder:?}"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
     click(cx, "folder actions").await?;
     press(cx, &["down", "enter"]).await?;
     cx.update(|window, cx| {
@@ -129,79 +144,267 @@ connections-smoke = "Connections smoke folder"
         Ok::<_, anyhow::Error>(())
     })??;
     click(cx, "rename").await?;
-    check_launcher(cx, &workspace, RENAMED, Some(LOGIN), ORIGINAL).await?;
+    check_launcher(cx, &workspace, &[(RENAMED, &[LOGIN])], &[ORIGINAL]).await?;
 
     cx.update(|window, cx| workspace.update(cx, |view, cx| view.toggle_profiles(window, cx)))?;
     click(cx, "folder actions").await?;
     press(cx, &["up", "enter"]).await?;
+    workspace_smoke::painted(cx).await?;
+    cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        anyhow::ensure!(
+            view.saved_logins.folders.is_empty(),
+            "Delete folder did not remove the custom folder (dialog open: {})",
+            view.profiles_open
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
     check_launcher(
         cx,
         &workspace,
-        ProfileFolder::Ec2.label(),
-        Some(LOGIN),
-        RENAMED,
+        &[(ProfileFolder::Default.label(), &[LOGIN])],
+        &[RENAMED],
     )
     .await?;
 
-    cx.update(|window, cx| workspace.update(cx, |view, cx| view.toggle_profiles(window, cx)))?;
-    click(cx, "login actions").await?;
-    press(cx, &["up", "enter"]).await?;
-    settle(cx).await;
+    cx.update(|window, cx| {
+        workspace.update(cx, |view, cx| {
+            view.toggle_profiles(window, cx);
+            view.saved_logins.remove(LOGIN)?;
+            cx.notify();
+            Ok::<_, anyhow::Error>(())
+        })
+    })??;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         anyhow::ensure!(
             workspace.read(cx).saved_logins.profiles.is_empty(),
             "The last EC2 login was not removed"
         );
         anyhow::ensure!(
-            cx.global::<Probe>().empty_ec2.get(),
-            "The EC2 group did not render empty"
+            cx.global::<Probe>().default_visible.get(),
+            "The empty Default folder did not render"
         );
         Ok::<_, anyhow::Error>(())
     })??;
-    check_launcher(cx, &workspace, ProfileFolder::Ec2.label(), None, RENAMED).await?;
+    let default_folder = ProfileFolder::Default.label();
+    check_launcher(cx, &workspace, &[(default_folder, &[])], &[RENAMED]).await?;
+
+    cx.update(|window, cx| workspace.update(cx, |view, cx| view.toggle_profiles(window, cx)))?;
+    click(cx, "Default visibility").await?;
+    workspace_smoke::painted(cx).await?;
+    cx.update(|_, cx| {
+        anyhow::ensure!(
+            !cx.global::<Probe>().default_visible.get(),
+            "The eye did not hide the empty Default folder"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    anyhow::ensure!(
+        read_json::<bool>(&preference)?,
+        "Default folder visibility was not saved"
+    );
+    check_launcher(cx, &workspace, &[], &[default_folder]).await?;
+
+    cx.update(|window, cx| workspace.update(cx, |view, cx| view.toggle_profiles(window, cx)))?;
+    click(cx, "add connection").await?;
+    press(cx, &["down", "down", "enter"]).await?;
+    let key = directory.path().join("fixture-key");
+    cx.update(|window, cx| {
+        let editor = workspace
+            .read(cx)
+            .login_editor
+            .as_ref()
+            .filter(|editor| editor.ec2)
+            .ok_or_else(|| anyhow::anyhow!("Add EC2 login did not open the EC2 form"))?;
+        let fields = editor.fields.clone();
+        for (index, value) in [
+            (0, "Second disposable EC2 login"),
+            (1, "fixture.invalid"),
+            (5, key.to_str().unwrap()),
+        ] {
+            fields[index].update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        Ok::<_, anyhow::Error>(())
+    })??;
+    click(cx, "save login").await?;
+    workspace_smoke::painted(cx).await?;
+    let added = cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        anyhow::ensure!(
+            cx.global::<Probe>().default_visible.get(),
+            "Saving the EC2 login did not restore Default in Connections: {:?}",
+            view.login_status
+        );
+        Ok::<_, anyhow::Error>(view.saved_logins.profiles[0].id.clone())
+    })??;
+    check_launcher(cx, &workspace, &[(default_folder, &[&added])], &[]).await?;
+    check_visible_launcher(cx, true).await?;
+
+    cx.update(|window, cx| workspace.update(cx, |view, cx| view.toggle_profiles(window, cx)))?;
+    click(cx, "connection actions").await?;
+    press(cx, &["down", "up", "enter"]).await?;
+    workspace_smoke::painted(cx).await?;
+    cx.update(|_, cx| {
+        anyhow::ensure!(
+            workspace.read(cx).saved_logins.profiles.is_empty(),
+            "Remove login did not remove the last EC2 login: {:?}",
+            workspace.read(cx).login_status
+        );
+        anyhow::ensure!(
+            !cx.global::<Probe>().default_visible.get(),
+            "Default stayed visible after its last login was removed"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    check_launcher(cx, &workspace, &[], &[default_folder]).await?;
+    check_visible_launcher(cx, false).await?;
+
+    const DESTINATION: &str = "Direct save fixture";
+    cx.update(|window, cx| {
+        workspace.update(cx, |view, cx| {
+            view.saved_logins.create_folder(DESTINATION)?;
+            view.toggle_profiles(window, cx);
+            Ok::<_, anyhow::Error>(())
+        })
+    })??;
+    click(cx, "custom folder visibility").await?;
+    cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        anyhow::ensure!(
+            view.saved_logins.hides_empty_folder(DESTINATION)
+                && !view
+                    .launcher_profile_groups()
+                    .iter()
+                    .any(|(name, _)| name == DESTINATION),
+            "Empty custom folder still appeared in the launcher"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    click(cx, "add connection").await?;
+    press(cx, &["down", "enter"]).await?;
+    cx.update(|window, cx| {
+        let editor = workspace
+            .read(cx)
+            .login_editor
+            .as_ref()
+            .filter(|editor| !editor.ec2)
+            .ok_or_else(|| anyhow::anyhow!("Add SSH login did not open the SSH form"))?;
+        let fields = editor.fields.clone();
+        for (index, value) in [
+            (0, "Custom folder SSH fixture"),
+            (1, "fixture.invalid"),
+            (2, "fixture"),
+        ] {
+            fields[index].update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        Ok::<_, anyhow::Error>(())
+    })??;
+    click(cx, "save destination").await?;
+    press(cx, &["down", "down", "enter"]).await?;
+    cx.update(|_, cx| {
+        anyhow::ensure!(
+            workspace
+                .read(cx)
+                .login_editor
+                .as_ref()
+                .and_then(|editor| editor.folder.as_deref())
+                == Some(DESTINATION),
+            "The folder picker did not select the custom folder"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    click(cx, "save login").await?;
+    workspace_smoke::painted(cx).await?;
+    let direct_save = cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        let profile =
+            view.saved_logins.profiles.first().ok_or_else(|| {
+                anyhow::anyhow!("The SSH form did not save: {:?}", view.login_status)
+            })?;
+        anyhow::ensure!(
+            view.saved_logins.folder_for(&profile.id) == Some(DESTINATION),
+            "SSH login was not saved directly to the selected custom folder"
+        );
+        Ok::<_, anyhow::Error>(profile.id.clone())
+    })??;
+    check_launcher(cx, &workspace, &[(DESTINATION, &[&direct_save])], &[]).await?;
+    cx.update(|_, cx| {
+        workspace.update(cx, |view, _| {
+            let mut ec2 = view.saved_logins.profiles[0].clone();
+            ec2.id = "mixed-default-ec2".into();
+            ec2.name = "Mixed Default EC2 fixture".into();
+            if let Transport::Ssh(ssh) = &mut ec2.transport {
+                ssh.ec2_key_pair = true;
+            }
+            view.saved_logins.move_to_folder(&direct_save, None)?;
+            view.saved_logins.extend(vec![ec2])?;
+            Ok::<_, anyhow::Error>(())
+        })
+    })??;
+    check_launcher(
+        cx,
+        &workspace,
+        &[(default_folder, &[&direct_save, "mixed-default-ec2"])],
+        &["SSH connections", "EC2 connections"],
+    )
+    .await?;
     Ok(())
 }
 
-async fn check_launcher(
-    cx: &mut AsyncWindowContext,
-    workspace: &Entity<Workspace>,
-    group: &str,
-    profile: Option<&str>,
-    absent: &str,
-) -> anyhow::Result<()> {
-    settle(cx).await;
-    cx.update(|window, cx| {
-        workspace.update(cx, |view, cx| view.toggle_profiles(window, cx));
-        let probe = cx.global::<Probe>();
-        probe.launcher.borrow_mut().clear();
-    })?;
+async fn check_visible_launcher(cx: &mut AsyncWindowContext, expected: bool) -> anyhow::Result<()> {
+    cx.update(|_, cx| cx.global::<Probe>().launcher_default_visible.set(None))?;
     click(cx, "launcher").await?;
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
-        let launcher = cx.global::<Probe>().launcher.borrow();
+        let groups = cx.global::<Probe>().launcher_default_visible.get();
         anyhow::ensure!(
-            launcher
-                .get(group)
-                .is_some_and(|ids| ids.iter().map(String::as_str).eq(profile)),
-            "Expected {group} with {profile:?} in the launcher, got {launcher:?}"
-        );
-        anyhow::ensure!(
-            !launcher.contains_key(absent),
-            "{absent} stayed in the launcher"
+            groups == Some(expected),
+            "Opened terminal dropdown groups: {groups:?}, expected {expected:?}"
         );
         Ok::<_, anyhow::Error>(())
     })??;
     press(cx, &["escape"]).await
 }
 
-async fn settle(cx: &AsyncWindowContext) {
-    cx.background_executor()
-        .timer(Duration::from_millis(160))
-        .await;
+async fn check_launcher(
+    cx: &mut AsyncWindowContext,
+    workspace: &Entity<Workspace>,
+    expected: &[(&str, &[&str])],
+    absent: &[&str],
+) -> anyhow::Result<()> {
+    workspace_smoke::painted(cx).await?;
+    cx.update(|window, cx| {
+        let launcher = workspace.read(cx).launcher_profile_groups();
+        workspace.update(cx, |view, cx| {
+            if view.profiles_open {
+                view.toggle_profiles(window, cx);
+            }
+        });
+        for (group, profiles) in expected {
+            anyhow::ensure!(
+                launcher
+                    .iter()
+                    .find(|(name, _)| name == group)
+                    .is_some_and(|(_, entries)| entries
+                        .iter()
+                        .map(|(_, profile)| profile.id.as_str())
+                        .eq(profiles.iter().copied())),
+                "Expected {group} with {profiles:?} in the launcher"
+            );
+        }
+        for group in absent {
+            anyhow::ensure!(
+                !launcher.iter().any(|(name, _)| name == group),
+                "{group} stayed in the launcher"
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })?
 }
 
 async fn click(cx: &mut AsyncWindowContext, control: &str) -> anyhow::Result<()> {
-    settle(cx).await;
+    workspace_smoke::painted(cx).await?;
     cx.update(|window, cx| {
         let position = cx
             .global::<Probe>()
@@ -230,8 +433,11 @@ async fn click(cx: &mut AsyncWindowContext, control: &str) -> anyhow::Result<()>
     })?
 }
 
-async fn press(cx: &mut AsyncWindowContext, keys: &[&'static str]) -> anyhow::Result<()> {
-    settle(cx).await;
+pub(super) async fn press(
+    cx: &mut AsyncWindowContext,
+    keys: &[&'static str],
+) -> anyhow::Result<()> {
+    workspace_smoke::painted(cx).await?;
     cx.update(|window, cx| {
         for key in keys {
             window.dispatch_event(
