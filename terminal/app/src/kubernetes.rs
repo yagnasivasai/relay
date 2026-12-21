@@ -785,7 +785,7 @@ fn command_output(stdout: &str, stderr: &str) -> String {
     output
 }
 
-fn capture(
+pub(crate) fn capture(
     command: &mut Command,
     timeout: Duration,
     cancelled: impl Fn() -> bool,

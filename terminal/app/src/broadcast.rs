@@ -57,6 +57,9 @@ impl Workspace {
 
     pub(super) fn toggle_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.broadcast_open = !self.broadcast_open;
+        if self.broadcast_open {
+            self.close_active_health(cx);
+        }
         self.forwards_open = false;
         if self.broadcast_open {
             let panel = self.broadcast.get_or_insert_with(|| {

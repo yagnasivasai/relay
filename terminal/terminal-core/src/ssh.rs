@@ -28,7 +28,7 @@ mod ec2;
 pub use ec2::Ec2InstanceConnect;
 mod forwarding;
 mod health;
-pub use health::LinuxHealth;
+pub use health::{LinuxHealth, LinuxRates};
 mod known_hosts;
 mod login_script;
 mod outbound;
