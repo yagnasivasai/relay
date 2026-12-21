@@ -22,9 +22,13 @@ use tokio::{
 };
 
 mod authentication;
+mod command;
+pub use command::CommandOutput;
 mod ec2;
 pub use ec2::Ec2InstanceConnect;
 mod forwarding;
+mod health;
+pub use health::LinuxHealth;
 mod known_hosts;
 mod login_script;
 mod outbound;
@@ -259,6 +263,26 @@ impl Connection {
                 .await;
             });
         }
+    }
+}
+
+pub struct SshLocalForward {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl SshLocalForward {
+    pub fn is_active(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    pub fn stop(&self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for SshLocalForward {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -555,6 +579,28 @@ impl SshConnection {
             .await?;
         }
         Ok(connection)
+    }
+
+    /// Owns a loopback listener and its clients until the handle is stopped or dropped.
+    pub fn start_local_forward(
+        &self,
+        port: u16,
+        host: String,
+        target_port: u16,
+    ) -> Result<SshLocalForward> {
+        ensure!(
+            !host.is_empty()
+                && !host.chars().any(|c| c.is_control() || c.is_whitespace())
+                && target_port != 0,
+            "Enter a remote hostname and nonzero port"
+        );
+        let task = runtime()?.block_on(forwarding::listen(
+            &self.0,
+            port,
+            forwarding::Target::Fixed(host, target_port),
+            Arc::new(Semaphore::new(32)),
+        ))?;
+        Ok(SshLocalForward { task })
     }
 
     pub fn terminal(&self, size: Size, history: u32) -> Result<Session> {

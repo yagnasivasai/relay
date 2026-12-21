@@ -23,20 +23,27 @@ pub(super) async fn listen(
     port: u16,
     target: Target,
     capacity: Arc<Semaphore>,
-) -> Result<()> {
+) -> Result<tokio::task::JoinHandle<()>> {
     ensure!(port != 0, "SSH forward listener port must be nonzero");
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .with_context(|| format!("Could not bind SSH forward on 127.0.0.1:{port}"))?;
     let mut cancellation = connection.cancel.subscribe();
+    ensure!(
+        !*cancellation.borrow() && !connection.peer.is_closed(),
+        "SSH connection is closed"
+    );
     let peer = connection.peer.clone();
     let target = Arc::new(target);
-    tokio::spawn(async move {
+    Ok(tokio::spawn(async move {
         let mut clients = JoinSet::new();
         loop {
             tokio::select! {
                 biased;
                 _ = cancellation.changed() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
+                    if peer.is_closed() { break; }
+                }
                 _ = clients.join_next(), if !clients.is_empty() => {},
                 result = listener.accept() => {
                     let Ok((mut socket, origin)) = result else { break };
@@ -66,8 +73,7 @@ pub(super) async fn listen(
                 }
             }
         }
-    });
-    Ok(())
+    }))
 }
 
 async fn socks_destination(socket: &mut TcpStream) -> io::Result<(String, u16)> {

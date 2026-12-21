@@ -163,11 +163,11 @@ fn learns_routine_commands_and_skips_private_or_risky_input() {
     }
     for cmd in [
         " echo private",
-        "export KEY=example",
-        "curl -H 'Authorization: Bearer example'",
+        "export KEY=",
+        "curl -H 'Authorization: Bearer '",
         "docker login",
-        "mysql -pexample",
-        "tool --api-key example",
+        "mysql -p",
+        "tool --api-key",
         "kubectl delete pod example",
         "echo ok\nexit",
     ] {

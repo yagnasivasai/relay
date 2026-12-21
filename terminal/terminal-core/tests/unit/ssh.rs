@@ -198,6 +198,33 @@ impl server::Handler for Fixture {
         Ok(())
     }
 
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        command: &[u8],
+        session: &mut server::Session,
+    ) -> Result<()> {
+        if command == b"printf relay-broadcast-fixture" {
+            session.channel_success(channel)?;
+            session.data(channel, b"hello world".to_vec())?;
+            session.extended_data(channel, 1, b"test stderr".to_vec())?;
+            session.exit_status_request(channel, 7)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            return Ok(());
+        }
+        if !command.starts_with(b"LC_ALL=C; export LC_ALL") {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+        session.channel_success(channel)?;
+        session.data(channel, b"0.42 3602.5 4096 1024\n75%\n".to_vec())?;
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+
     async fn data(
         &mut self,
         channel: ChannelId,
@@ -919,6 +946,22 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    let health = connection.linux_health()?;
+    assert_eq!(health.uptime_seconds, 3602);
+    assert_eq!(health.memory_used_percent, 75);
+    assert_eq!(health.root_disk_used_percent, 75);
+    let broadcast =
+        connection.command_output("printf relay-broadcast-fixture", Duration::from_secs(2), 5)?;
+    assert_eq!(broadcast.stdout, b"hello");
+    assert_eq!(broadcast.stderr, b"test ");
+    assert_eq!(broadcast.exit_status, Some(7));
+    assert!(!broadcast.timed_out);
+    assert!(broadcast.truncated);
+    assert!(
+        connection
+            .command_output("unrecognized fixture request", Duration::from_secs(2), 5)
+            .is_err()
+    );
     assert!(terminal.input("ssh echo".into())?);
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut cells = Vec::new();
@@ -942,6 +985,27 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
     let mut echo = [0; 4];
     stream.read_exact(&mut echo)?;
     assert_eq!(&echo, b"ping");
+
+    let managed_port = BlockingListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port();
+    let forward = connection.start_local_forward(managed_port, "fixture.invalid".into(), 1234)?;
+    assert!(forward.is_active());
+    let mut managed = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, managed_port))?;
+    managed.set_read_timeout(Some(Duration::from_secs(3)))?;
+    managed.write_all(b"test")?;
+    managed.read_exact(&mut echo)?;
+    assert_eq!(&echo, b"test");
+    forward.stop();
+    let stopped = Instant::now() + Duration::from_secs(3);
+    while forward.is_active() {
+        ensure!(Instant::now() < stopped, "Managed SSH forward did not stop");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, managed_port)).is_err());
+    let restarted = connection.start_local_forward(managed_port, "fixture.invalid".into(), 1234)?;
+    assert!(restarted.is_active());
+    drop(restarted);
 
     let mut socks = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, socks_port))?;
     socks.set_read_timeout(Some(Duration::from_secs(3)))?;

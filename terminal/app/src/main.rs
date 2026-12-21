@@ -1,12 +1,14 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod appearance;
+mod broadcast;
 mod command_history;
 mod credentials;
 #[cfg(windows)]
 mod ec2_key_picker;
 #[cfg(windows)]
 mod explorer_drop;
+mod forwards;
 mod kubernetes;
 mod openssh_import;
 mod profiles;
@@ -68,6 +70,10 @@ actions!(
 );
 
 struct Workspace {
+    broadcast: Option<broadcast::Broadcast>,
+    broadcast_open: bool,
+    forwards: Option<forwards::Manager>,
+    forwards_open: bool,
     kubectl_executable: String,
     kubeconfig_files: Vec<String>,
     kubeconfig: Option<String>,
@@ -3699,6 +3705,20 @@ impl Workspace {
                                                 });
                                             },
                                         ))
+                                        .item(PopupMenuItem::new("SSH broadcast")
+                                            .on_click({
+                                                let workspace = workspace.clone();
+                                                move |_, window, cx| {
+                                                    let _ = workspace.update(cx, |workspace, cx| workspace.toggle_broadcast(window, cx));
+                                                }
+                                            }))
+                                        .item(PopupMenuItem::new("Port forwards")
+                                            .on_click({
+                                                let workspace = workspace.clone();
+                                                move |_, window, cx| {
+                                                    let _ = workspace.update(cx, |workspace, cx| workspace.toggle_forwards(window, cx));
+                                                }
+                                            }))
                                         .item(PopupMenuItem::new("Open session logs").on_click({
                                             let workspace = workspace.clone();
                                             move |_, _, cx| {
@@ -4961,7 +4981,13 @@ impl Render for Workspace {
             }
             None => {}
         }
-        root = root.relative().child(body);
+        root = root.relative().child(if self.forwards_open {
+            self.render_forwards(cx)
+        } else if self.broadcast_open {
+            self.render_broadcast(window, cx)
+        } else {
+            body.into_any_element()
+        });
         if self.profiles_open {
             root = root.child(self.profile_modal(cx));
         }
@@ -5289,6 +5315,10 @@ fn main() {
                     });
                 }
                 let workspace = cx.new(|cx| Workspace {
+                    broadcast: None,
+                    broadcast_open: false,
+                    forwards: None,
+                    forwards_open: false,
                     kubectl_executable: kubectl_executable.clone(),
                     kubeconfig_files: kubeconfig_files.clone(),
                     kubeconfig: kubeconfig.clone(),
