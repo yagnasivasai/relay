@@ -1,6 +1,8 @@
 # Working on Relay
 
-Relay is a native Windows terminal. The Cargo workspace is at the repository root. The GPUI application is in `terminal/app`; ConPTY, the VT grid, SSH, and SFTP transport are in `terminal/terminal-core`.
+Relay is a native Windows terminal. The Cargo workspace is at the repository root. The GPUI application is in `terminal`; ConPTY, the VT grid, SSH, and SFTP transport are in the `terminal/src/terminal_core` module.
+
+`main.rs` declares modules and delegates startup to `app.rs`. App code under `terminal/src` is grouped into `workspace/`, `connections/`, `ssh/`, `kubernetes/`, `sftp/`, `forwarding/`, `terminal/`, `themes/`, and `settings/`. The GPUI-free terminal and transport implementation remains under `terminal_core/`.
 
 ## Verify changes
 
@@ -22,6 +24,6 @@ cargo test --locked -p relay windows_sftp_ -- --ignored --test-threads=1
 
 Use loopback fixtures and disposable profiles for tests. Keep host-key verification and the Windows Credential Manager integration intact. Leave private keys, real connection details, customer data, registry exports, and local logs out of commits and public evidence.
 
-Unit tests live under each crate's `tests/unit` folder. The SFTP desktop fixture and workspace smoke scenarios live under `terminal/app/tests`. The EC2 signing fixture and live login test are opt-in and skipped by the default workspace and CI runs.
+All tests live under the root `tests/` directory. App and terminal-core unit tests are in `tests/unit/app` and `tests/unit/terminal_core`. Desktop fixtures are in `tests/integration` and `tests/smoke`. The EC2 signing fixture and live login test are opt-in and skipped by the default workspace and CI runs.
 
 GitHub Actions checks formatting, runs the workspace and Windows SFTP panel loopback tests, builds Windows x64 and ARM64, and runs both desktop smoke checks against the x64 release binary. Run `powershell -File .\tests\windows-smoke.ps1` after a local release build to use the same smoke runner. Publishing a release is a separate step triggered by a pushed `v*` tag after all checks pass.
