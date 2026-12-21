@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  fmt:
+    name: Stage 1 - Format Check
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: Stage 1 - Clippy
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
+    name: Stage 2 - Workspace & Integration Tests
+    needs: [fmt, clippy]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile workspace test binaries
+        timeout-minutes: 30
+        run: cargo test --locked --workspace --no-run
+
+      - name: Workspace unit tests
+        timeout-minutes: 10
+        run: cargo test --locked --workspace
+
+      - name: Windows SFTP panel integration test
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $test = 'sftp::browser::gui_test::windows_sftp_opens_inside_terminal_view'
+          $listed = cargo test --locked -p relay $test -- --exact --ignored --list
+          if ($LASTEXITCODE -ne 0 -or $listed -notcontains "${test}: test") {
+            throw "Could not find the ignored SFTP fixture $test"
+          }
+          cargo test --locked -p relay $test -- --exact --ignored --test-threads=1
