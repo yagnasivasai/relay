@@ -213,12 +213,17 @@ impl server::Handler for Fixture {
             session.close(channel)?;
             return Ok(());
         }
-        if !command.starts_with(b"LC_ALL=C; export LC_ALL") {
+        if !command.starts_with(b"exec /bin/sh -c ")
+            || !command.windows(15).any(|chunk| chunk == b"RELAY_HEALTH_V1")
+        {
             session.channel_failure(channel)?;
             return Ok(());
         }
         session.channel_success(channel)?;
-        session.data(channel, b"0.42 3602.5 4096 1024\n75%\n".to_vec())?;
+        session.data(
+            channel,
+            b"RELAY_HEALTH_V1\nuptime 3602.5\nload 0.42\nmemory 4096 1024\ndisk 75%\ncpu 100 0 20 880 0 0 0 0\nnetwork\ninterface eth0 2000 1000\nRELAY_HEALTH_END\n".to_vec(),
+        )?;
         session.exit_status_request(channel, 0)?;
         session.eof(channel)?;
         session.close(channel)?;
@@ -948,8 +953,8 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
     }
     let health = connection.linux_health()?;
     assert_eq!(health.uptime_seconds, 3602);
-    assert_eq!(health.memory_used_percent, 75);
-    assert_eq!(health.root_disk_used_percent, 75);
+    assert_eq!(health.memory_used_percent, Some(75));
+    assert_eq!(health.root_disk_used_percent, Some(75));
     let broadcast =
         connection.command_output("printf relay-broadcast-fixture", Duration::from_secs(2), 5)?;
     assert_eq!(broadcast.stdout, b"hello");

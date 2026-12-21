@@ -9,9 +9,12 @@ mod ec2_key_picker;
 #[cfg(windows)]
 mod explorer_drop;
 mod forwards;
+mod kube_logs;
+mod kube_refresh;
 mod kubernetes;
 mod openssh_import;
 mod profiles;
+mod resource_explorer;
 mod saved_logins;
 mod session_log;
 mod sftp_browser;
@@ -79,12 +82,16 @@ struct Workspace {
     kubeconfig: Option<String>,
     kubernetes_selected: HashSet<String>,
     kubernetes_input: Option<Entity<InputState>>,
+    kubernetes_explorer: Option<resource_explorer::Explorer>,
+    kubernetes_explorer_open: bool,
+    kube_logs: Option<kube_logs::LiveLogs>,
     kubernetes_invalid: bool,
     kubernetes_suggestion: Option<String>,
     _kubernetes_command_keys: Option<Subscription>,
     kubernetes_filter: Option<Entity<InputState>>,
     kubernetes_sidebar_width: Pixels,
     kubernetes_view: KubernetesView,
+    kube_refresh: Option<kube_refresh::Refresh>,
     kubernetes_view_path: Option<PathBuf>,
     kubernetes_column_widths: HashMap<String, Pixels>,
     kubernetes_column_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
@@ -241,6 +248,8 @@ const COLLAPSED_KUBERNETES_COLUMN_WIDTH: Pixels = px(180.);
 struct KubernetesView {
     layout: KubernetesResultLayout,
     resize_columns: bool,
+    auto_refresh: bool,
+    refresh_interval: kube_refresh::Interval,
 }
 
 impl Default for KubernetesView {
@@ -248,6 +257,8 @@ impl Default for KubernetesView {
         Self {
             layout: KubernetesResultLayout::Single,
             resize_columns: true,
+            auto_refresh: false,
+            refresh_interval: kube_refresh::Interval::default(),
         }
     }
 }
@@ -866,9 +877,36 @@ impl Workspace {
         }
     }
 
+    fn close_active_health(&self, cx: &mut App) {
+        let Some(tab) = self.tabs.get(self.active).and_then(WorkspaceTab::terminal) else {
+            return;
+        };
+        let dock = tab.dock.read(cx);
+        let Some(layout) = dock.layout(DockPlacement::Center) else {
+            return;
+        };
+        let mut terminals = Vec::new();
+        layout.root().walk(&mut |node| {
+            if let PaneRef::Tabs { panels, .. } = node.kind() {
+                terminals.extend(
+                    panels
+                        .iter()
+                        .filter_map(|id| dock.panel(*id))
+                        .filter_map(|panel| panel.view().downcast::<TerminalView>().ok()),
+                );
+            }
+        });
+        for terminal in terminals {
+            terminal.update(cx, |terminal, cx| terminal.close_health(cx));
+        }
+    }
+
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
+        }
+        if self.active != index {
+            self.close_active_health(cx);
         }
         self.remember_focus(window, cx);
         self.active = index;
@@ -903,6 +941,9 @@ impl Workspace {
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
+        }
+        if matches!(self.tabs[index], WorkspaceTab::Kubernetes(_)) {
+            self.kube_logs = None;
         }
         self.tabs.remove(index);
         if self.active > index {
@@ -1109,6 +1150,7 @@ impl Workspace {
         let focus = terminal.focus_handle(cx);
         let layout = DockLayout::tabs().panel_view(panel_handle(terminal), cx);
         dock.update(cx, |dock, cx| dock.set_center(layout, window, cx));
+        self.close_active_health(cx);
         self.active = self.tabs.len();
         self.tabs.push(WorkspaceTab::Terminal(Box::new(TerminalTab {
             dock,
@@ -1623,6 +1665,7 @@ impl Workspace {
         self.kubeconfig_files = files;
         self.kubeconfig = kubeconfig;
         self.stop_kubernetes_checks(cx);
+        self.kube_logs = None;
         self.kubernetes_run = None;
         self.kubernetes_history.clear();
         self.kubernetes_selected.clear();
@@ -1788,11 +1831,11 @@ impl Workspace {
     }
 
     fn start_kubernetes_checks(&mut self, cx: &mut Context<Self>) {
+        self.kube_refresh = None;
         let Some(run) = &mut self.kubernetes_run else {
             return;
         };
-        let (queue, tasks) = async_channel::unbounded();
-        let (results, updates) = async_channel::unbounded();
+        let mut jobs = Vec::new();
         for index in 0..run.plan.check_count() {
             for (row_index, row) in run.rows.iter().enumerate() {
                 if !row
@@ -1801,41 +1844,19 @@ impl Workspace {
                     .flatten()
                     .any(|check| check.index == index)
                 {
-                    let _ = queue.try_send((row_index, row.context.clone(), index));
+                    jobs.push((row_index, row.context.clone(), index));
                 }
             }
         }
-        queue.close();
-        let workers = tasks.len().min(4);
-        let plan = run.plan.clone();
         run.started = Instant::now();
         run.elapsed = None;
-        for _ in 0..workers {
-            let (tasks, results) = (tasks.clone(), results.clone());
-            let (plan, executable) = (plan.clone(), self.kubectl_executable.clone());
-            let kubeconfig = self.kubeconfig.clone();
-            cx.background_executor()
-                .spawn(async move {
-                    while let Ok((row_index, context, index)) = tasks.recv().await {
-                        if results.is_closed() {
-                            break;
-                        }
-                        let check = kubernetes::run_check(
-                            &executable,
-                            kubeconfig.as_deref(),
-                            &context,
-                            &plan,
-                            index,
-                            || results.is_closed(),
-                        );
-                        if results.send((row_index, check)).await.is_err() {
-                            break;
-                        }
-                    }
-                })
-                .detach();
-        }
-        drop(results);
+        let updates = kube_refresh::dispatch_checks(
+            jobs,
+            run.plan.clone(),
+            self.kubectl_executable.clone(),
+            self.kubeconfig.clone(),
+            cx,
+        );
         let log_results = run.log.as_ref().map(|log| log.entries.clone());
         self.kubernetes_task = Some(cx.spawn(async move |workspace, cx| {
             while let Ok((row_index, check)) = updates.recv().await {
@@ -2198,7 +2219,7 @@ impl Workspace {
             .map(|row| row.checks.as_ref().map_or(0, Vec::len))
             .sum::<usize>();
         let total = run.rows.len() * run.plan.check_count();
-        let timing = run.elapsed.map_or_else(
+        let mut timing = run.elapsed.map_or_else(
             || format!("{finished}/{total} checks"),
             |duration| {
                 if finished < total {
@@ -2212,6 +2233,16 @@ impl Workspace {
                 }
             },
         );
+        if self.kubernetes_view.auto_refresh {
+            if self.kube_refresh.is_some() {
+                timing.push_str(&format!(
+                    " | Auto {}s",
+                    self.kubernetes_view.refresh_interval.seconds()
+                ));
+            } else {
+                timing.push_str(" | Auto paused");
+            }
+        }
         let layout = if run.rows.len() > 1 {
             self.kubernetes_view.layout
         } else {
@@ -2891,10 +2922,11 @@ impl Workspace {
                         let settings = workspace.clone();
                         let layout = self.kubernetes_view.layout;
                         let resize = self.kubernetes_view.resize_columns;
+                        let refresh_preferences = self.kubernetes_view;
                         let change = workspace.clone();
                         let reset = workspace.clone();
                         let can_reset = !self.kubeconfig_files.is_empty();
-                        move |mut menu, _, _| {
+                        move |mut menu, window, cx| {
                             let change = change.clone();
                             let reset = reset.clone();
                             for (option, label) in [
@@ -2931,6 +2963,14 @@ impl Workspace {
                                         }),
                                 )
                                 .separator();
+                            menu = kube_refresh::settings(
+                                menu,
+                                refresh_preferences,
+                                settings.clone(),
+                                window,
+                                cx,
+                            )
+                            .separator();
                             menu = menu.item(
                                 PopupMenuItem::new("Choose kubectl.exe…")
                                     .disabled(running)
@@ -3255,6 +3295,24 @@ impl Workspace {
             .py_1()
             .bg(panel.opacity(0.35))
             .child(presets)
+            .child(
+                Button::new("kube-explorer")
+                    .small()
+                    .ghost()
+                    .label("Resources")
+                    .when(self.kubernetes_explorer_open, |button| button.primary())
+                    .on_click(cx.listener(|workspace, _, window, cx| {
+                        workspace.toggle_kubernetes_explorer(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("kube-live-logs")
+                    .small()
+                    .ghost()
+                    .label("Live logs")
+                    .when(self.kube_logs.is_some(), |button| button.primary())
+                    .on_click(cx.listener(|view, _, window, cx| view.toggle_live_logs(window, cx))),
+            )
             .children(self.kubernetes_input.as_ref().map(|input| {
                 let invalid = self.kubernetes_invalid;
                 let suggestion = self.kubernetes_suggestion.clone();
@@ -3399,7 +3457,13 @@ impl Workspace {
                                     .min_h_0()
                                     .min_w_0()
                                     .child(toolbar)
-                                    .child(self.kubernetes_results(window, cx)),
+                                    .when(self.kube_logs.is_none(), |body| {
+                                        body.children(self.render_kubernetes_explorer(can_run, cx))
+                                            .child(self.kubernetes_results(window, cx))
+                                    })
+                                    .when(self.kube_logs.is_some(), |body| {
+                                        body.child(self.render_live_logs(cx))
+                                    }),
                             ),
                     ),
             )
@@ -4927,6 +4991,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_kube_refresh(cx);
         let width = window.viewport_size().width;
         if self.tab_viewport_width.replace(width) != Some(width) {
             self.reveal_active_tab();
@@ -5324,12 +5389,16 @@ fn main() {
                     kubeconfig: kubeconfig.clone(),
                     kubernetes_selected: HashSet::new(),
                     kubernetes_input: None,
+                    kubernetes_explorer: None,
+                    kubernetes_explorer_open: false,
+                    kube_logs: None,
                     kubernetes_invalid: false,
                     kubernetes_suggestion: None,
                     _kubernetes_command_keys: None,
                     kubernetes_filter: None,
                     kubernetes_sidebar_width: px(260.),
                     kubernetes_view,
+                    kube_refresh: None,
                     kubernetes_view_path: kubernetes_view_path.clone(),
                     kubernetes_column_widths: HashMap::new(),
                     kubernetes_column_bounds: Rc::default(),

@@ -675,6 +675,104 @@ async fn verify_kubernetes_comparison(
         );
         Ok::<_, anyhow::Error>(())
     })??;
+    // Restore the completed four-context fixture after exercising the six-card layout.
+    let kube_tab = cx.update(|_, cx| {
+        workspace.update(cx, |view, cx| {
+            view.kubernetes_run.as_mut().unwrap().rows.truncate(4);
+            cx.notify();
+            view.active
+        })
+    })?;
+    painted(cx).await?;
+    let toggle = ["down", "down", "down", "down", "down", "enter"];
+    choose_kubernetes_setting(cx, &toggle).await?;
+    painted(cx).await?;
+    cx.update(|_, cx| {
+        anyhow::ensure!(
+            workspace.read(cx).kube_refresh.is_some(),
+            "Auto-refresh did not arm on the Kubernetes tab"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    let saved: KubernetesView = read_json(&path)?;
+    anyhow::ensure!(
+        saved.auto_refresh && saved.refresh_interval.seconds() == 30,
+        "Auto-refresh settings did not persist"
+    );
+    cx.update(|window, cx| workspace.update(cx, |view, cx| view.select_tab(0, window, cx)))?;
+    painted(cx).await?;
+    anyhow::ensure!(
+        cx.update(|_, cx| workspace.read(cx).kube_refresh.is_none())?,
+        "Auto-refresh stayed scheduled on a terminal tab"
+    );
+    cx.update(|window, cx| workspace.update(cx, |view, cx| view.select_tab(kube_tab, window, cx)))?;
+    painted(cx).await?;
+    anyhow::ensure!(
+        cx.update(|_, cx| workspace.read(cx).kube_refresh.is_some())?,
+        "Auto-refresh did not resume after returning to Kubernetes"
+    );
+    choose_kubernetes_setting(cx, &toggle).await?;
+    painted(cx).await?;
+    anyhow::ensure!(
+        cx.update(|_, cx| workspace.read(cx).kube_refresh.is_none())?,
+        "Turning off auto-refresh left a scheduled check"
+    );
+    println!("GPUI Kubernetes auto-refresh armed, paused, resumed, and disabled");
+    if let Some(fixture) = std::env::var_os("RELAY_FORWARD_SMOKE_FIXTURE") {
+        let fixture: serde_json::Value = serde_json::from_slice(&std::fs::read(fixture)?)?;
+        let executable = fixture["kubectl"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Kubernetes fixture executable missing"))?;
+        let (original_exe, history_count, selected_result) = cx.update(|_, cx| {
+            workspace.update(cx, |view, cx| {
+                let original =
+                    std::mem::replace(&mut view.kubectl_executable, executable.to_owned());
+                view.kubernetes_view.auto_refresh = true;
+                view.kubernetes_view.refresh_interval = crate::kube_refresh::Interval::Five;
+                let selected = view.kubernetes_run.as_ref().unwrap().active;
+                cx.notify();
+                (original, view.kubernetes_history.len(), selected)
+            })
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let updated = cx.update(|_, cx| {
+                let run = workspace.read(cx).kubernetes_run.as_ref().unwrap();
+                run.rows.iter().all(|row| {
+                    row.checks.as_ref().is_some_and(|checks| {
+                        checks
+                            .iter()
+                            .any(|check| check.output.contains("REFRESH_FIXTURE_POD"))
+                    })
+                })
+            })?;
+            if updated {
+                break;
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "Auto-refresh did not publish fixture results"
+            );
+        }
+        cx.update(|_, cx| {
+            workspace.update(cx, |view, cx| {
+                view.kubernetes_view.auto_refresh = false;
+                view.kubernetes_view.refresh_interval = crate::kube_refresh::Interval::Thirty;
+                view.kubectl_executable = original_exe;
+                anyhow::ensure!(
+                    view.kubernetes_history.len() == history_count
+                        && view.kubernetes_run.as_ref().unwrap().active == selected_result,
+                    "Auto-refresh changed the run history or selection"
+                );
+                cx.notify();
+                Ok::<_, anyhow::Error>(())
+            })
+        })??;
+        println!("GPUI Kubernetes auto-refresh replaced fixture results without changing history");
+    }
     if original.width > px(976.) {
         cx.update(|window, _| window.resize(original))?;
         painted(cx).await?;

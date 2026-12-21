@@ -78,7 +78,7 @@ Relay runs each command in a separate, non-interactive SSH channel using the rem
 
 ### Check Linux host health
 
-Click **Health** in a connected SSH pane to see one-minute load average, memory usage, and usage for the root filesystem. Hover over the result for uptime. Click again for a fresh sample. The Linux host needs `/proc`, `awk`, and `df`. Relay uses a separate channel on the existing SSH connection and only samples when you click.
+Click **Health** in a connected Linux SSH pane. The status bar shows health metrics beside the SSH login. Hover over the metrics to read the full line in a narrow pane. Relay shows CPU utilization, one-minute load average, memory, root disk usage, download and upload rates across the remote host’s non-loopback interfaces, and uptime. CPU and network rates appear after two samples. Relay samples every three seconds while the panel is open. **Hide Health**, leaving the terminal tab, or disconnecting stops refreshes. The host needs `/proc`, `awk`, and `df`.
 
 ## Port forwarding
 
@@ -102,6 +102,22 @@ Folders, symbolic links, and executables use distinct colors. Symbolic permissio
 3. Select one or more contexts. Choose **Quick health** or a built-in check from **Presets**. For a read-only command, enter arguments such as `get namespaces` after the displayed `kubectl` prefix. Press **Tab** to accept a typo suggestion and **Enter** in the command box to run it. Save recurring read-only commands with **Presets > New preset**.
 4. Open the **Kubernetes settings** gear beside **Refresh**. Choose **Grid** to wrap result boxes into two columns and scroll down for more. Narrow windows use one column. Choose **Side by side** for a single row with horizontal scrolling, or **Single context** for tabs. Output starts collapsed into a compact card on the left. Use its chevron to open it, or click the eye beside the gear to show or hide all output. Relay remembers your layout and **Resize columns** setting across restarts. **Resize columns** is enabled by default in **Side by side**. Drag the right edge of any open result. Other columns keep their widths. Turn resizing off to restore automatic widths. In **Single context**, the eye beside the gear toggles only the active context’s output. Each context has an **Open session log** button when recording is enabled. Retries append to that context’s file. **History** lets you return to an earlier run, and **Stop** cancels a running batch.
 5. Click **Terminal** beside a context to open a shell for that context.
+
+### Auto-refresh Kubernetes checks
+
+Run a check, then enable **Auto-refresh** from the Kubernetes gear menu. Set **Refresh interval** to 5, 10, 30, or 60 seconds. The toggle starts off and the default interval is 30 seconds. Relay waits for the previous check to finish and replaces the visible results without adding history entries or transcripts for automatic updates.
+
+Auto-refresh runs only while the Kubernetes dashboard is selected and visible. It pauses in Live logs, while changing contexts, and when you leave the dashboard. If you change the selected contexts, run the check once for that selection to resume automatic updates.
+
+### Browse Kubernetes resources
+
+Open **Resources** in the Kubernetes toolbar. Select one or more contexts and choose a resource kind. Click **List** to see the resources. For namespaced resources, leave **Namespace** empty to list across all namespaces. To inspect an item, enter its name and namespace and click **Describe** or **YAML**. Results use the current display mode and the existing run history.
+
+### Follow pod logs across contexts
+
+Check one or more contexts in the Kubernetes sidebar and click **Live logs**. Enter a namespace if needed, then click **Find pods**. Filter by context, pod name, or container and click **Follow** beside each container you want to compare. Up to six streams appear side by side. Click **Stop** to stop one stream and keep its visible output, then **Remove** to free the slot. **Close logs** stops all streams.
+
+Relay starts with the last 100 lines from each container and retains up to 64 KiB per stream in memory. The log viewer uses read-only `kubectl logs` requests and does not write a separate session transcript.
 
 ## Session transcripts
 

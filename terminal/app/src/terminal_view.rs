@@ -15,10 +15,11 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState},
     input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use relay_terminal_core::ssh::{AuthChallenge, LinuxHealth, SshConnection};
+use relay_terminal_core::ssh::{AuthChallenge, LinuxHealth, LinuxRates, SshConnection};
 use relay_terminal_core::{CellFlags, DisplayCell, Session, TermMode};
 use std::{
     cell::{Cell, RefCell},
@@ -104,7 +105,7 @@ pub struct TerminalView {
     session: Option<Arc<Session>>,
     ssh: Option<SshConnection>,
     health_task: Option<Task<()>>,
-    health: Option<Result<LinuxHealth, SharedString>>,
+    health: Option<Result<(LinuxHealth, LinuxRates), SharedString>>,
     sftp: Option<Entity<SftpBrowser>>,
     sftp_visible: bool,
     sftp_width: Pixels,
@@ -951,27 +952,111 @@ impl TerminalView {
         )
     }
 
-    fn refresh_health(&mut self, cx: &mut Context<Self>) {
-        let Some(ssh) = self
-            .ssh
-            .clone()
-            .filter(|_| !self.disconnected && self.health_task.is_none())
-        else {
+    pub(crate) fn close_health(&mut self, cx: &mut Context<Self>) {
+        if self.health_task.take().is_some() {
+            self.health = None;
+            cx.notify();
+        }
+    }
+
+    fn toggle_health(&mut self, cx: &mut Context<Self>) {
+        if self.health_task.is_some() {
+            self.close_health(cx);
+            return;
+        }
+        let Some(ssh) = self.ssh.clone().filter(|_| !self.disconnected) else {
             return;
         };
-        self.health = None;
-        let result = cx
-            .background_executor()
-            .spawn(async move { ssh.linux_health() });
+        let executor = cx.background_executor().clone();
         self.health_task = Some(cx.spawn(async move |view, cx| {
-            let result = result.await;
-            let _ = view.update(cx, |view, cx| {
-                view.health_task = None;
-                view.health = Some(result.map_err(|error| error.to_string().into()));
-                cx.notify();
-            });
+            let mut previous = None;
+            loop {
+                let connection = ssh.clone();
+                let result = executor
+                    .spawn(async move { connection.linux_health() })
+                    .await;
+                let delay = if result.is_ok() {
+                    Duration::from_secs(3)
+                } else {
+                    Duration::from_secs(10)
+                };
+                let health = result
+                    .map(|sample| {
+                        let rates = previous
+                            .as_ref()
+                            .map_or_else(LinuxRates::default, |last| sample.rates_since(last));
+                        previous = Some(sample.clone());
+                        (sample, rates)
+                    })
+                    .map_err(|error| SharedString::from(error.to_string()));
+                if view
+                    .update(cx, |view, cx| {
+                        view.health = Some(health);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                executor.timer(delay).await;
+            }
         }));
         cx.notify();
+    }
+
+    fn health_text(&self) -> String {
+        let rate = |bytes: f64| {
+            if bytes >= 1024. * 1024. {
+                format!("{:.1} MiB/s", bytes / (1024. * 1024.))
+            } else {
+                format!("{:.1} KiB/s", bytes / 1024.)
+            }
+        };
+        match &self.health {
+            None => "Connecting to Linux health probe...".to_owned(),
+            Some(Err(error)) => format!("{error}. Retrying in 10 seconds."),
+            Some(Ok((sample, rates))) => {
+                let cpu = rates.cpu_percent.map_or_else(
+                    || {
+                        if sample.cpu_available() {
+                            "sampling"
+                        } else {
+                            "N/A"
+                        }
+                        .into()
+                    },
+                    |cpu| format!("{cpu:.1}%"),
+                );
+                let network = rates.network_bytes_per_second.map_or_else(
+                    || {
+                        if sample.network_available() {
+                            "network sampling"
+                        } else {
+                            "network N/A"
+                        }
+                        .into()
+                    },
+                    |(received, sent)| {
+                        format!("Download {}  Upload {}", rate(received), rate(sent))
+                    },
+                );
+                let load = sample
+                    .load_one_minute
+                    .map_or_else(|| "N/A".into(), |value| format!("{value:.2}"));
+                let memory = sample
+                    .memory_used_percent
+                    .map_or_else(|| "N/A".into(), |value| format!("{value}%"));
+                let disk = sample
+                    .root_disk_used_percent
+                    .map_or_else(|| "N/A".into(), |value| format!("{value}%"));
+                format!(
+                    "CPU {cpu}   Load {load}   RAM {memory}   Root disk {disk}   {network}   Uptime {}d {}h {}m",
+                    sample.uptime_seconds / 86400,
+                    sample.uptime_seconds / 3600 % 24,
+                    sample.uptime_seconds / 60 % 60
+                )
+            }
+        }
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1000,7 +1085,44 @@ impl TerminalView {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(crate::appearance::profile_icon(&self.profile.transport).size(px(12.)))
-            .child(div().flex_1().min_w_0().truncate().child(connection))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("terminal-status-connection")
+                            .min_w_0()
+                            .truncate()
+                            .when(self.health_task.is_some(), |label| {
+                                label.max_w(relative(0.45))
+                            })
+                            .tooltip({
+                                let connection = connection.clone();
+                                move |window, cx| Tooltip::new(connection.clone()).build(window, cx)
+                            })
+                            .child(connection),
+                    )
+                    .when(self.health_task.is_some(), |left| {
+                        let health = self.health_text();
+                        left.child(
+                            div()
+                                .id("terminal-status-health")
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_color(cx.theme().foreground)
+                                .tooltip({
+                                    let health = health.clone();
+                                    move |window, cx| Tooltip::new(health.clone()).build(window, cx)
+                                })
+                                .child(health),
+                        )
+                    }),
+            )
             .when(self.sftp_visible, |bar| {
                 let sync = self
                     .sftp
@@ -1037,43 +1159,17 @@ impl TerminalView {
                     .on_click(cx.listener(|view, _, window, cx| view.toggle_commands(window, cx))),
             )
             .when(self.ssh.is_some() && !self.disconnected, |bar| {
-                let (label, tooltip) = match &self.health {
-                    Some(Ok(health)) => (
-                        format!(
-                            "Load {:.2}  RAM {}%  / {}%",
-                            health.load_one_minute,
-                            health.memory_used_percent,
-                            health.root_disk_used_percent
-                        ),
-                        format!(
-                            "Uptime {}d {}h {}m. Click to refresh.",
-                            health.uptime_seconds / 86400,
-                            health.uptime_seconds / 3600 % 24,
-                            health.uptime_seconds / 60 % 60
-                        ),
-                    ),
-                    Some(Err(error)) => (
-                        "Health unavailable".into(),
-                        format!("{error}. Click to retry."),
-                    ),
-                    None if self.health_task.is_some() => (
-                        "Checking health".into(),
-                        "Reading Linux health metrics".into(),
-                    ),
-                    None => (
-                        "Health".into(),
-                        "Check Linux load, memory, root disk, and uptime".into(),
-                    ),
-                };
                 bar.child(
                     Button::new("ssh-health")
                         .ghost()
                         .xsmall()
-                        .label(label)
-                        .tooltip(tooltip)
-                        .when(self.health_task.is_none(), |button| {
-                            button.on_click(cx.listener(|view, _, _, cx| view.refresh_health(cx)))
-                        }),
+                        .label(if self.health_task.is_some() {
+                            "Hide Health"
+                        } else {
+                            "Health"
+                        })
+                        .tooltip("Toggle live Linux host metrics")
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_health(cx))),
                 )
             })
             .children(size)

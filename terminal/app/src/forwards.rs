@@ -60,6 +60,9 @@ enum Destination {
 impl Workspace {
     pub(super) fn toggle_forwards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forwards_open = !self.forwards_open;
+        if self.forwards_open {
+            self.close_active_health(cx);
+        }
         self.broadcast_open = false;
         if self.forwards_open && self.forwards.is_none() {
             let input = |label, window: &mut Window, cx: &mut Context<Self>| {
@@ -521,7 +524,7 @@ fn run_ssh(
     }
 }
 
-struct Job(HANDLE);
+pub(super) struct Job(HANDLE);
 impl Drop for Job {
     fn drop(&mut self) {
         // SAFETY: this job handle is owned by this value.
@@ -532,7 +535,7 @@ impl Drop for Job {
 }
 
 impl Job {
-    fn attach(child: &Child) -> io::Result<Self> {
+    pub(super) fn attach(child: &Child) -> io::Result<Self> {
         // SAFETY: Windows receives a valid child process handle and initialized job info.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
