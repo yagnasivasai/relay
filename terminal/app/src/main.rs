@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod appearance;
+mod command_history;
 mod credentials;
 #[cfg(windows)]
 mod ec2_key_picker;
@@ -5150,6 +5151,10 @@ fn main() {
                     })
             };
             appearance::apply_theme(terminal_theme, cx);
+            if !smoke && !workspace_smoke {
+                terminal_view::commands::load_snippets(cx);
+                command_history::init(cx);
+            }
             let terminal_font = if smoke || workspace_smoke {
                 terminal_font::TerminalFont::default()
             } else {

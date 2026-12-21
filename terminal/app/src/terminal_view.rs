@@ -1,3 +1,5 @@
+#[path = "commands.rs"]
+pub(crate) mod commands;
 use crate::appearance::TerminalTheme;
 use crate::profiles::{Profile, Transport};
 use crate::sftp_browser::SftpBrowser;
@@ -89,6 +91,8 @@ impl ScrollQueue {
 }
 
 pub struct TerminalView {
+    commands: commands::Commands,
+    production: bool,
     profile: Profile,
     focus: FocusHandle,
     frame: Rc<RefCell<Frame>>,
@@ -157,7 +161,15 @@ impl TerminalView {
             selection: None,
             smoke,
         });
+        let production = commands::production(&profile.name)
+            || match &profile.transport {
+                Transport::Ssh(ssh) => commands::production(&ssh.host),
+                Transport::Telnet { host, .. } => commands::production(host),
+                _ => false,
+            };
         Self {
+            commands: commands::Commands::new(&profile, cx),
+            production,
             profile,
             focus: cx.focus_handle(),
             frame,
@@ -429,6 +441,7 @@ impl TerminalView {
 
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_remote();
+        self.commands = commands::Commands::new(&self.profile, cx);
         self.sftp = None;
         self.sftp_visible = false;
         self.scroll_queue = None;
@@ -474,6 +487,7 @@ impl TerminalView {
     }
 
     fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        self.commands.inline = None;
         if self.disconnected {
             return;
         }
@@ -514,12 +528,25 @@ impl TerminalView {
         let revision = self.frame.borrow().viewport.map(|view| view.revision);
         // Preserve the displayed cells for paint and selection while the worker fills the spare.
         let mut cells = std::mem::take(&mut self.spare_cells);
+        let highlight = self.profile.color_scheme.is_none();
         let snapshot = cx.background_executor().spawn(async move {
             let session = session.upgrade()?;
             if let Some(palette) = palette {
                 session.set_palette(palette);
             }
             let result = session.snapshot(revision, &mut cells);
+            if highlight
+                && let Ok(view) = &result
+                && Some(view.revision) != revision
+                && !view.mode.contains(TermMode::ALT_SCREEN)
+            {
+                let colors = theme.palette();
+                for (index, row) in cells.chunks_exact_mut(view.columns).enumerate() {
+                    if view.cursor.is_none_or(|cursor| cursor.0 != index) {
+                        commands::highlight(row, &colors);
+                    }
+                }
+            }
             Some((result, cells))
         });
         self.snapshot_task = Some(cx.spawn(async move |view, cx| {
@@ -534,6 +561,7 @@ impl TerminalView {
                         let mut frame = view.frame.borrow_mut();
                         frame.viewport = Some(viewport);
                         std::mem::swap(&mut frame.cells, &mut cells);
+                        view.commands.refresh_inline(&frame, cx);
                         changed = true;
                         App::notify(cx, view.grid.entity_id());
                     }
@@ -548,10 +576,32 @@ impl TerminalView {
         }));
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let modifiers = &key.modifiers;
+        if key.key == "tab"
+            && *modifiers == Modifiers::default()
+            && let Some(suffix) = self.commands.suggestion()
+            && self.focus.is_focused(window)
+            && self.selection.is_none()
+            && self.ssh_prompt.is_none()
+        {
+            self.send(suffix.to_string(), cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key.key == "escape" && self.commands.suggestion().is_some() {
+            self.commands.inline = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if !modifiers.platform && !modifiers.alt {
+            if modifiers.control && modifiers.shift && key.key == "space" {
+                self.toggle_commands(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             let copy_key = modifiers.control && !modifiers.shift && key.key == "c"
                 || modifiers.control && !modifiers.shift && key.key == "insert";
             let paste_key = modifiers.control && !modifiers.shift && key.key == "v"
@@ -563,7 +613,7 @@ impl TerminalView {
                 return;
             }
             if paste_key {
-                self.paste_clipboard(cx);
+                self.paste_clipboard(window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -611,7 +661,23 @@ impl TerminalView {
             }
         };
         if let Some(text) = text {
-            self.send(text, cx);
+            let next = self.commands.expect_echo(&self.frame.borrow(), &text);
+            let submission = if text == "\r" && self.ssh_prompt.is_none() {
+                self.commands.inline.take()
+            } else {
+                None
+            };
+            if self.production && text == "\r" && self.command_risky() {
+                self.confirm_input(text, window, cx);
+            } else {
+                self.send(text, cx);
+                if self.status.is_none() && !self.disconnected && self.session.is_some() {
+                    if let Some(inline) = submission {
+                        self.commands.submitted(&self.frame.borrow(), inline);
+                    }
+                    self.commands.inline = next;
+                }
+            }
             cx.stop_propagation();
         }
     }
@@ -652,8 +718,8 @@ impl TerminalView {
     fn copy(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
         self.copy_selection(cx);
     }
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        self.paste_clipboard(cx);
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(window, cx);
     }
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let Some((start, end)) = self.selected_range() else {
@@ -682,16 +748,20 @@ impl TerminalView {
         }
     }
 
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+    fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-            if self.mode().contains(TermMode::BRACKETED_PASTE) {
-                self.send(
-                    format!("\x1b[200~{}\x1b[201~", normalized.replace('\x1b', "")),
-                    cx,
-                );
+            let warn = self.production
+                && (normalized.chars().any(char::is_control) || commands::risky(&normalized));
+            let text = if self.mode().contains(TermMode::BRACKETED_PASTE) {
+                format!("\x1b[200~{}\x1b[201~", normalized.replace('\x1b', ""))
             } else {
-                self.send(normalized, cx);
+                normalized
+            };
+            if warn {
+                self.confirm_input(text, window, cx);
+            } else {
+                self.send(text, cx);
             }
         }
     }
@@ -856,7 +926,7 @@ impl TerminalView {
         )
     }
 
-    fn status_bar(&self, cx: &App) -> impl IntoElement {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connection = match &self.profile.transport {
             Transport::Ssh(ssh) => format!("SSH • {}@{}", ssh.user, ssh.host),
             Transport::Telnet { host, port } => format!("{host}:{port}"),
@@ -894,6 +964,30 @@ impl TerminalView {
                         .child(if sync { "SFTP / Follow CWD" } else { "SFTP" }),
                 )
             })
+            .child(
+                Button::new("production-guard")
+                    .ghost()
+                    .xsmall()
+                    .label(if self.production { "PROD" } else { "Guard" })
+                    .when(self.production, |button| {
+                        button.text_color(cx.theme().danger)
+                    })
+                    .tooltip("Toggle production warnings for this pane")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.production = !view.production;
+                        view.focus.focus(window, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("command-tools")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::default().path("icons/terminal.svg"))
+                    .tooltip("Snippets and recent commands (Ctrl+Shift+Space)")
+                    .accessibility_label("Command snippets")
+                    .on_click(cx.listener(|view, _, window, cx| view.toggle_commands(window, cx))),
+            )
             .children(size)
             .child(div().flex_none().child("UTF-8"))
             .child(
@@ -979,7 +1073,7 @@ impl Render for TerminalView {
             .focus(|style| style.border_1().border_color(cx.theme().ring))
             .border_1()
             .border_color(cx.theme().background)
-            .when(self.disconnected, |pane| {
+            .when(self.production || self.disconnected, |pane| {
                 pane.border_color(cx.theme().danger)
                     .focus(|style| style.border_color(cx.theme().danger))
             })
@@ -1004,6 +1098,7 @@ impl Render for TerminalView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                    view.commands.inline = None;
                     view.focus.focus(window, cx);
                     view.reset_cursor_blink();
                     if event.click_count >= 2 {
@@ -1019,13 +1114,14 @@ impl Render for TerminalView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                    view.commands.inline = None;
                     view.focus.focus(window, cx);
                     view.reset_cursor_blink();
                     if view.selected_range().is_some() {
                         view.copy_selection(cx);
                         view.set_selection(None, cx);
                     } else {
-                        view.paste_clipboard(cx);
+                        view.paste_clipboard(window, cx);
                     }
                     cx.stop_propagation();
                 }),
@@ -1075,6 +1171,15 @@ impl Render for TerminalView {
                         session,
                         frame: self.frame.clone(),
                         cursor_visible: self.cursor_visible,
+                        suggestion: if self.focus.is_focused(window)
+                            && self.selection.is_none()
+                            && self.ssh_prompt.is_none()
+                            && !self.disconnected
+                        {
+                            self.commands.suggestion()
+                        } else {
+                            None
+                        },
                     })),
             );
         } else if matches!(self.profile.transport, Transport::Ssh(_)) {
@@ -1177,6 +1282,9 @@ impl Render for TerminalView {
                     .text_color(cx.theme().popover_foreground)
                     .child(status.clone()),
             );
+        }
+        if let Some(panel) = self.command_panel(cx) {
+            pane = pane.child(panel);
         }
         let mut root = div().size_full().flex().flex_col();
         if let Some(prompt) = &self.ssh_prompt {

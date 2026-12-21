@@ -134,6 +134,37 @@ async fn choose_kubernetes_setting(
 
 pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
+        let view = test_workspace.read(cx);
+        let tab = view.tabs[view.active].terminal().unwrap();
+        let dock = tab.dock.read(cx);
+        let terminal = terminal_target(dock, window, cx, tab.last_focus.as_ref())
+            .and_then(|(_, id, _)| dock.panel(id))
+            .and_then(|panel| panel.view().downcast::<TerminalView>().ok());
+        let Some(terminal) = terminal else {
+            eprintln!("No fixture terminal");
+            cx.quit();
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let result = TerminalView::verify_commands(&terminal, cx).await;
+                cx.update(|window, cx| match result {
+                    Ok(()) => {
+                        println!("GPUI snippet persistence, Tab completion and Escape passed");
+                        run_workspace(test_workspace, window);
+                    }
+                    Err(error) => {
+                        eprintln!("GPUI command box failed: {error:#}");
+                        cx.quit();
+                    }
+                })
+            })
+            .detach_and_log_err(cx);
+    });
+}
+
+fn run_workspace(test_workspace: Entity<Workspace>, window: &mut Window) {
+    window.on_next_frame(move |window, cx| {
                         let outcome = test_workspace.update(cx, |workspace, cx| {
                             workspace_smoke_test(workspace, window, cx)
                         });

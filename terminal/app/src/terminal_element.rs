@@ -58,6 +58,7 @@ pub struct TerminalOverlay {
     pub session: Arc<Session>,
     pub frame: Rc<RefCell<Frame>>,
     pub cursor_visible: bool,
+    pub suggestion: Option<SharedString>,
 }
 
 impl Element for TerminalOverlay {
@@ -139,21 +140,41 @@ impl Element for TerminalOverlay {
         _: &mut (),
         _: &mut (),
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
         let frame = self.frame.borrow();
         let Some(view) = frame.viewport else {
             return;
         };
         let cell = frame.typography.cell;
-        if let Some((row, col, shape)) = view.cursor
-            && (self.cursor_visible || !view.cursor_blinking)
-        {
+        if let Some((row, col, shape)) = view.cursor {
             let grid = grid_bounds(bounds);
             let origin = point(
                 grid.origin.x + cell.width * col as f32,
                 grid.origin.y + cell.height * row as f32,
             );
+            if let Some(text) = &self.suggestion {
+                let run = TextRun {
+                    len: text.len(),
+                    font: frame.typography.font(),
+                    color: Hsla::from(rgb(view.cursor_color)).opacity(0.55),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    text.clone(),
+                    frame.typography.font_size_px(),
+                    &[run],
+                    Some(cell.width),
+                );
+                window.with_content_mask(Some(ContentMask { bounds: grid }), |window| {
+                    let _ = line.paint(origin, cell.height, TextAlign::Left, None, window, cx);
+                });
+            }
+            if !self.cursor_visible && view.cursor_blinking {
+                return;
+            }
             let cursor = match shape {
                 CursorShape::Beam => Bounds::new(origin, size(px(2.), cell.height)),
                 CursorShape::Underline => Bounds::new(
