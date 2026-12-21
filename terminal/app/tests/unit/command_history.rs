@@ -80,7 +80,7 @@ fn restart_restores_only_submitted_commands_and_clear_survives_reopen() {
         first.remember("git status".into(), true);
         first.remember("kubectl get pods".into(), true);
         first.remember("echo {{value}}".into(), false);
-        first.remember("export TOKEN=fixture".into(), true);
+        first.remember("export TOKEN=".into(), true);
         assert_eq!(second.read().entries.len(), 3);
         drop((first, second, store));
         flush(&jobs);

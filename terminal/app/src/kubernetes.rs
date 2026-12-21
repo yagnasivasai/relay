@@ -28,7 +28,7 @@ pub(crate) fn join_kubeconfigs(files: &[String]) -> Result<Option<String>> {
     })?))
 }
 
-fn command(executable: &str, kubeconfig: Option<&str>) -> Command {
+pub(crate) fn command(executable: &str, kubeconfig: Option<&str>) -> Command {
     let mut command = Command::new(executable);
     if let Some(files) = kubeconfig {
         command.env("KUBECONFIG", files);

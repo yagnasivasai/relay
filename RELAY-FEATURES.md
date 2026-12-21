@@ -70,6 +70,22 @@ Use **Save to folder** in either login form to choose **Default** or a custom fo
 
 Use a verified fingerprint or a trusted OpenSSH `known_hosts` file when available. With Trust on First Use, Relay records the first host key and rejects later key changes. Use **Advanced settings** for jump hosts, Pageant, agent forwarding, keyboard-interactive prompts, and connection reuse. Select a saved connection in the launcher to open it. The connection’s action menu lets you edit or remove it.
 
+### Broadcast a command to SSH sessions
+
+Open the SSH sessions you want to use, then choose **Settings → SSH broadcast**. Check the sessions you want to target, enter one command, and press **Enter** to send it to the checked sessions. Each selected pane gets a result column with its exit status and selectable output. Scroll horizontally to see more columns.
+
+Relay runs each command in a separate, non-interactive SSH channel using the remote account's default shell. The command has no access to the pane's current working directory or variables set in its interactive shell. A run can target up to 16 panes, with up to four commands running concurrently. Each command has a 30-second execution timeout and a 32 KiB capture limit per output stream. Results arrive as each command finishes.
+
+### Check Linux host health
+
+Click **Health** in a connected SSH pane to see one-minute load average, memory usage, and usage for the root filesystem. Hover over the result for uptime. Click again for a fresh sample. The Linux host needs `/proc`, `awk`, and `df`. Relay uses a separate channel on the existing SSH connection and only samples when you click.
+
+## Port forwarding
+
+Open **Settings → Port forwards**. Choose **SSH tunnel** and select a connected session, then enter a remote host, local port, and destination port. For **Kubernetes**, enter a context and resource such as `service/api`, the namespace if needed, and both ports. Relay uses the configured kubectl and kubeconfig. Click **Start** and wait for **Active** before using the displayed loopback address. Click **Stop** to release the listener, or leave the manager to keep a forward running while you work.
+
+SSH forwards use the selected connection and stop when that connection ends. Kubernetes forwards stop when their kubectl process exits. Both bind only to `127.0.0.1` and are recreated manually after restarting Relay.
+
 ## Browse and transfer files with SFTP
 
 1. In a connected SSH pane, click the folder icon to open the drawer. Use the breadcrumbs or remote path field to navigate, and drag the drawer’s left edge to resize it.

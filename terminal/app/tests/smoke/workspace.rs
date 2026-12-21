@@ -147,14 +147,18 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
         };
         window
             .spawn(cx, async move |cx| {
-                let result = TerminalView::verify_commands(&terminal, cx).await;
+                let result = async {
+                    TerminalView::verify_commands(&terminal, cx).await?;
+                    crate::forwards::smoke::verify(&test_workspace, cx).await
+                }
+                .await;
                 cx.update(|window, cx| match result {
                     Ok(()) => {
                         println!("GPUI snippet persistence, Tab completion and Escape passed");
                         run_workspace(test_workspace, window);
                     }
                     Err(error) => {
-                        eprintln!("GPUI command box failed: {error:#}");
+                        eprintln!("GPUI terminal fixture failed: {error:#}");
                         cx.quit();
                     }
                 })

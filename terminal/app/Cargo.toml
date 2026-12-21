@@ -19,7 +19,7 @@ tempfile = "3"
 toml = "0.8"
 time = "0.3"
 zeroize = "1.8"
-windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 russh-sftp = "=4.0.0"

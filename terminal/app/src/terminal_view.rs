@@ -18,7 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use relay_terminal_core::ssh::{AuthChallenge, SshConnection};
+use relay_terminal_core::ssh::{AuthChallenge, LinuxHealth, SshConnection};
 use relay_terminal_core::{CellFlags, DisplayCell, Session, TermMode};
 use std::{
     cell::{Cell, RefCell},
@@ -103,6 +103,8 @@ pub struct TerminalView {
     initial_size: async_channel::Sender<relay_terminal_core::Size>,
     session: Option<Arc<Session>>,
     ssh: Option<SshConnection>,
+    health_task: Option<Task<()>>,
+    health: Option<Result<LinuxHealth, SharedString>>,
     sftp: Option<Entity<SftpBrowser>>,
     sftp_visible: bool,
     sftp_width: Pixels,
@@ -180,6 +182,8 @@ impl TerminalView {
             initial_size,
             session: None,
             ssh: None,
+            health_task: None,
+            health: None,
             sftp: None,
             sftp_visible: false,
             sftp_width: px(350.),
@@ -402,6 +406,8 @@ impl TerminalView {
                     }
                     let _ = view.update(cx, |view, cx| {
                         view.disconnected = true;
+                        view.health_task = None;
+                        view.health = None;
                         view.status = Some("Session ended".into());
                         view.snapshot_dirty = true;
                         cx.notify();
@@ -435,12 +441,31 @@ impl TerminalView {
         (session_task, prompt_task)
     }
 
+    pub(crate) fn broadcast_target(&self) -> Option<(String, SshConnection)> {
+        let Transport::Ssh(profile) = &self.profile.transport else {
+            return None;
+        };
+        let ssh = self
+            .ssh
+            .as_ref()
+            .filter(|_| !self.disconnected && self.session.is_some())?;
+        Some((
+            format!(
+                "{} ({}@{}:{})",
+                self.profile.name, profile.user, profile.host, profile.port
+            ),
+            ssh.clone(),
+        ))
+    }
+
     pub(crate) fn is_disconnected(&self) -> bool {
         self.disconnected
     }
 
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_remote();
+        self.health_task = None;
+        self.health = None;
         self.commands = commands::Commands::new(&self.profile, cx);
         self.sftp = None;
         self.sftp_visible = false;
@@ -926,6 +951,29 @@ impl TerminalView {
         )
     }
 
+    fn refresh_health(&mut self, cx: &mut Context<Self>) {
+        let Some(ssh) = self
+            .ssh
+            .clone()
+            .filter(|_| !self.disconnected && self.health_task.is_none())
+        else {
+            return;
+        };
+        self.health = None;
+        let result = cx
+            .background_executor()
+            .spawn(async move { ssh.linux_health() });
+        self.health_task = Some(cx.spawn(async move |view, cx| {
+            let result = result.await;
+            let _ = view.update(cx, |view, cx| {
+                view.health_task = None;
+                view.health = Some(result.map_err(|error| error.to_string().into()));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connection = match &self.profile.transport {
             Transport::Ssh(ssh) => format!("SSH • {}@{}", ssh.user, ssh.host),
@@ -988,6 +1036,46 @@ impl TerminalView {
                     .accessibility_label("Command snippets")
                     .on_click(cx.listener(|view, _, window, cx| view.toggle_commands(window, cx))),
             )
+            .when(self.ssh.is_some() && !self.disconnected, |bar| {
+                let (label, tooltip) = match &self.health {
+                    Some(Ok(health)) => (
+                        format!(
+                            "Load {:.2}  RAM {}%  / {}%",
+                            health.load_one_minute,
+                            health.memory_used_percent,
+                            health.root_disk_used_percent
+                        ),
+                        format!(
+                            "Uptime {}d {}h {}m. Click to refresh.",
+                            health.uptime_seconds / 86400,
+                            health.uptime_seconds / 3600 % 24,
+                            health.uptime_seconds / 60 % 60
+                        ),
+                    ),
+                    Some(Err(error)) => (
+                        "Health unavailable".into(),
+                        format!("{error}. Click to retry."),
+                    ),
+                    None if self.health_task.is_some() => (
+                        "Checking health".into(),
+                        "Reading Linux health metrics".into(),
+                    ),
+                    None => (
+                        "Health".into(),
+                        "Check Linux load, memory, root disk, and uptime".into(),
+                    ),
+                };
+                bar.child(
+                    Button::new("ssh-health")
+                        .ghost()
+                        .xsmall()
+                        .label(label)
+                        .tooltip(tooltip)
+                        .when(self.health_task.is_none(), |button| {
+                            button.on_click(cx.listener(|view, _, _, cx| view.refresh_health(cx)))
+                        }),
+                )
+            })
             .children(size)
             .child(div().flex_none().child("UTF-8"))
             .child(
