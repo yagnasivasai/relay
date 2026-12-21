@@ -1,10 +1,12 @@
 name: CI
 
 on:
-  push:
-    branches: ['**']
   pull_request:
-  workflow_call:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_call:          # release.yml reuses this whole pipeline
 
 permissions:
   contents: read
@@ -15,15 +17,15 @@ concurrency:
 
 jobs:
   fmt:
-    name: Stage 1 - Format Check
-    runs-on: windows-latest
+    name: Format Check
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: cargo fmt --all -- --check
 
   clippy:
-    name: Stage 1 - Clippy
+    name: Clippy
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -34,7 +36,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   test:
-    name: Stage 2 - Workspace & Integration Tests
+    name: Workspace & Integration Tests
     needs: [fmt, clippy]
     runs-on: windows-latest
     timeout-minutes: 45
@@ -54,11 +56,61 @@ jobs:
 
       - name: Windows SFTP panel integration test
         timeout-minutes: 5
+        run: >
+          cargo test --locked -p relay
+          sftp_browser::gui_test::windows_sftp_opens_inside_terminal_view
+          -- --exact --ignored --test-threads=1
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: [fmt, clippy]          # runs in parallel with tests
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            artifact: relay-windows-x64
+          - target: aarch64-pc-windows-msvc
+            artifact: relay-windows-arm64
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile release executable
+        run: cargo build --release --locked -p relay --target ${{ matrix.target }}
+
+      - name: Name executable by architecture
         shell: pwsh
         run: |
-          $test = 'sftp::browser::gui_test::windows_sftp_opens_inside_terminal_view'
-          $listed = cargo test --locked -p relay $test -- --exact --ignored --list
-          if ($LASTEXITCODE -ne 0 -or $listed -notcontains "${test}: test") {
-            throw "Could not find the ignored SFTP fixture $test"
-          }
-          cargo test --locked -p relay $test -- --exact --ignored --test-threads=1
+          Copy-Item -LiteralPath "target/${{ matrix.target }}/release/relay.exe" `
+                    -Destination "target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe"
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke-test:
+    name: Release Smoke Tests
+    needs: [build]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: relay-windows-x64
+          path: bin
+      - name: Windows release smoke tests
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./tests/windows-smoke.ps1 -Executable ./bin/relay-windows-x64.exe
