@@ -8,8 +8,8 @@ use crate::terminal_core::{CellFlags, DisplayCell, Session, TermMode};
 use crate::terminal_element::{Frame, TerminalGrid, TerminalOverlay, grid_size};
 use crate::terminal_font::{DEFAULT_FONT_SIZE, TerminalTypography, set_font_size};
 use crate::{
-    ClosePane, CopySelection, DecreaseTerminalFontSize, DismissSearch, Find,
-    IncreaseTerminalFontSize, Paste, ResetTerminalFontSize,
+    ClosePane, CopySelection, DecreaseTerminalFontSize, DismissSearch, DismissSftp, Find,
+    IncreaseTerminalFontSize, Paste, ResetTerminalFontSize, ToggleSftp,
 };
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable,
@@ -820,6 +820,13 @@ impl TerminalView {
                 .and_then(|session| session.try_shell_directory());
             self.sftp = Some(cx.new(|cx| SftpBrowser::new(connection, directory, window, cx)));
         }
+        if self.sftp_visible {
+            if let Some(browser) = &self.sftp {
+                browser.read(cx).filter_focus(cx).focus(window, cx);
+            }
+        } else {
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1228,6 +1235,9 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(|view, _: &ToggleSftp, window, cx| {
+                view.toggle_sftp(window, cx);
+            }))
             .on_action(|_: &IncreaseTerminalFontSize, _, cx| {
                 set_font_size(TerminalTypography::current(cx).font_size + 1, cx);
             })
@@ -1377,7 +1387,7 @@ impl Render for TerminalView {
                             .ghost()
                             .small()
                             .icon(Icon::default().path(icon))
-                            .tooltip(label)
+                            .tooltip_with_action(label, &ToggleSftp, Some("Terminal"))
                             .accessibility_label(label)
                             .on_click(
                                 cx.listener(|view, _, window, cx| view.toggle_sftp(window, cx)),
@@ -1549,9 +1559,15 @@ impl Render for TerminalView {
                         }
                     }),
                 )
-                .child(
+                .child(crate::ui::fade_in(
                     div()
                         .id("sftp-drawer")
+                        .key_context("SftpDrawer")
+                        .on_action(cx.listener(|view, _: &DismissSftp, window, cx| {
+                            if view.sftp_visible {
+                                view.toggle_sftp(window, cx);
+                            }
+                        }))
                         .relative()
                         .w(width)
                         .flex_none()
@@ -1584,7 +1600,9 @@ impl Render for TerminalView {
                                     },
                                 ),
                         ),
-                );
+                    "sftp-drawer-enter",
+                    cx,
+                ));
         }
         root.child(row).child(self.status_bar(cx))
     }

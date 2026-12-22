@@ -1,7 +1,7 @@
 //! SSH and EC2 login editor, keyboard focus, and save controls.
 
 use crate::*;
-use gpui_component::notification::{Notification, NotificationType};
+use gpui_component::notification::NotificationType;
 
 fn login_field(editor: &LoginEditor, label: &'static str, index: usize, cx: &App) -> Div {
     let input = &editor.fields[index];
@@ -477,20 +477,15 @@ impl Workspace {
                                 };
                                 view.login_editor = None;
                                 view.profiles_focus.focus(window, cx);
-                                window.push_notification(
-                                    Notification::from(status)
-                                        .with_type(NotificationType::Success)
-                                        .placement(Anchor::BottomRight),
-                                    cx,
-                                );
+                                crate::ui::toast(window, cx, NotificationType::Success, status);
                             }
                             Err(error) => {
                                 view.login_status = Some(format!("{error:#}").into());
-                                window.push_notification(
-                                    Notification::from("Could not save connection")
-                                        .with_type(NotificationType::Error)
-                                        .placement(Anchor::BottomRight),
+                                crate::ui::toast(
+                                    window,
                                     cx,
+                                    NotificationType::Error,
+                                    "Could not save connection",
                                 );
                             }
                         }

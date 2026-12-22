@@ -18,6 +18,30 @@ fn workspace_keys_route_actions_by_focus_context() {
         bindings
     };
     assert!(
+        resolve("escape", "WorkspaceTool")[0]
+            .action()
+            .as_any()
+            .is::<super::DismissWorkspaceTool>()
+    );
+    assert!(
+        resolve("escape", "SftpDrawer")[0]
+            .action()
+            .as_any()
+            .is::<super::DismissSftp>()
+    );
+    assert!(
+        resolve("ctrl-alt-shift-f", "Terminal")[0]
+            .action()
+            .as_any()
+            .is::<super::ToggleSftp>()
+    );
+    assert!(
+        resolve("ctrl-l", "KubernetesTab")[0]
+            .action()
+            .as_any()
+            .is::<super::FocusKubernetesCommand>()
+    );
+    assert!(
         resolve("ctrl-pageup", "Workspace")[0]
             .action()
             .as_any()

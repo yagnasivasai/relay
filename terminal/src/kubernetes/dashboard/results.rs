@@ -17,15 +17,14 @@ impl Workspace {
         if let Some(path) = &self.kubernetes_view_path
             && let Err(error) = write_json(path, &self.kubernetes_view)
         {
-            drop(window.prompt(
-                PromptLevel::Warning,
-                "Kubernetes view settings",
-                Some(&format!(
-                    "Using these settings for this session. Could not save them: {error}"
-                )),
-                &["OK"],
+            crate::ui::toast(
+                window,
                 cx,
-            ));
+                gpui_component::notification::NotificationType::Warning,
+                &format!(
+                    "Kubernetes view settings apply for this session only. Save failed: {error}"
+                ),
+            );
         }
         cx.notify();
     }

@@ -90,7 +90,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .child(
+            .child(crate::ui::fade_in(
                 div()
                     .id("profile-modal-backdrop")
                     .absolute()
@@ -99,7 +99,9 @@ impl Workspace {
                     .on_click(cx.listener(|workspace, _, window, cx| {
                         workspace.toggle_profiles(window, cx)
                     })),
-            )
+                "connections-backdrop",
+                cx,
+            ))
             .child(
                 div()
                     .id("profile-modal")

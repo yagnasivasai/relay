@@ -137,13 +137,42 @@ impl Render for Workspace {
             }
             None => {}
         }
-        root = root.relative().child(if self.forwards_open {
-            self.render_forwards(cx)
-        } else if self.broadcast_open {
-            self.render_broadcast(window, cx)
-        } else {
-            body.into_any_element()
-        });
+        root = root
+            .relative()
+            .child(if self.forwards_open || self.broadcast_open {
+                let panel = if self.forwards_open {
+                    self.render_forwards(cx)
+                } else {
+                    self.render_broadcast(window, cx)
+                };
+                crate::ui::fade_in(
+                    div()
+                        .id("workspace-tool")
+                        .key_context("WorkspaceTool")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .on_action(cx.listener(
+                            |workspace, _: &DismissWorkspaceTool, window, cx| {
+                                if workspace.forwards_open {
+                                    workspace.toggle_forwards(window, cx);
+                                } else if workspace.broadcast_open {
+                                    workspace.toggle_broadcast(window, cx);
+                                }
+                            },
+                        ))
+                        .child(panel),
+                    if self.forwards_open {
+                        "forwards-enter"
+                    } else {
+                        "broadcast-enter"
+                    },
+                    cx,
+                )
+            } else {
+                body.into_any_element()
+            });
         if self.profiles_open {
             root = root.child(self.profile_modal(cx));
         }

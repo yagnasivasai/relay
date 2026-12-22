@@ -98,6 +98,13 @@ impl Workspace {
             ))
             .track_focus(&self.kubernetes_focus)
             .key_context("KubernetesTab")
+            .on_action(
+                cx.listener(|workspace, _: &FocusKubernetesCommand, window, cx| {
+                    if let Some(input) = &workspace.kubernetes_input {
+                        input.focus_handle(cx).focus(window, cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|workspace, _: &RunKubernetesCommand, _, cx| {
                 workspace.run_kubernetes_command(cx)
             }))

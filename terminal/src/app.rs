@@ -2,9 +2,10 @@
 
 use crate::*;
 
-pub(crate) fn workspace_key_bindings() -> [KeyBinding; 23] {
+pub(crate) fn workspace_key_bindings() -> [KeyBinding; 27] {
     [
         KeyBinding::new("ctrl-enter", RunKubernetesCommand, Some("KubernetesTab")),
+        KeyBinding::new("ctrl-l", FocusKubernetesCommand, Some("KubernetesTab")),
         KeyBinding::new("tab", NoAction, Some("Terminal")),
         KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
         KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
@@ -17,6 +18,9 @@ pub(crate) fn workspace_key_bindings() -> [KeyBinding; 23] {
         KeyBinding::new("ctrl-shift-f", Find, Some("Terminal")),
         KeyBinding::new("escape", DismissSearch, Some("TerminalSearch")),
         KeyBinding::new("escape", DismissProfiles, Some("ProfilesDialog")),
+        KeyBinding::new("escape", DismissWorkspaceTool, Some("WorkspaceTool")),
+        KeyBinding::new("ctrl-alt-shift-f", ToggleSftp, Some("Terminal")),
+        KeyBinding::new("escape", DismissSftp, Some("SftpDrawer")),
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-t", NewTab, Some("Workspace")),
         KeyBinding::new("ctrl-pagedown", NextWorkspaceTab, Some("Workspace")),

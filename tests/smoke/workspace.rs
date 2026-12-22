@@ -913,6 +913,21 @@ fn workspace_smoke_test(
     for theme in appearance::TerminalTheme::ALL {
         appearance::apply_theme(theme, cx);
         let colors = &cx.theme().colors;
+        for status in [colors.danger, colors.warning, colors.success] {
+            for surface in [
+                colors.background,
+                colors.sidebar,
+                colors.secondary_hover,
+                colors.secondary_active,
+                colors.tab_active,
+            ] {
+                anyhow::ensure!(
+                    appearance::contrast_ratio(status, surface) >= 4.5,
+                    "{} semantic status text is below AA contrast",
+                    theme.label()
+                );
+            }
+        }
         for (label, text, backgrounds) in [
             (
                 "muted chrome",

@@ -223,6 +223,23 @@ fn readable_chrome_text(
     }
 }
 
+fn readable_status(
+    color: gpui_kit::Hsla,
+    foreground: gpui_kit::Hsla,
+    surfaces: &[gpui_kit::Hsla],
+) -> gpui_kit::Hsla {
+    for step in 0..=16 {
+        let candidate = color.blend(foreground.opacity(step as f32 / 16.));
+        if surfaces
+            .iter()
+            .all(|surface| contrast_ratio(candidate, *surface) >= 4.5)
+        {
+            return candidate;
+        }
+    }
+    readable_chrome_text(foreground, foreground, surfaces)
+}
+
 pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
     let palette = choice.palette();
     let background = gpui_kit::Hsla::from(rgb(palette.background.unwrap_or(0x282a36)));
@@ -275,6 +292,11 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
         colors.tab_active_foreground =
             readable_chrome_text(foreground, foreground, &[selected_tab, border]);
         colors.tab_foreground = readable_chrome_text(muted, foreground, &[bar, hover, border]);
+        let status_surfaces = [background, surface, hover, border, selected_tab];
+        colors.danger = readable_status(colors.danger, foreground, &status_surfaces);
+        colors.warning = readable_status(colors.warning, foreground, &status_surfaces);
+        colors.success = readable_status(colors.success, foreground, &status_surfaces);
+        colors.danger_foreground = primary_foreground(colors.danger);
     });
     cx.set_global(choice);
 }
