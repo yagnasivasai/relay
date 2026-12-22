@@ -9,15 +9,17 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.target }})
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-pc-windows-msvc
+            runner: windows-latest
             artifact: relay-windows-x64
           - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
             artifact: relay-windows-arm64
     steps:
       - uses: actions/checkout@v7
@@ -46,7 +48,6 @@ jobs:
           retention-days: 14
 
       - name: Windows release smoke tests
-        if: matrix.target == 'x86_64-pc-windows-msvc'
         timeout-minutes: 3
         shell: pwsh
         run: ./tests/windows-smoke.ps1 -Executable ./target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe

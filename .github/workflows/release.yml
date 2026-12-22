@@ -17,7 +17,7 @@ jobs:
   publish:
     name: Publish Release
     needs: [ci, windows]
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 15
     permissions:
       contents: write
@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
 
       - name: Ensure tag is on main
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+        run: git merge-base --is-ancestor "$env:GITHUB_SHA" origin/main
 
       - uses: actions/download-artifact@v8
         with:
@@ -40,14 +40,19 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-          for executable in release/*.exe; do
-            mv -- "$executable" "${executable%.exe}-$RELEASE_TAG.exe"
-          done
+          foreach ($architecture in 'x64', 'arm64') {
+            $name = "relay-windows-$architecture"
+            Rename-Item -LiteralPath "release/$name.exe" -NewName "$name-$env:RELEASE_TAG.exe"
+          }
 
       - name: Generate SHA-256 checksums
         working-directory: release
-        run: sha256sum *.exe > SHA256SUMS.txt
+        run: |
+          $checksums = Get-ChildItem -File -Filter '*.exe' | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $checksums | Set-Content -LiteralPath SHA256SUMS.txt -Encoding utf8NoBOM
 
       - name: Publish GitHub Release
         env:
@@ -55,10 +60,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-          gh release create "$RELEASE_TAG" \
-            release/*.exe release/SHA256SUMS.txt \
-            LICENSE LICENSE-LUCIDE LICENSE-DEVICON LICENSE-FONTS \
-            --verify-tag \
-            --title "Relay $RELEASE_TAG" \
-            --generate-notes
+          $assets = @(
+            Get-ChildItem -LiteralPath release -File -Filter '*.exe' | Sort-Object Name |
+              ForEach-Object { $_.FullName }
+            'release/SHA256SUMS.txt'
+            'LICENSE'
+            'LICENSE-LUCIDE'
+            'LICENSE-DEVICON'
+            'LICENSE-FONTS'
+          )
+          gh release create "$env:RELEASE_TAG" @assets --verify-tag --title "Relay $env:RELEASE_TAG" --generate-notes

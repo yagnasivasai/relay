@@ -21,7 +21,7 @@ concurrency:
 jobs:
   fmt:
     name: Format Check
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -76,7 +76,7 @@ jobs:
     name: Build (${{ matrix.target }})
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     needs: [windows]
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 5
     strategy:
       fail-fast: false
