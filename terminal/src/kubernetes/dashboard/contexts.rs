@@ -14,6 +14,7 @@ impl Workspace {
         }
         let tab = self.kubernetes_tab(window, cx);
         self.tabs.push(tab);
+        self.new_tab_ripple = appearance::TabAnimation::motion_allowed(cx).then(Instant::now);
         self.select_tab(self.tabs.len() - 1, window, cx);
         self.load_kubernetes_contexts(cx);
     }

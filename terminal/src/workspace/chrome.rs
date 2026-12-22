@@ -5,6 +5,77 @@ use crate::*;
 #[derive(Clone)]
 struct DraggedTab(EntityId, String);
 
+fn settings_switch(
+    id: &'static str,
+    label: &'static str,
+    checked: impl Fn(&App) -> bool + Copy + 'static,
+    change: impl Fn(bool, &mut App) -> gpui_kit::Result<()> + Copy + 'static,
+) -> PopupMenuItem {
+    let apply = move |enabled, window: &mut Window, cx: &mut App| {
+        if let Err(error) = change(enabled, cx) {
+            crate::ui::toast(
+                window,
+                cx,
+                gpui_component::notification::NotificationType::Error,
+                &format!("Could not change {label}: {error}"),
+            );
+        }
+        cx.refresh_windows();
+    };
+    PopupMenuItem::element(move |_, cx| {
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(label)
+            .child(
+                gpui_component::switch::Switch::new(id)
+                    .small()
+                    .tab_stop(false)
+                    .accessibility_label(label)
+                    .checked(checked(cx))
+                    .on_change(move |enabled, window, cx| {
+                        cx.stop_propagation();
+                        apply(*enabled, window, cx);
+                    }),
+            )
+    })
+    .accessibility_label(label)
+    .on_click(move |_, window, cx| apply(!checked(cx), window, cx))
+}
+
+#[derive(Default)]
+pub(crate) struct TabHover {
+    target: Option<EntityId>,
+    transition: Option<((Pixels, Pixels), Instant)>,
+    pub(crate) painted: Rc<Cell<Option<(Pixels, Pixels)>>>,
+}
+
+pub(crate) struct TabReorder {
+    offsets: HashMap<EntityId, Pixels>,
+    started: Instant,
+}
+
+impl TabReorder {
+    const DURATION: Duration = Duration::from_millis(180);
+
+    fn remaining(&self) -> f32 {
+        (1. - self.started.elapsed().as_secs_f32() / Self::DURATION.as_secs_f32())
+            .max(0.)
+            .powi(3)
+    }
+}
+
+fn animation_phase(started: Instant, duration: Duration, window: &Window) -> Option<f32> {
+    let progress = started.elapsed().as_secs_f32() / duration.as_secs_f32();
+    (progress < 1.).then(|| {
+        window.request_animation_frame();
+        progress
+    })
+}
+
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -19,6 +90,44 @@ impl Render for DraggedTab {
 }
 
 impl Workspace {
+    pub(super) fn animate_tab_reorder(&mut self, source: usize, destination: usize, cx: &App) {
+        if !appearance::TabAnimation::motion_allowed(cx) {
+            self.tab_reorder = None;
+            return;
+        }
+        let (Some(from), Some(to)) = (
+            self.tab_scroll.bounds_for_item(source),
+            self.tab_scroll.bounds_for_item(destination),
+        ) else {
+            return;
+        };
+        let (moved, neighbor) = if source < destination {
+            (from.right() - to.right(), from.size.width)
+        } else {
+            (from.left() - to.left(), -from.size.width)
+        };
+        let mut offsets = HashMap::new();
+        if let Some(previous) = self.tab_reorder.take() {
+            let remaining = previous.remaining();
+            if remaining > 0. {
+                offsets.extend(
+                    previous
+                        .offsets
+                        .into_iter()
+                        .map(|(id, offset)| (id, offset * remaining)),
+                );
+            }
+        }
+        for index in source.min(destination)..=source.max(destination) {
+            let delta = if index == source { moved } else { neighbor };
+            *offsets.entry(self.tabs[index].id()).or_insert(px(0.)) += delta;
+        }
+        self.tab_reorder = Some(TabReorder {
+            offsets,
+            started: Instant::now(),
+        });
+    }
+
     pub(crate) fn tab_switcher_items(
         mut menu: PopupMenu,
         tabs: &[(EntityId, String)],
@@ -49,7 +158,32 @@ impl Workspace {
     }
 
     pub(crate) fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use appearance::TabAnimation;
+
         let spacing = cx.theme().spacing_tokens();
+        use settings::tab_motion::TabMotionSettings;
+
+        let tab_animation =
+            TabMotionSettings::preview_effect(cx).unwrap_or_else(|| *cx.global::<TabAnimation>());
+        let tab_motion = TabMotionSettings::current(cx);
+        let animate_tab = window.is_window_active() && TabAnimation::motion_allowed(cx);
+        let animate_effect =
+            window.is_window_active() && !cx.reduce_motion() && tab_animation != TabAnimation::Off;
+        let reordering = self
+            .tab_reorder
+            .as_ref()
+            .filter(|_| animate_tab)
+            .and_then(|reorder| {
+                let remaining = reorder.remaining();
+                (remaining > 0.).then(|| {
+                    window.request_animation_frame();
+                    (reorder, remaining)
+                })
+            });
+        let ripple = self
+            .new_tab_ripple
+            .filter(|_| animate_tab)
+            .and_then(|started| animation_phase(started, Duration::from_millis(330), window));
         let mut tabs = div()
             .id("shared-tabs")
             .role(Role::TabList)
@@ -64,133 +198,227 @@ impl Workspace {
         for (index, tab) in self.tabs.iter().enumerate() {
             let id = tab.id();
             let active = index == self.active;
-            let disconnected = tab
+            let terminal = tab
                 .terminal()
                 .and_then(|tab| {
                     let dock = tab.dock.read(cx);
                     terminal_target(dock, window, cx, tab.last_focus.as_ref())
                         .and_then(|(_, id, _)| dock.panel(id))
                 })
-                .and_then(|panel| panel.view().downcast::<TerminalView>().ok())
-                .is_some_and(|terminal| terminal.read(cx).is_disconnected());
+                .and_then(|panel| panel.view().downcast::<TerminalView>().ok());
+            let terminal = terminal.as_ref().map(|terminal| terminal.read(cx));
+            let disconnected = terminal.is_some_and(TerminalView::is_disconnected);
+            let reconnect = terminal
+                .filter(|terminal| animate_tab && !terminal.is_disconnected())
+                .and_then(TerminalView::ssh_reconnected_at)
+                .and_then(|started| animation_phase(started, Duration::from_millis(500), window));
+            let offset = reordering
+                .and_then(|(reorder, remaining)| {
+                    reorder.offsets.get(&id).map(|offset| *offset * remaining)
+                })
+                .unwrap_or(px(0.));
             let accent = if disconnected {
                 cx.theme().danger
             } else {
                 cx.theme().ring
             };
             tabs = tabs.child(
-                div()
-                    .id(("workspace-tab", id))
-                    .role(Role::Tab)
-                    .aria_label(tab.title().to_owned())
-                    .aria_selected(active)
-                    .when(disconnected, |tab| tab.aria_description("Disconnected"))
-                    .group("workspace-tab")
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .occlude()
-                    .h_full()
-                    .flex_none()
-                    .max_w(px(180.))
-                    .px(spacing.xs)
-                    .gap(spacing.xs)
-                    .border_r_1()
-                    .border_color(cx.theme().title_bar_border)
-                    .text_sm()
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .hover(|style| {
-                        if active {
-                            style.bg(cx.theme().tab_active)
+                // Keep the layout slot still while the tab slides into it.
+                div().flex().h_full().flex_none().child(
+                    div()
+                        .id(("workspace-tab", id))
+                        .role(Role::Tab)
+                        .aria_label(tab.title().to_owned())
+                        .aria_selected(active)
+                        .when(disconnected, |tab| tab.aria_description("Disconnected"))
+                        .group("workspace-tab")
+                        .relative()
+                        .left(offset)
+                        .flex()
+                        .items_center()
+                        .occlude()
+                        .h_full()
+                        .flex_none()
+                        .max_w(px(180.))
+                        .px(spacing.xs)
+                        .gap(spacing.xs)
+                        .border_r_1()
+                        .border_color(cx.theme().title_bar_border)
+                        .text_sm()
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
+                            let hover = &mut workspace.tab_hover;
+                            if *hovered {
+                                hover.target = Some(id);
+                                hover.transition =
+                                    hover.painted.get().map(|from| (from, Instant::now()));
+                                cx.notify();
+                            } else if hover.target == Some(id) {
+                                hover.target = None;
+                                cx.notify();
+                            }
+                        }))
+                        .active(|style| style.bg(cx.theme().secondary_active))
+                        .focus_visible(|style| style.border_b_2().border_color(cx.theme().ring))
+                        .text_color(if disconnected {
+                            accent
+                        } else if active {
+                            cx.theme().tab_active_foreground
                         } else {
-                            style.bg(cx.theme().secondary_hover)
-                        }
-                    })
-                    .active(|style| style.bg(cx.theme().secondary_active))
-                    .focus_visible(|style| style.border_b_2().border_color(cx.theme().ring))
-                    .text_color(if disconnected {
-                        accent
-                    } else if active {
-                        cx.theme().tab_active_foreground
-                    } else {
-                        cx.theme().tab_foreground
-                    })
-                    .when(active, |tab| {
-                        tab.bg(cx.theme().tab_active).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(spacing.xxs)
-                                .bg(accent),
-                        )
-                    })
-                    .when(active, |tab| {
-                        let border = div().absolute().inset_0();
-                        tab.child(if window.is_window_active() && !cx.reduce_motion() {
-                            border
-                                .with_animation(
-                                    ("active-tab-fire", id),
-                                    Animation::new(std::time::Duration::from_millis(1650))
-                                        .repeat()
-                                        .with_max_fps(24.),
-                                    |border, phase| border.child(appearance::tab_fire(phase)),
-                                )
-                                .into_any_element()
-                        } else {
-                            border.child(appearance::tab_fire(0.25)).into_any_element()
+                            cx.theme().tab_foreground
                         })
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_drag(DraggedTab(id, tab.title().to_owned()), |drag, _, _, cx| {
-                        cx.new(|_| drag.clone())
-                    })
-                    .drag_over::<DraggedTab>(|style, _, _, cx| {
-                        style.bg(cx.theme().tab_active.blend(cx.theme().ring.opacity(0.25)))
-                    })
-                    .on_drop(cx.listener(move |workspace, drag: &DraggedTab, _, cx| {
-                        workspace.move_tab(drag.0, index, cx);
-                    }))
-                    .on_click(cx.listener(move |workspace, _, window, cx| {
-                        workspace.select_tab(index, window, cx)
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |workspace, _, window, cx| {
-                            workspace.close_tab(index, window, cx)
-                        }),
-                    )
-                    .when(disconnected, |tab| {
-                        tab.child(div().size(spacing.xs).flex_none().rounded_full().bg(accent))
-                    })
-                    .children(tab.terminal().map(|tab| {
-                        appearance::profile_icon(&tab.profile.transport)
-                            .size(spacing.md)
-                            .flex_none()
-                    }))
-                    .child(div().min_w_0().truncate().child(tab.title().to_owned()))
-                    .child(
-                        div()
-                            .flex_none()
-                            .opacity(if active { 1. } else { 0. })
-                            .group_hover("workspace-tab", |style| style.opacity(1.))
-                            .child(
-                                Button::new(("close-workspace-tab", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::default().path("icons/close.svg"))
-                                    .tab_stop(active)
-                                    .tooltip_with_action("Close tab", &CloseTab, Some("Workspace"))
-                                    .accessibility_label("Close tab")
-                                    .on_click(cx.listener(move |workspace, _, window, cx| {
-                                        cx.stop_propagation();
-                                        workspace.close_tab(index, window, cx);
-                                    })),
-                            ),
-                    ),
+                        .when(active, |tab| {
+                            tab.bg(cx.theme().tab_active).child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .h(spacing.xxs)
+                                    .bg(accent),
+                            )
+                        })
+                        .map(|tab| {
+                            if !active {
+                                return tab;
+                            }
+                            let border = div().absolute().inset_0();
+                            if animate_effect {
+                                tab.child(border.with_animation(
+                                    (tab_animation.label(), id),
+                                    tab_animation.animation(tab_motion),
+                                    move |border, phase| {
+                                        border.child(tab_animation.effect(
+                                            phase,
+                                            accent,
+                                            tab_motion.scale(),
+                                        ))
+                                    },
+                                ))
+                            } else if tab_animation == TabAnimation::FastLine {
+                                tab.child(border.child(tab_animation.effect(
+                                    0.25,
+                                    accent,
+                                    tab_motion.scale(),
+                                )))
+                            } else {
+                                tab
+                            }
+                        })
+                        .when_some(reconnect, |tab, phase| {
+                            let glow = (std::f32::consts::PI * phase).sin();
+                            tab.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .border_2()
+                                    .border_color(cx.theme().success.opacity(glow)),
+                            )
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_drag(DraggedTab(id, tab.title().to_owned()), |drag, _, _, cx| {
+                            cx.new(|_| drag.clone())
+                        })
+                        .drag_over::<DraggedTab>(|style, _, _, cx| {
+                            style.bg(cx.theme().tab_active.blend(cx.theme().ring.opacity(0.25)))
+                        })
+                        .on_drop(cx.listener(move |workspace, drag: &DraggedTab, _, cx| {
+                            workspace.move_tab(drag.0, index, cx);
+                        }))
+                        .on_click(cx.listener(move |workspace, _, window, cx| {
+                            workspace.select_tab(index, window, cx)
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |workspace, _, window, cx| {
+                                workspace.close_tab(index, window, cx)
+                            }),
+                        )
+                        .when(disconnected, |tab| {
+                            tab.child(div().size(spacing.xs).flex_none().rounded_full().bg(accent))
+                        })
+                        .children(tab.terminal().map(|tab| {
+                            appearance::profile_icon(&tab.profile.transport)
+                                .size(spacing.md)
+                                .flex_none()
+                        }))
+                        .child(div().min_w_0().truncate().child(tab.title().to_owned()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .opacity(if active { 1. } else { 0. })
+                                .group_hover("workspace-tab", |style| style.opacity(1.))
+                                .child(
+                                    Button::new(("close-workspace-tab", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::default().path("icons/close.svg"))
+                                        .tab_stop(active)
+                                        .tooltip_with_action(
+                                            "Close tab",
+                                            &CloseTab,
+                                            Some("Workspace"),
+                                        )
+                                        .accessibility_label("Close tab")
+                                        .on_click(cx.listener(move |workspace, _, window, cx| {
+                                            cx.stop_propagation();
+                                            workspace.close_tab(index, window, cx);
+                                        })),
+                                ),
+                        ),
+                ),
             );
+        }
+        if let Some(index) = self
+            .tab_hover
+            .target
+            .filter(|_| reordering.is_none())
+            .and_then(|id| self.tabs.iter().position(|tab| tab.id() == id))
+        {
+            let scroll = self.tab_scroll.clone();
+            let transition = self.tab_hover.transition.filter(|_| animate_tab);
+            let painted = self.tab_hover.painted.clone();
+            let color = cx.theme().ring.opacity(0.65);
+            tabs = tabs.child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        let Some(tab) = scroll.bounds_for_item(index) else {
+                            return;
+                        };
+                        let strip = scroll.bounds();
+                        let target = (tab.left() - strip.left(), tab.size.width);
+                        let (left, width) = if let Some(((left, width), started)) = transition {
+                            let progress = (started.elapsed().as_secs_f32() / 0.15).min(1.);
+                            if progress < 1. {
+                                window.request_animation_frame();
+                            }
+                            let eased = 1. - (1. - progress).powi(3);
+                            (
+                                left + (target.0 - left) * eased,
+                                width + (target.1 - width) * eased,
+                            )
+                        } else {
+                            target
+                        };
+                        painted.set(Some((left, width)));
+                        let left = strip.left() + scroll.offset().x + left;
+                        let right = (left + width).min(strip.right());
+                        let left = left.max(strip.left());
+                        if right > left {
+                            window.paint_quad(fill(
+                                Bounds::new(point(left, strip.top()), size(right - left, px(2.))),
+                                color,
+                            ));
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+        } else {
+            self.tab_hover.painted.set(None);
         }
         let button = |id, label: &'static str, icon: Icon| {
             Button::new(id)
@@ -220,7 +448,7 @@ impl Workspace {
                         .flex_none()
                         .gap_1()
                         .px_1()
-                        .child(
+                        .child(div().relative().child(
                             button(
                                 "new-tab",
                                 "New tab",
@@ -232,7 +460,11 @@ impl Workspace {
                                     workspace.open_default_profile(None, window, cx);
                                 },
                             )),
-                        )
+                        ).when_some(ripple, |button, phase| {
+                            button.child(div().absolute().inset_0().flex().items_center().justify_center()
+                                .child(div().size(px(9. + 24. * phase)).flex_none().rounded_full().border_1()
+                                    .border_color(cx.theme().ring.opacity(0.8 * (1. - phase)))))
+                        }))
                         .child(self.quick_launch_menu(cx)),
                 )
                 .child(
@@ -266,18 +498,22 @@ impl Workspace {
                                         let choices = state.launcher_profiles();
                                         let selected = state.startup_profile_id.clone();
                                         let connections = workspace.clone();
-                                        let recording = session_log::enabled().unwrap_or(false);
-                                        let reduce_motion = cx.reduce_motion();
-                                        let motion_workspace = workspace.clone();
                                         let startup = workspace.clone();
-                                        menu.item(PopupMenuItem::new("Connections").on_click(
+                                        let menu = menu.item(PopupMenuItem::new("Connections").on_click(
                                             move |_, window, cx| {
                                                 let _ = connections.update(cx, |workspace, cx| {
                                                     workspace.toggle_profiles(window, cx)
                                                 });
                                             },
-                                        ))
-                                        .item(PopupMenuItem::new("SSH broadcast")
+                                        ));
+                                        #[cfg(windows)]
+                                        let menu = menu.item(settings_switch(
+                                            "explorer-integration",
+                                            "Open with Relay in File Explorer",
+                                            |_| crate::settings::explorer::enabled().unwrap_or(false),
+                                            |enabled, _| Ok(crate::settings::explorer::set_enabled(enabled)?),
+                                        ));
+                                        menu.item(PopupMenuItem::new("SSH broadcast")
                                             .on_click({
                                                 let workspace = workspace.clone();
                                                 move |_, window, cx| {
@@ -307,38 +543,27 @@ impl Workspace {
                                                 }
                                             }
                                         }))
-                                        .item(PopupMenuItem::new("Record new sessions")
-                                            .checked(recording)
-                                            .on_click({
-                                                let workspace = workspace.clone();
-                                                move |_, _, cx| {
-                                                    if let Err(error) = session_log::set_enabled(!recording) {
-                                                        let _ = workspace.update(cx, |workspace, cx| {
-                                                            workspace.config_status = Some(format!("Could not change session logging: {error}").into());
-                                                            cx.notify();
-                                                        });
-                                                    }
-                                                }
-                                            }),
-                                        )
-                                        .item(PopupMenuItem::new("Reduce motion")
-                                            .checked(reduce_motion)
-                                            .on_click(move |_, _, cx| {
-                                                let result = storage::directory().map_err(Into::into)
-                                                    .and_then(|directory| {
-                                                        std::fs::create_dir_all(&directory)?;
-                                                        write_json(&directory.join(crate::preferences::MOTION_PREFERENCE), &!reduce_motion)
-                                                    });
-                                                match result {
-                                                    Ok(()) => cx.set_reduce_motion(!reduce_motion),
-                                                    Err(error) => {
-                                                        let _ = motion_workspace.update(cx, |workspace, cx| {
-                                                            workspace.config_status = Some(format!("Could not save motion preference: {error}").into());
-                                                            cx.notify();
-                                                        });
-                                                    }
-                                                }
-                                            }))
+                                        .item(settings_switch(
+                                            "record-new-sessions",
+                                            "Record new sessions",
+                                            |_| session_log::enabled().unwrap_or(false),
+                                            |enabled, _| session_log::set_enabled(enabled),
+                                        ))
+                                        .item(settings_switch(
+                                            "reduce-motion",
+                                            "Reduce motion",
+                                            |cx| cx.reduce_motion(),
+                                            |enabled, cx| {
+                                                let directory = storage::directory()?;
+                                                std::fs::create_dir_all(&directory)?;
+                                                write_json(&directory.join(crate::preferences::MOTION_PREFERENCE), &enabled)?;
+                                                cx.set_reduce_motion(enabled);
+                                                Ok(())
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("Animation settings…").on_click(|_, window, cx| {
+                                            settings::tab_motion::open(window, cx);
+                                        }))
                                         .submenu("Terminal theme", window, cx, |mut menu, _, cx| {
                                             use appearance::TerminalTheme;
                                             let selected = *cx.global::<TerminalTheme>();

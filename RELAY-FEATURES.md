@@ -9,6 +9,8 @@ Relay is a native Windows terminal for local shells, remote connections, and Kub
 - For a 2×2 grid, split right once. Click the left pane and split down, then click the right pane and split down.
 - Click **×** in the pane’s status bar to close it. Closing the last pane closes its tab. If the session exits or fails to start, use **Reconnect** to open a fresh session with the same profile.
 - Under **Settings > Default profile**, choose the shell or saved connection for new tabs and splits. **Use configured default** switches back to Command Prompt. A saved workspace takes precedence at startup.
+- Open **Settings > Animation settings…** to preview **Fast line**, **Wave**, **Fire**, or **Lightning** and adjust their shared **Size** and **Speed**. **Apply** saves the effect and both slider values together. **Cancel** discards the preview.
+- When tab animations are enabled, opening a tab ripples around **+**, a successful SSH reconnect pulses the tab border, and reordered tabs slide into place. **Off** and **Reduce motion** make tab interactions instant.
 
 ### Save and restore a workspace
 

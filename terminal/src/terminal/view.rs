@@ -1,6 +1,6 @@
 #[path = "commands.rs"]
 pub(crate) mod commands;
-use crate::appearance::TerminalTheme;
+use crate::appearance::{TabAnimation, TerminalTheme};
 use crate::profiles::{Profile, Transport};
 use crate::sftp_browser::SftpBrowser;
 use crate::terminal_core::ssh::{AuthChallenge, LinuxHealth, LinuxRates, SshConnection};
@@ -26,7 +26,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(crate) const PANEL_NAME: &str = "RelayTerminal";
@@ -105,6 +105,7 @@ pub struct TerminalView {
     initial_size: async_channel::Sender<crate::terminal_core::Size>,
     session: Option<Arc<Session>>,
     ssh: Option<SshConnection>,
+    ssh_reconnected_at: Option<Instant>,
     health_task: Option<Task<()>>,
     health: Option<Result<(LinuxHealth, LinuxRates), SharedString>>,
     sftp: Option<Entity<SftpBrowser>>,
@@ -159,7 +160,7 @@ impl TerminalView {
             cx.notify();
         });
         let (session_task, prompt_task) =
-            Self::start_session(profile.clone(), smoke, geometry, window, cx);
+            Self::start_session(profile.clone(), smoke, false, geometry, window, cx);
         let frame = Rc::new(RefCell::new(Frame::new(TerminalTypography::current(cx))));
         let grid = cx.new(|_| TerminalGrid {
             frame: frame.clone(),
@@ -185,6 +186,7 @@ impl TerminalView {
             initial_size,
             session: None,
             ssh: None,
+            ssh_reconnected_at: None,
             health_task: None,
             health: None,
             sftp: None,
@@ -218,6 +220,7 @@ impl TerminalView {
     fn start_session(
         profile: Profile,
         smoke: bool,
+        reconnecting: bool,
         geometry: async_channel::Receiver<crate::terminal_core::Size>,
         window: &Window,
         cx: &mut Context<Self>,
@@ -324,11 +327,10 @@ impl TerminalView {
                 return gpui_kit::Result::<_>::Ok((Arc::new(session), None, log_notice));
             }
             let (shell, args) = profile.command()?;
-            let cwd = profile
-                .cwd
-                .unwrap_or(std::env::current_dir()?)
-                .to_string_lossy()
-                .into_owned();
+            let cwd = match profile.cwd {
+                Some(directory) => directory,
+                None => std::env::current_dir()?,
+            };
             let mut env: std::collections::HashMap<_, _> = std::env::vars_os()
                 .filter_map(|(key, value)| {
                     Some((key.into_string().ok()?, value.into_string().ok()?))
@@ -348,7 +350,7 @@ impl TerminalView {
             let session = Session::open_with_transcript(
                 shell,
                 args,
-                cwd,
+                cwd.to_string_lossy().into_owned(),
                 size,
                 profile.scrollback,
                 Some(env),
@@ -364,6 +366,7 @@ impl TerminalView {
         let session_task = cx.spawn(async move |view, cx| {
             match launch.await {
                 Ok((session, ssh, log_notice)) => {
+                    let reconnected = reconnecting && ssh.is_some();
                     let updates = session.notifications();
                     let Ok(scrolled) = view.update(cx, |view, cx| {
                         view.ssh_prompt = None;
@@ -378,11 +381,17 @@ impl TerminalView {
                             .or(log_notice)
                             .map(Into::into);
                         view.ssh = ssh;
+                        if reconnected && TabAnimation::motion_allowed(cx) {
+                            view.ssh_reconnected_at = Some(Instant::now());
+                        }
                         cx.notify();
                         scrolled
                     }) else {
                         return;
                     };
+                    if reconnected {
+                        let _ = window_handle.update(cx, |_, window, _| window.refresh());
+                    }
                     while updates.recv().await.is_ok() {
                         if view
                             .update(cx, |view, cx| {
@@ -466,6 +475,10 @@ impl TerminalView {
         self.disconnected
     }
 
+    pub(crate) fn ssh_reconnected_at(&self) -> Option<Instant> {
+        self.ssh_reconnected_at
+    }
+
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_remote();
         self.health_task = None;
@@ -492,12 +505,13 @@ impl TerminalView {
         self.search_task = None;
         self.readout = None;
         self.disconnected = false;
+        self.ssh_reconnected_at = None;
         self.status = Some("Connecting…".into());
         self.ssh_prompt = None;
         let (initial_size, geometry) = async_channel::bounded(1);
         self.initial_size = initial_size;
         (self._session_task, self._prompt_task) =
-            Self::start_session(self.profile.clone(), false, geometry, window, cx);
+            Self::start_session(self.profile.clone(), false, true, geometry, window, cx);
         self.focus.focus(window, cx);
         window.refresh();
         cx.notify();
