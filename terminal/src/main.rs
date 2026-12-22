@@ -10,6 +10,7 @@ mod ssh;
 mod terminal;
 pub mod terminal_core;
 mod themes;
+mod ui;
 mod workspace;
 
 use connections::launcher;

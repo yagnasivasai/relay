@@ -4,15 +4,7 @@ use crate::*;
 
 impl Workspace {
     fn ec2_key_form(&self, editor: &LoginEditor, cx: &mut Context<Self>) -> impl IntoElement {
-        let field = |label: &'static str,
-                     input: &Entity<gpui_kit::component::input::InputState>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().child(label))
-                .child(Input::new(input))
-        };
+        let field = |label, input| crate::ui::labeled_input(label, input, cx);
         let username = editor.fields[2].clone();
         let selected = username.read(cx).value().to_string();
         let mut form = div()
@@ -280,9 +272,7 @@ impl Workspace {
             drawer = drawer.child(self.ec2_key_form(editor, cx));
         } else {
             for (label, input) in LOGIN_FIELDS.iter().zip(&editor.fields).take(4) {
-                drawer = drawer
-                    .child(div().text_xs().child(*label))
-                    .child(Input::new(input));
+                drawer = drawer.child(crate::ui::labeled_input(label, input, cx));
             }
             if !editor.iam {
                 drawer = drawer
@@ -313,7 +303,7 @@ impl Workspace {
                         .child(div().text_xs().text_color(cx.theme().muted_foreground)
                             .child("Connect through another SSH server. Leave the address blank for a direct connection or to use saved jump profiles."))
                         .children(JUMP_FIELDS.iter().zip(&editor.jump_fields).map(|(label, input)| {
-                            div().flex().flex_col().gap_1().child(div().text_xs().child(*label)).child(Input::new(input))
+                            crate::ui::labeled_input(label, input, cx)
                         }))
                         .child(div().text_xs().child("Jump password (optional)"))
                         .child(Input::new(&editor.jump_password).aria_label("Jump host password"))
@@ -325,9 +315,7 @@ impl Workspace {
                     LOGIN_FIELDS.iter().zip(&editor.fields).enumerate().skip(4)
                 {
                     if index != 5 || editor.has_existing_private_key() {
-                        drawer = drawer
-                            .child(div().text_xs().child(*label))
-                            .child(Input::new(input));
+                        drawer = drawer.child(crate::ui::labeled_input(label, input, cx));
                     }
                 }
                 drawer = drawer
