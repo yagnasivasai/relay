@@ -87,14 +87,21 @@ impl Workspace {
                     .h_full()
                     .flex_none()
                     .max_w(px(180.))
-                    .px_1()
-                    .gap_1()
+                    .px(spacing.xs)
+                    .gap(spacing.xs)
                     .border_r_1()
                     .border_color(cx.theme().title_bar_border)
                     .text_sm()
                     .cursor_pointer()
                     .tab_index(0)
-                    .hover(|style| style.bg(cx.theme().secondary_hover))
+                    .hover(|style| {
+                        if active {
+                            style.bg(cx.theme().tab_active)
+                        } else {
+                            style.bg(cx.theme().secondary_hover)
+                        }
+                    })
+                    .active(|style| style.bg(cx.theme().secondary_active))
                     .focus_visible(|style| style.border_b_2().border_color(cx.theme().ring))
                     .text_color(if disconnected {
                         accent
@@ -110,7 +117,7 @@ impl Workspace {
                                 .left_0()
                                 .right_0()
                                 .bottom_0()
-                                .h(px(2.))
+                                .h(spacing.xxs)
                                 .bg(accent),
                         )
                     })
@@ -134,7 +141,9 @@ impl Workspace {
                     .on_drag(DraggedTab(id, tab.title().to_owned()), |drag, _, _, cx| {
                         cx.new(|_| drag.clone())
                     })
-                    .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().secondary_hover))
+                    .drag_over::<DraggedTab>(|style, _, _, cx| {
+                        style.bg(cx.theme().tab_active.blend(cx.theme().ring.opacity(0.25)))
+                    })
                     .on_drop(cx.listener(move |workspace, drag: &DraggedTab, _, cx| {
                         workspace.move_tab(drag.0, index, cx);
                     }))
