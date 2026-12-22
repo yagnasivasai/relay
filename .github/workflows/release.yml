@@ -8,13 +8,15 @@ permissions:
   contents: read
 
 jobs:
-  # Runs the full CI pipeline (checks, tests, both builds, smoke test)
   ci:
     uses: ./.github/workflows/ci.yml
 
+  windows:
+    uses: ./.github/workflows/windows-build.yml
+
   publish:
     name: Publish Release
-    needs: [ci]
+    needs: [ci, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -28,7 +30,6 @@ jobs:
       - name: Ensure tag is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
-      # Artifacts built by ci.yml in this same run
       - uses: actions/download-artifact@v8
         with:
           pattern: relay-windows-*

@@ -1,0 +1,52 @@
+name: Windows builds and smoke
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: windows-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            artifact: relay-windows-x64
+          - target: aarch64-pc-windows-msvc
+            artifact: relay-windows-arm64
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref_type == 'tag' }}
+
+      - name: Compile release executable
+        timeout-minutes: 60
+        run: cargo build --release --locked -p relay --target ${{ matrix.target }}
+
+      - name: Name executable by architecture
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath "target/${{ matrix.target }}/release/relay.exe" `
+                    -Destination "target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe"
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Windows release smoke tests
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./tests/windows-smoke.ps1 -Executable ./target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe
