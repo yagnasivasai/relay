@@ -2,6 +2,8 @@
 
 use crate::*;
 
+pub(crate) const MOTION_PREFERENCE: &str = "reduce-motion.json";
+
 pub(crate) fn preference_path(file: &str) -> gpui_kit::Result<PathBuf> {
     Ok(storage::directory()?.join(file))
 }

@@ -9,6 +9,8 @@ pub struct LoginEditor {
     pub iam: bool,
     pub advanced: bool,
     pub require_known_hosts: bool,
+    pub show_validation: bool,
+    _field_observers: Vec<gpui_kit::Subscription>,
     pub password: Entity<InputState>,
     pub jump_fields: [Entity<InputState>; 3],
     pub jump_password: Entity<InputState>,
@@ -82,6 +84,21 @@ impl LoginEditor {
                     .default_value(values[index].clone())
             })
         });
+        let field_observers = fields
+            .iter()
+            .take(6)
+            .map(|field| {
+                cx.observe(field, |workspace, _, cx| {
+                    if workspace
+                        .login_editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.show_validation)
+                    {
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
         let jump = ssh.and_then(|ssh| ssh.jump_login.as_ref());
         let jump_values = [
             jump.map_or_else(String::new, |jump| jump.host.clone()),
@@ -105,6 +122,8 @@ impl LoginEditor {
             iam,
             advanced: false,
             require_known_hosts,
+            show_validation: false,
+            _field_observers: field_observers,
             password: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
@@ -140,7 +159,47 @@ impl LoginEditor {
         self.original.as_ref().map(|profile| profile.id.as_str())
     }
 
+    pub(crate) fn field_error(&self, index: usize, value: &str) -> Option<&'static str> {
+        let value = value.trim();
+        match index {
+            0 if value.is_empty() => Some("Enter a connection name."),
+            1 if value.is_empty()
+                || value.starts_with('-')
+                || value.chars().any(char::is_whitespace)
+                || value.contains(['\0', '@']) =>
+            {
+                Some("Enter a hostname or IP address without a username.")
+            }
+            2 if value.is_empty() || value.contains('\0') => Some("Enter a username."),
+            3 if !value.parse::<u16>().is_ok_and(|port| port > 0) => {
+                Some("Enter a port from 1 to 65535.")
+            }
+            4 if self.ec2
+                && self.require_known_hosts
+                && (value.is_empty() || value.starts_with("SHA256:")) =>
+            {
+                Some("Enter the OpenSSH known_hosts file path.")
+            }
+            5 if self.ec2 && value.is_empty() => Some("Choose the EC2 private key file."),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn first_invalid_field(&self, cx: &App) -> Option<(usize, &'static str)> {
+        self.fields
+            .iter()
+            .take(6)
+            .enumerate()
+            .find_map(|(index, field)| {
+                self.field_error(index, &field.read(cx).value())
+                    .map(|error| (index, error))
+            })
+    }
+
     pub fn profile(&self, cx: &App) -> Result<Profile> {
+        if let Some((_, error)) = self.first_invalid_field(cx) {
+            anyhow::bail!("{error}");
+        }
         let [
             name,
             host,
@@ -156,19 +215,7 @@ impl LoginEditor {
             .fields
             .each_ref()
             .map(|field| field.read(cx).value().trim().to_string());
-        if name.is_empty() {
-            return Err(io::Error::other("Enter a name for this SSH login").into());
-        }
-        if self.ec2 {
-            anyhow::ensure!(!identity.is_empty(), "Choose the EC2 private key file");
-            anyhow::ensure!(
-                !self.require_known_hosts || (!trust.is_empty() && !trust.starts_with("SHA256:")),
-                "Enter the OpenSSH known_hosts file path"
-            );
-        }
-        let port = port
-            .parse::<u16>()
-            .map_err(|_| io::Error::other("Enter a port from 1 to 65535"))?;
+        let port = port.parse::<u16>()?;
         let mut profile = self.original.clone().unwrap_or(Profile {
             id: format!(
                 "saved-ssh-{}",

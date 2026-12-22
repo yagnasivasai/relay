@@ -10,6 +10,7 @@ mod ssh;
 mod terminal;
 pub mod terminal_core;
 mod themes;
+mod ui;
 mod workspace;
 
 use connections::launcher;
@@ -76,6 +77,17 @@ actions!(
         DismissSearch,
         Quit,
         NewTab,
+        NextWorkspaceTab,
+        PreviousWorkspaceTab,
+        DismissWorkspaceTool,
+        ToggleSftp,
+        DismissSftp,
+        FocusKubernetesCommand,
+        FocusWorkspaceLauncher,
+        FocusWorkspaceContent,
+        ReadTerminalOutput,
+        DismissTerminalOutput,
+        DismissKubernetesPanel,
         SplitRight,
         SplitDown,
         ToggleProfiles,

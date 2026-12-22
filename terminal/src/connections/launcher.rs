@@ -200,10 +200,15 @@ impl Workspace {
     pub(crate) fn quick_launch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
         Button::new("quick-launch")
+            .track_focus(&self.launcher_focus)
             .ghost()
             .small()
             .icon(Icon::new(IconName::ChevronDown))
-            .tooltip("Profiles and open tabs")
+            .tooltip_with_action(
+                "Profiles and open tabs",
+                &FocusWorkspaceLauncher,
+                Some("Workspace"),
+            )
             .accessibility_label("Profiles and open tabs")
             .dropdown_menu(move |menu, window, cx| {
                 let Some(view) = workspace.upgrade() else {

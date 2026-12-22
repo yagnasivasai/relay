@@ -138,6 +138,18 @@ impl Workspace {
                 error: None,
             });
         }
+        let focus = if self.kubernetes_explorer_open {
+            self.kubernetes_explorer
+                .as_ref()
+                .map(|explorer| explorer.namespace.focus_handle(cx))
+        } else {
+            self.kubernetes_input
+                .as_ref()
+                .map(|input| input.focus_handle(cx))
+        };
+        if let Some(focus) = focus {
+            window.on_next_frame(move |window, cx| focus.focus(window, cx));
+        }
         cx.notify();
     }
 
@@ -221,13 +233,21 @@ impl Workspace {
                         .child(picker)
                         .when(active.namespaced(), |bar| {
                             bar.child(
-                                div()
-                                    .w(px(130.))
-                                    .child(Input::new(&explorer.namespace).small()),
+                                div().w(px(130.)).child(
+                                    Input::new(&explorer.namespace)
+                                        .small()
+                                        .aria_label("Resource namespace"),
+                                ),
                             )
                         })
                         .child(button("List", Action::List))
-                        .child(div().w(px(150.)).child(Input::new(&explorer.name).small()))
+                        .child(
+                            div().w(px(150.)).child(
+                                Input::new(&explorer.name)
+                                    .small()
+                                    .aria_label("Resource name"),
+                            ),
+                        )
                         .child(button("Describe", Action::Describe))
                         .child(button("YAML", Action::Yaml)),
                 )

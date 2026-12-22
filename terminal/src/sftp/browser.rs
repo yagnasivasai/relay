@@ -98,6 +98,9 @@ pub struct SftpBrowser {
 }
 
 impl SftpBrowser {
+    pub(crate) fn filter_focus(&self, cx: &App) -> FocusHandle {
+        self.filter.focus_handle(cx)
+    }
     pub(crate) fn following_shell(&self) -> bool {
         self.follow_shell
     }
@@ -207,7 +210,7 @@ impl SftpBrowser {
         self.new_folder = None;
         self.rename = None;
         self.busy = true;
-        self.status = Some("Loading directoryâ€¦".into());
+        self.status = Some("Loading directory…".into());
         cx.notify();
         let connection = self.connection.clone();
         let job = cx
@@ -517,6 +520,7 @@ impl SftpBrowser {
         &mut self,
         status: &'static str,
         operation: impl FnOnce(SshConnection, String) -> gpui_kit::Result<()> + Send + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(directory) = &self.directory else {
@@ -534,19 +538,37 @@ impl SftpBrowser {
         let job = cx
             .background_executor()
             .spawn(async move { operation(connection, target) });
-        self.task = Some(cx.spawn(async move |browser, cx| {
+        self.task = Some(cx.spawn_in(window, async move |browser, cx| {
             let result = job.await;
-            let _ = browser.update(cx, |browser, cx| {
-                browser.busy = false;
-                match result {
-                    Ok(()) if browser.apply_pending_directory(cx) => {}
-                    Ok(()) => browser.load(parent, cx),
-                    Err(error) => {
-                        browser.status = Some(format!("{error:#}").into());
-                        browser.apply_pending_directory(cx);
+            let _ = cx.update(|window, cx| {
+                browser.update(cx, |browser, cx| {
+                    use gpui_kit::component::notification::NotificationType;
+                    browser.busy = false;
+                    if result.is_ok() {
+                        crate::ui::toast(
+                            window,
+                            cx,
+                            NotificationType::Success,
+                            "Remote change saved",
+                        );
+                    } else {
+                        crate::ui::toast(
+                            window,
+                            cx,
+                            NotificationType::Error,
+                            "Remote change failed",
+                        );
                     }
-                }
-                cx.notify();
+                    match result {
+                        Ok(()) if browser.apply_pending_directory(cx) => {}
+                        Ok(()) => browser.load(parent, cx),
+                        Err(error) => {
+                            browser.status = Some(format!("{error:#}").into());
+                            browser.apply_pending_directory(cx);
+                        }
+                    }
+                    cx.notify();
+                })
             });
         }));
     }
@@ -587,33 +609,36 @@ impl SftpBrowser {
             &["Cancel", action],
             cx,
         );
-        cx.spawn(async move |browser, cx| {
+        cx.spawn_in(window, async move |browser, cx| {
             if matches!(choice.await, Ok(1)) {
-                let _ = browser.update(cx, |browser, cx| {
-                    if browser
-                        .directory
-                        .as_ref()
-                        .is_some_and(|directory| directory.path == expected_parent)
-                    {
-                        browser.update_directory(
-                            "Deleting remote entry…",
-                            move |connection, parent| {
-                                if recursive {
-                                    connection.delete_directory_tree(parent, name).map(|_| ())
-                                } else {
-                                    connection.delete_entry(parent, name)
-                                }
-                            },
-                            cx,
-                        );
-                    }
+                let _ = cx.update(|window, cx| {
+                    browser.update(cx, |browser, cx| {
+                        if browser
+                            .directory
+                            .as_ref()
+                            .is_some_and(|directory| directory.path == expected_parent)
+                        {
+                            browser.update_directory(
+                                "Deleting remote entry…",
+                                move |connection, parent| {
+                                    if recursive {
+                                        connection.delete_directory_tree(parent, name).map(|_| ())
+                                    } else {
+                                        connection.delete_entry(parent, name)
+                                    }
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    })
                 });
             }
         })
         .detach();
     }
 
-    fn create_folder(&mut self, cx: &mut Context<Self>) {
+    fn create_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = &self.new_folder else {
             return;
         };
@@ -621,6 +646,7 @@ impl SftpBrowser {
         self.update_directory(
             "Creating folder…",
             move |connection, parent| connection.create_directory(parent, name),
+            window,
             cx,
         );
     }
@@ -1173,7 +1199,7 @@ impl Render for SftpBrowser {
                     div()
                         .min_w(px(92.))
                         .flex_1()
-                        .child(Input::new(&self.filter).small()),
+                        .child(Input::new(&self.filter).small().aria_label("Filter files")),
                 ),
         );
         let follow = Button::new("sftp-follow-shell")
@@ -1199,12 +1225,18 @@ impl Render for SftpBrowser {
                 div()
                     .flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(input)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(input).aria_label("New folder name")),
+                    )
                     .child(
                         Button::new("sftp-create-folder")
                             .label("Create")
                             .disabled(self.busy)
-                            .on_click(cx.listener(|browser, _, _, cx| browser.create_folder(cx))),
+                            .on_click(cx.listener(|browser, _, window, cx| {
+                                browser.create_folder(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("sftp-cancel-folder")
@@ -1223,12 +1255,16 @@ impl Render for SftpBrowser {
                 div()
                     .flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(input)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(input).aria_label("New name for remote entry")),
+                    )
                     .child(
                         Button::new("sftp-rename-apply")
                             .label("Rename")
                             .disabled(self.busy)
-                            .on_click(cx.listener(|browser, _, _, cx| {
+                            .on_click(cx.listener(|browser, _, window, cx| {
                                 if let Some((old, input)) = &browser.rename {
                                     let old = old.clone();
                                     let new = input.read(cx).value().to_string();
@@ -1237,6 +1273,7 @@ impl Render for SftpBrowser {
                                         move |connection, parent| {
                                             connection.rename_entry(parent, old, new)
                                         },
+                                        window,
                                         cx,
                                     );
                                 }
@@ -1257,7 +1294,16 @@ impl Render for SftpBrowser {
             panel = panel.child(div().text_sm().child(transfer.clone()));
         }
         if let Some(status) = &self.status {
-            panel = panel.child(div().child(status.clone()));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(self.busy, |row| {
+                        row.child(gpui_kit::component::spinner::Spinner::new().small())
+                    })
+                    .child(status.clone()),
+            );
         }
         if let Some(directory) = directory {
             let mut breadcrumbs = div()
@@ -1313,7 +1359,11 @@ impl Render for SftpBrowser {
                     .child(follow),
             );
             if self.edit_path {
-                panel = panel.child(Input::new(&self.input).small());
+                panel = panel.child(
+                    Input::new(&self.input)
+                        .small()
+                        .aria_label("Remote directory path"),
+                );
             }
             let matching = self.matching_entries.clone();
             let item_count = matching
