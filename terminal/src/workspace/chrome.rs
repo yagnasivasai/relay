@@ -49,6 +49,7 @@ impl Workspace {
     }
 
     pub(crate) fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let spacing = cx.theme().spacing_tokens();
         let mut tabs = div()
             .id("shared-tabs")
             .flex()
@@ -147,11 +148,11 @@ impl Workspace {
                         }),
                     )
                     .when(disconnected, |tab| {
-                        tab.child(div().size(px(5.)).flex_none().rounded_full().bg(accent))
+                        tab.child(div().size(spacing.xs).flex_none().rounded_full().bg(accent))
                     })
                     .children(tab.terminal().map(|tab| {
                         appearance::profile_icon(&tab.profile.transport)
-                            .size(px(13.))
+                            .size(spacing.md)
                             .flex_none()
                     }))
                     .child(div().min_w_0().truncate().child(tab.title().to_owned()))
@@ -184,7 +185,7 @@ impl Workspace {
                 .tooltip(label)
                 .accessibility_label(label)
         };
-        TitleBar::new().h(px(30.)).pl_0().child(
+        TitleBar::new().h(spacing.xxl).pl_0().child(
             div()
                 .flex()
                 .items_center()

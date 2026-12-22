@@ -163,16 +163,23 @@ impl AssetSource for Assets {
     }
 }
 
+const CHROME_BAR_TINT: f32 = 0.07;
+const CHROME_SURFACE_TINT: f32 = 0.10;
+const CHROME_HOVER_TINT: f32 = 0.15;
+const CHROME_BORDER_TINT: f32 = 0.24;
+const CHROME_MUTED_TEXT_TINT: f32 = 0.20;
+const CHROME_SELECTED_TAB_TINT: f32 = 0.20;
+
 pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
     let palette = choice.palette();
     let background = gpui_kit::Hsla::from(rgb(palette.background.unwrap_or(0x282a36)));
     let foreground = gpui_kit::Hsla::from(rgb(palette.foreground.unwrap_or(0xf8f8f2)));
     let accent = gpui_kit::Hsla::from(rgb(palette.ansi[4].unwrap_or(0xbd93f9)));
-    let bar = background.blend(foreground.opacity(0.07));
-    let surface = background.blend(foreground.opacity(0.10));
-    let hover = background.blend(foreground.opacity(0.15));
-    let border = background.blend(foreground.opacity(0.24));
-    let muted = foreground.blend(background.opacity(0.20));
+    let bar = background.blend(foreground.opacity(CHROME_BAR_TINT));
+    let surface = background.blend(foreground.opacity(CHROME_SURFACE_TINT));
+    let hover = background.blend(foreground.opacity(CHROME_HOVER_TINT));
+    let border = background.blend(foreground.opacity(CHROME_BORDER_TINT));
+    let muted = foreground.blend(background.opacity(CHROME_MUTED_TEXT_TINT));
     let mode = if background.l >= 0.5 {
         ThemeMode::Light
     } else {
@@ -212,10 +219,9 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
         colors.tab = bar;
         colors.tab_bar = bar;
         colors.tab_bar_segmented = bar;
-        colors.tab_active = bar.blend(accent.opacity(0.20));
+        colors.tab_active = bar.blend(accent.opacity(CHROME_SELECTED_TAB_TINT));
         colors.tab_active_foreground = foreground;
         colors.tab_foreground = muted;
-        theme.radius = px(4.);
     });
     cx.set_global(choice);
 }
