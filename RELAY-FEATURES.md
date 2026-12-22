@@ -128,5 +128,5 @@ Use **Settings > Open session logs** to find the `git`, `powershell`, `ssh`, and
 Relay reads from ConPTY on a background thread, coalesces UI updates, and paints the visible grid with GPUI. The scrollback burst fixture measures terminal-core drain time and parsing separately from UI frame timing. See the [evidence pack](CODEX-EVIDENCE.md#observed-checks-and-limits) for local results and their limits.
 
 ```powershell
-cargo run --release --locked -p relay-terminal-core --example burst
+cargo run --release --locked -p relay --example burst
 ```

@@ -86,3 +86,21 @@ cargo test --locked --workspace
 ## Attribution
 
 Relay is distributed under the [MIT License](LICENSE). Profile icons come from [Devicon](https://github.com/devicons/devicon/tree/v2.17.0) and Lucide. See the [Devicon license](LICENSE-DEVICON) and [Lucide notices](LICENSE-LUCIDE).
+## CI and releases
+
+```mermaid
+flowchart LR
+    PR["Pull request to main or merge queue"] --> CI["CI checks"]
+    PR --> Builds["Windows build and smoke matrix"]
+    Main["Push to main"] --> CI
+    Tag["Push a v* tag"] --> CI
+    Tag --> Builds
+    Builds --> X64["x64 build and smoke · windows-latest"]
+    Builds --> ARM["ARM64 build and smoke · windows-11-arm"]
+    CI --> Gate["Release checks passed"]
+    X64 --> Gate
+    ARM --> Gate
+    Gate --> Publish["For tags reachable from main · publish binaries and checksums"]
+```
+
+CI checks include formatting, Clippy, workspace tests, and the SFTP panel fixture. Each architecture runs the ConPTY and workspace smoke tests on its own Windows runner. [CI](.github/workflows/ci.yml) · [Windows matrix](.github/workflows/windows-build.yml) · [Release](.github/workflows/release.yml)

@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    branches: [main]
+    types: [checks_requested]
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  fmt:
+    name: Format Check
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: Clippy
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
+    name: Workspace & Integration Tests
+    needs: [fmt, clippy]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Workspace unit tests
+        timeout-minutes: 40
+        run: cargo test --locked --workspace
+
+      - name: Windows SFTP panel integration test
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $test = 'sftp::browser::gui_test::windows_sftp_opens_inside_terminal_view'
+          cargo test --locked -p relay $test -- --exact --ignored --test-threads=1 |
+            Tee-Object -Variable results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($results -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
+            throw "Expected one passing SFTP fixture: $test"
+          }
+
+  windows:
+    name: Windows builds and smoke
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    needs: [fmt, clippy]
+    uses: ./.github/workflows/windows-build.yml
+
+  required-windows-build:
+    # Keep the legacy required check names without running either build twice.
+    name: Build (${{ matrix.target }})
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    needs: [windows]
+    runs-on: windows-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
+    steps:
+      - name: Verify Windows builds and smoke passed
+        shell: pwsh
+        env:
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: |
+          if ($env:WINDOWS_RESULT -ne 'success') {
+            throw "Windows builds and smoke did not pass ($env:WINDOWS_RESULT)."
+          }
