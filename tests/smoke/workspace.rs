@@ -867,7 +867,7 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     break;
                 }
             }
-            cx.update(|window, cx| {
+            let passed = cx.update(|window, cx| {
                 let probe = cx.global::<TabFireProbe>();
                 if !probe.painted.get() {
                     eprintln!("GPUI active-tab fire did not paint a visible hotspot");
@@ -876,13 +876,103 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     eprintln!("GPUI active-tab fire did not advance");
                 } else {
                     println!("GPUI active-tab fire painted its border and respected window focus");
-                    connections_smoke::run(workspace, window, cx);
-                    return;
+                    return true;
                 }
                 cx.quit();
-            })
+                false
+            })?;
+            if passed {
+                let result = check_panel_keyboard(&workspace, cx).await;
+                cx.update(|window, cx| match result {
+                    Ok(()) => connections_smoke::run(workspace, window, cx),
+                    Err(error) => {
+                        eprintln!("GPUI keyboard walkthrough failed: {error:#}");
+                        cx.quit();
+                    }
+                })?;
+            }
+            Ok::<(), anyhow::Error>(())
         })
         .detach_and_log_err(cx);
+}
+
+async fn check_panel_keyboard(
+    workspace: &Entity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let terminal_focus = cx.update(|window, cx| {
+        workspace.update(cx, |view, cx| {
+            let index = view
+                .tabs
+                .iter()
+                .position(|tab| tab.terminal().is_some())
+                .ok_or_else(|| anyhow::anyhow!("No terminal tab in keyboard fixture"))?;
+            view.select_tab(index, window, cx);
+            window
+                .focused(cx)
+                .ok_or_else(|| anyhow::anyhow!("Terminal did not receive focus"))
+        })
+    })??;
+    connections_smoke::press(cx, &["f6"]).await?;
+    anyhow::ensure!(
+        cx.update(|window, cx| workspace.read(cx).launcher_focus.is_focused(window))?,
+        "F6 did not focus the workspace launcher"
+    );
+    connections_smoke::press(cx, &["shift-f6"]).await?;
+    anyhow::ensure!(
+        cx.update(|window, _| terminal_focus.is_focused(window))?,
+        "Shift+F6 did not return to the terminal"
+    );
+    connections_smoke::press(cx, &["ctrl-shift-y"]).await?;
+    painted(cx).await?;
+    anyhow::ensure!(
+        cx.update(|window, cx| window
+            .focused(cx)
+            .is_some_and(|focus| focus != terminal_focus))?,
+        "Visible terminal output did not take focus"
+    );
+    connections_smoke::press(cx, &["escape"]).await?;
+    anyhow::ensure!(
+        cx.update(|window, _| terminal_focus.is_focused(window))?,
+        "Escape did not return focus from visible terminal output"
+    );
+    for forwarding in [true, false] {
+        cx.update(|window, cx| {
+            workspace.update(cx, |view, cx| {
+                if forwarding {
+                    view.toggle_forwards(window, cx);
+                } else {
+                    view.toggle_broadcast(window, cx);
+                }
+            })
+        })?;
+        painted(cx).await?;
+        let panel_focus = cx
+            .update(|window, cx| window.focused(cx))?
+            .ok_or_else(|| anyhow::anyhow!("Workspace tool did not receive focus"))?;
+        connections_smoke::press(cx, &["f6"]).await?;
+        anyhow::ensure!(
+            cx.update(|window, cx| workspace.read(cx).launcher_focus.is_focused(window))?,
+            "F6 did not leave the workspace tool"
+        );
+        connections_smoke::press(cx, &["shift-f6"]).await?;
+        anyhow::ensure!(
+            cx.update(|window, _| panel_focus.is_focused(window))?,
+            "Shift+F6 did not return to the workspace tool"
+        );
+        connections_smoke::press(cx, &["escape"]).await?;
+        anyhow::ensure!(
+            cx.update(|window, cx| {
+                let view = workspace.read(cx);
+                !view.broadcast_open && !view.forwards_open && terminal_focus.is_focused(window)
+            })?,
+            "Escape did not close the workspace tool and restore terminal focus"
+        );
+    }
+    println!(
+        "GPUI keyboard walkthrough passed for launcher, terminal readout, forwarding and broadcast"
+    );
+    Ok(())
 }
 
 fn workspace_smoke_test(

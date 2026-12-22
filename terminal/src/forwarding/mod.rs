@@ -58,6 +58,12 @@ enum Destination {
 }
 
 impl Workspace {
+    pub(crate) fn focus_forward_controls(&self, window: &mut Window, cx: &mut App) {
+        if let Some(manager) = &self.forwards {
+            manager.destination.focus_handle(cx).focus(window, cx);
+        }
+    }
+
     pub(super) fn toggle_forwards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forwards_open = !self.forwards_open;
         if self.forwards_open {
@@ -82,9 +88,7 @@ impl Workspace {
             });
         }
         if self.forwards_open {
-            if let Some(manager) = &self.forwards {
-                manager.destination.focus_handle(cx).focus(window, cx);
-            }
+            self.focus_forward_controls(window, cx);
         } else {
             self.select_tab(self.active, window, cx);
         }

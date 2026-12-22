@@ -8,15 +8,16 @@ use crate::terminal_core::{CellFlags, DisplayCell, Session, TermMode};
 use crate::terminal_element::{Frame, TerminalGrid, TerminalOverlay, grid_size};
 use crate::terminal_font::{DEFAULT_FONT_SIZE, TerminalTypography, set_font_size};
 use crate::{
-    ClosePane, CopySelection, DecreaseTerminalFontSize, DismissSearch, DismissSftp, Find,
-    IncreaseTerminalFontSize, Paste, ResetTerminalFontSize, ToggleSftp,
+    ClosePane, CopySelection, DecreaseTerminalFontSize, DismissSearch, DismissSftp,
+    DismissTerminalOutput, Find, IncreaseTerminalFontSize, Paste, ReadTerminalOutput,
+    ResetTerminalFontSize, ToggleSftp,
 };
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState},
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -115,6 +116,7 @@ pub struct TerminalView {
     cursor_timer: Option<Task<()>>,
     search: Entity<InputState>,
     search_open: bool,
+    readout: Option<Entity<TextareaState>>,
     status: Option<SharedString>,
     disconnected: bool,
     ssh_prompt: Option<SshPrompt>,
@@ -194,6 +196,7 @@ impl TerminalView {
             cursor_timer: None,
             search,
             search_open: false,
+            readout: None,
             status: None,
             disconnected: false,
             _session_task: session_task,
@@ -487,6 +490,7 @@ impl TerminalView {
         self.selection_anchor = None;
         self.reset_cursor_blink();
         self.search_task = None;
+        self.readout = None;
         self.disconnected = false;
         self.status = Some("Connecting…".into());
         self.ssh_prompt = None;
@@ -607,6 +611,15 @@ impl TerminalView {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if let Some(readout) = &self.readout {
+            if key.key == "escape" {
+                self.dismiss_terminal_output(window, cx);
+            } else {
+                readout.focus_handle(cx).focus(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         let modifiers = &key.modifiers;
         if key.key == "tab"
             && *modifiers == Modifiers::default()
@@ -733,6 +746,45 @@ impl TerminalView {
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    fn read_terminal_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut text = String::new();
+        {
+            let frame = self.frame.borrow();
+            if let Some(view) = frame.viewport {
+                for row in frame.cells.chunks_exact(view.columns) {
+                    for cell in row {
+                        cell.append_text(&mut text);
+                    }
+                    if !row
+                        .last()
+                        .is_some_and(|cell| cell.flags.contains(CellFlags::WRAPLINE))
+                    {
+                        text.truncate(text.trim_end_matches(' ').len());
+                        text.push('\n');
+                    }
+                }
+            }
+        }
+        let text = text.trim_end_matches([' ', '\n']);
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx).default_value(if text.is_empty() {
+                "No visible terminal output."
+            } else {
+                text
+            })
+        });
+        let focus = state.focus_handle(cx);
+        self.readout = Some(state);
+        window.on_next_frame(move |window, cx| focus.focus(window, cx));
+        cx.notify();
+    }
+
+    fn dismiss_terminal_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.readout = None;
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1221,6 +1273,11 @@ impl Render for TerminalView {
 
         let mut terminal = div()
             .id("terminal-canvas")
+            .role(Role::Terminal)
+            .aria_label(format!("{} terminal", self.profile.name))
+            .aria_description(
+                "Press Control Shift Y to read visible output. Press F6 for workspace controls.",
+            )
             .key_context("Terminal")
             .track_focus(&self.focus)
             .focus(|style| style.border_1().border_color(cx.theme().ring))
@@ -1235,6 +1292,9 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(|view, _: &ReadTerminalOutput, window, cx| {
+                view.read_terminal_output(window, cx);
+            }))
             .on_action(cx.listener(|view, _: &ToggleSftp, window, cx| {
                 view.toggle_sftp(window, cx);
             }))
@@ -1395,7 +1455,52 @@ impl Render for TerminalView {
                     ),
             );
         }
-        if self.search_open {
+        if let Some(readout) = &self.readout {
+            pane = pane.child(
+                div()
+                    .id("terminal-readout")
+                    .key_context("TerminalReadout")
+                    .role(Role::Group)
+                    .aria_label("Visible terminal output")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(cx.theme().background)
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .gap_1()
+                    .p_2()
+                    .on_action(cx.listener(|view, _: &DismissTerminalOutput, window, cx| {
+                        view.dismiss_terminal_output(window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child("Visible terminal output")
+                            .child(
+                                Button::new("close-terminal-readout")
+                                    .small()
+                                    .ghost()
+                                    .label("Back to terminal")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.dismiss_terminal_output(window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        Textarea::new(readout)
+                            .readonly(true)
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .aria_label("Visible terminal output snapshot"),
+                    ),
+            );
+        }
+        if self.search_open && self.readout.is_none() {
             pane = pane.child(
                 div()
                     .id("scrollback-search")
@@ -1580,6 +1685,26 @@ impl Render for TerminalView {
                         .child(
                             div()
                                 .id("sftp-resize")
+                                .role(Role::Splitter)
+                                .aria_label("SFTP file browser width")
+                                .aria_numeric_value(f64::from(f32::from(width)))
+                                .tab_index(0)
+                                .focus_visible(|style| style.bg(cx.theme().ring))
+                                .on_key_down(cx.listener(
+                                    move |view, event: &KeyDownEvent, _, cx| {
+                                        let delta = match event.keystroke.key.as_str() {
+                                            "left" => px(16.),
+                                            "right" => -px(16.),
+                                            _ => return,
+                                        };
+                                        view.sftp_width = (width + delta).clamp(
+                                            px(245.).min(max_width),
+                                            px(640.).min(max_width),
+                                        );
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    },
+                                ))
                                 .absolute()
                                 .left_0()
                                 .top_0()

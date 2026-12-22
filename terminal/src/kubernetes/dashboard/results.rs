@@ -29,11 +29,53 @@ impl Workspace {
         cx.notify();
     }
 
-    fn kubernetes_column_divider(index: usize, cx: &App) -> impl IntoElement {
+    fn kubernetes_column_divider(
+        index: usize,
+        context: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ring = cx.theme().ring;
         // Keep the drag target out of the column's intrinsic width on narrow windows.
         div()
             .id(("kube-column-divider", index))
+            .role(Role::Splitter)
+            .aria_label(format!("{context} output column width"))
+            .tab_index(0)
+            .focus_visible(move |style| style.bg(ring))
+            .on_key_down(cx.listener(move |workspace, event: &KeyDownEvent, _, cx| {
+                let delta = match event.keystroke.key.as_str() {
+                    "left" => -px(16.),
+                    "right" => px(16.),
+                    _ => return,
+                };
+                let Some(run) = &workspace.kubernetes_run else {
+                    return;
+                };
+                let Some(row) = run
+                    .rows
+                    .get(index)
+                    .filter(|row| row.compare_output_expanded)
+                else {
+                    return;
+                };
+                let bounds = workspace.kubernetes_column_bounds.borrow();
+                let Some(column) = bounds.get(index) else {
+                    return;
+                };
+                for (item, rect) in run.rows.iter().zip(bounds.iter()) {
+                    if item.compare_output_expanded {
+                        workspace
+                            .kubernetes_column_widths
+                            .insert(item.context.clone(), rect.size.width);
+                    }
+                }
+                workspace.kubernetes_column_widths.insert(
+                    row.context.clone(),
+                    (column.size.width + delta).max(MIN_KUBERNETES_COLUMN_WIDTH),
+                );
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .absolute()
             .right_0()
             .top_0()
@@ -151,7 +193,11 @@ impl Workspace {
                                     .flex_1(),
                             )
                             .when(can_resize, |column| {
-                                column.child(Self::kubernetes_column_divider(index, cx))
+                                column.child(Self::kubernetes_column_divider(
+                                    index,
+                                    &run.rows[index].context,
+                                    cx,
+                                ))
                             })
                     }))
                     .overflow_x_scrollbar()

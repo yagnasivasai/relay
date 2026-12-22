@@ -25,6 +25,12 @@ pub(crate) struct Broadcast {
 }
 
 impl Workspace {
+    pub(crate) fn focus_broadcast_controls(&self, window: &mut Window, cx: &mut App) {
+        if let Some(panel) = &self.broadcast {
+            panel.command.focus_handle(cx).focus(window, cx);
+        }
+    }
+
     pub(crate) fn ssh_targets(&self, cx: &App) -> Vec<Target> {
         let mut targets = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -62,7 +68,7 @@ impl Workspace {
         }
         self.forwards_open = false;
         if self.broadcast_open {
-            let panel = self.broadcast.get_or_insert_with(|| {
+            self.broadcast.get_or_insert_with(|| {
                 let command = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("SSH command, then press Enter")
                 });
@@ -88,7 +94,7 @@ impl Workspace {
                     notice: None,
                 }
             });
-            panel.command.focus_handle(cx).focus(window, cx);
+            self.focus_broadcast_controls(window, cx);
         } else {
             self.select_tab(self.active, window, cx);
         }

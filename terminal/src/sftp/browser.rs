@@ -1225,7 +1225,11 @@ impl Render for SftpBrowser {
                 div()
                     .flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(input)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(input).aria_label("New folder name")),
+                    )
                     .child(
                         Button::new("sftp-create-folder")
                             .label("Create")
@@ -1251,7 +1255,11 @@ impl Render for SftpBrowser {
                 div()
                     .flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(input)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(input).aria_label("New name for remote entry")),
+                    )
                     .child(
                         Button::new("sftp-rename-apply")
                             .label("Rename")
@@ -1351,7 +1359,11 @@ impl Render for SftpBrowser {
                     .child(follow),
             );
             if self.edit_path {
-                panel = panel.child(Input::new(&self.input).small());
+                panel = panel.child(
+                    Input::new(&self.input)
+                        .small()
+                        .aria_label("Remote directory path"),
+                );
             }
             let matching = self.matching_entries.clone();
             let item_count = matching

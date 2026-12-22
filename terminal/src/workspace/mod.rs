@@ -55,6 +55,7 @@ pub(crate) struct Workspace {
     pub(crate) collapsed_connection_folders: HashSet<String>,
     pub(crate) connection_folder_input: Option<ConnectionFolderEditor>,
     pub(crate) profiles_focus: FocusHandle,
+    pub(crate) launcher_focus: FocusHandle,
     pub(crate) _profiles_keys: Option<Subscription>,
     pub(crate) profiles_advanced_focus: FocusHandle,
     pub(crate) profiles_folder_focus: FocusHandle,
@@ -84,6 +85,24 @@ impl Render for Workspace {
                 .text_color(cx.theme().foreground)
                 .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                     this.open_default_profile(None, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &FocusWorkspaceLauncher, window, cx| {
+                    if !this.profiles_open {
+                        this.remember_focus(window, cx);
+                        this.launcher_focus.focus(window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &FocusWorkspaceContent, window, cx| {
+                    if this.profiles_open {
+                        return;
+                    }
+                    if this.forwards_open {
+                        this.focus_forward_controls(window, cx);
+                    } else if this.broadcast_open {
+                        this.focus_broadcast_controls(window, cx);
+                    } else {
+                        this.focus_active(window, cx);
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &NextWorkspaceTab, window, cx| {
                     if !this.profiles_open && this.tabs.len() > 1 {

@@ -2,10 +2,15 @@
 
 use crate::*;
 
-pub(crate) fn workspace_key_bindings() -> [KeyBinding; 27] {
+pub(crate) fn workspace_key_bindings() -> [KeyBinding; 32] {
     [
         KeyBinding::new("ctrl-enter", RunKubernetesCommand, Some("KubernetesTab")),
         KeyBinding::new("ctrl-l", FocusKubernetesCommand, Some("KubernetesTab")),
+        KeyBinding::new("escape", DismissKubernetesPanel, Some("KubernetesTab")),
+        KeyBinding::new("f6", FocusWorkspaceLauncher, Some("Workspace")),
+        KeyBinding::new("shift-f6", FocusWorkspaceContent, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-y", ReadTerminalOutput, Some("Terminal")),
+        KeyBinding::new("escape", DismissTerminalOutput, Some("TerminalReadout")),
         KeyBinding::new("tab", NoAction, Some("Terminal")),
         KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
         KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
@@ -390,6 +395,7 @@ pub(super) fn run() {
                     collapsed_connection_folders: HashSet::new(),
                     connection_folder_input: None,
                     profiles_focus: cx.focus_handle(),
+                    launcher_focus: cx.focus_handle(),
                     _profiles_keys: None,
                     profiles_advanced_focus: cx.focus_handle().tab_stop(true),
                     profiles_folder_focus: cx.focus_handle().tab_stop(true),
