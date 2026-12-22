@@ -207,7 +207,7 @@ impl SftpBrowser {
         self.new_folder = None;
         self.rename = None;
         self.busy = true;
-        self.status = Some("Loading directoryâ€¦".into());
+        self.status = Some("Loading directory…".into());
         cx.notify();
         let connection = self.connection.clone();
         let job = cx
@@ -1257,7 +1257,16 @@ impl Render for SftpBrowser {
             panel = panel.child(div().text_sm().child(transfer.clone()));
         }
         if let Some(status) = &self.status {
-            panel = panel.child(div().child(status.clone()));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(self.busy, |row| {
+                        row.child(gpui_kit::component::spinner::Spinner::new().small())
+                    })
+                    .child(status.clone()),
+            );
         }
         if let Some(directory) = directory {
             let mut breadcrumbs = div()

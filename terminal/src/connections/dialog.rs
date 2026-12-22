@@ -38,7 +38,9 @@ impl Workspace {
                     ),
             );
         }
-        if let Some(status) = &self.login_status {
+        if self.login_editor.is_none()
+            && let Some(status) = &self.login_status
+        {
             drawer = drawer.child(div().text_sm().child(status.clone()));
         }
         if let Some(editor) = &self.login_editor {

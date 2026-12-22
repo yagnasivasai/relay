@@ -1135,9 +1135,22 @@ fn workspace_smoke_test(
         "Reopening Profiles retained a stale import result"
     );
     let password_editor = LoginEditor::new(None, window, cx);
+    anyhow::ensure!(matches!(
+        password_editor.first_invalid_field(cx),
+        Some((0, _))
+    ));
     for (index, value) in [(0, "Password fixture"), (1, "fixture.invalid"), (2, "user")] {
         password_editor.fields[index].update(cx, |field, cx| field.set_value(value, window, cx));
     }
+    password_editor.fields[3].update(cx, |field, cx| field.set_value("0", window, cx));
+    anyhow::ensure!(
+        matches!(password_editor.first_invalid_field(cx), Some((3, _)))
+            && password_editor.profile(cx).is_err(),
+        "Connections must flag port zero on the port field and prevent saving"
+    );
+    password_editor.fields[3].update(cx, |field, cx| field.set_value("22", window, cx));
+    anyhow::ensure!(password_editor.first_invalid_field(cx).is_none());
+    println!("GPUI Connections identifies invalid fields and clears the corrected port error");
     let password_profile = password_editor.profile(cx)?;
     let Transport::Ssh(ssh) = password_profile.transport else {
         anyhow::bail!("Expected a password SSH profile");
