@@ -70,3 +70,24 @@ jobs:
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     needs: [fmt, clippy]
     uses: ./.github/workflows/windows-build.yml
+
+  required-windows-build:
+    # Keep the legacy required check names without running either build twice.
+    name: Build (${{ matrix.target }})
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    needs: [windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
+    steps:
+      - name: Verify Windows builds and smoke passed
+        shell: pwsh
+        env:
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: |
+          if ($env:WINDOWS_RESULT -ne 'success') {
+            throw "Windows builds and smoke did not pass ($env:WINDOWS_RESULT)."
+          }
