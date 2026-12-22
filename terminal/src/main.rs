@@ -77,6 +77,8 @@ actions!(
         DismissSearch,
         Quit,
         NewTab,
+        NextWorkspaceTab,
+        PreviousWorkspaceTab,
         SplitRight,
         SplitDown,
         ToggleProfiles,

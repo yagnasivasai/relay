@@ -18,6 +18,18 @@ fn workspace_keys_route_actions_by_focus_context() {
         bindings
     };
     assert!(
+        resolve("ctrl-pageup", "Workspace")[0]
+            .action()
+            .as_any()
+            .is::<super::PreviousWorkspaceTab>()
+    );
+    assert!(
+        resolve("ctrl-pagedown", "Workspace")[0]
+            .action()
+            .as_any()
+            .is::<super::NextWorkspaceTab>()
+    );
+    assert!(
         resolve("ctrl-shift-d", "Workspace")[0]
             .action()
             .as_any()

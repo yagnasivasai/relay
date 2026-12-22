@@ -191,6 +191,38 @@ fn primary_foreground(accent: gpui_kit::Hsla) -> gpui_kit::Hsla {
     }
 }
 
+pub(crate) fn contrast_ratio(first: gpui_kit::Hsla, second: gpui_kit::Hsla) -> f32 {
+    let first = relative_luminance(first);
+    let second = relative_luminance(second);
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+fn readable_chrome_text(
+    preferred: gpui_kit::Hsla,
+    fallback: gpui_kit::Hsla,
+    surfaces: &[gpui_kit::Hsla],
+) -> gpui_kit::Hsla {
+    let minimum = |color| {
+        surfaces
+            .iter()
+            .map(|surface| contrast_ratio(color, *surface))
+            .fold(f32::INFINITY, f32::min)
+    };
+    if minimum(preferred) >= 4.5 {
+        return preferred;
+    }
+    if minimum(fallback) >= 4.5 {
+        return fallback;
+    }
+    let black = rgb(0x000000).into();
+    let white = rgb(0xffffff).into();
+    if minimum(black) >= minimum(white) {
+        black
+    } else {
+        white
+    }
+}
+
 pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
     let palette = choice.palette();
     let background = gpui_kit::Hsla::from(rgb(palette.background.unwrap_or(0x282a36)));
@@ -201,6 +233,7 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
     let hover = background.blend(foreground.opacity(CHROME_HOVER_TINT));
     let border = background.blend(foreground.opacity(CHROME_BORDER_TINT));
     let muted = foreground.blend(background.opacity(CHROME_MUTED_TEXT_TINT));
+    let selected_tab = bar.blend(accent.opacity(CHROME_SELECTED_TAB_TINT));
     let mode = if background.l >= 0.5 {
         ThemeMode::Light
     } else {
@@ -218,7 +251,8 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
         colors.border = border;
         colors.input = border;
         colors.muted = surface;
-        colors.muted_foreground = muted;
+        colors.muted_foreground =
+            readable_chrome_text(muted, foreground, &[background, surface, bar]);
         colors.accent = hover;
         colors.accent_foreground = foreground;
         colors.popover = surface;
@@ -229,16 +263,18 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
         colors.secondary = surface;
         colors.secondary_hover = hover;
         colors.secondary_active = border;
-        colors.secondary_foreground = foreground;
+        colors.secondary_foreground =
+            readable_chrome_text(foreground, foreground, &[surface, hover, border]);
         colors.primary = accent;
         colors.primary_foreground = primary_foreground(accent);
         colors.ring = accent;
         colors.tab = bar;
         colors.tab_bar = bar;
         colors.tab_bar_segmented = bar;
-        colors.tab_active = bar.blend(accent.opacity(CHROME_SELECTED_TAB_TINT));
-        colors.tab_active_foreground = foreground;
-        colors.tab_foreground = muted;
+        colors.tab_active = selected_tab;
+        colors.tab_active_foreground =
+            readable_chrome_text(foreground, foreground, &[selected_tab, border]);
+        colors.tab_foreground = readable_chrome_text(muted, foreground, &[bar, hover, border]);
     });
     cx.set_global(choice);
 }

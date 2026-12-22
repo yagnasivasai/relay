@@ -227,6 +227,17 @@ fn run_workspace(test_workspace: Entity<Workspace>, window: &mut Window) {
                                 cx.quit();
                                 return;
                             }
+                            let active = test_workspace.read(cx).active;
+                            let tab_count = test_workspace.read(cx).tabs.len();
+                            window.dispatch_event(key("ctrl-pagedown"), cx);
+                            let moved = test_workspace.read(cx).active == (active + 1) % tab_count;
+                            window.dispatch_event(key("ctrl-pageup"), cx);
+                            if !moved || test_workspace.read(cx).active != active {
+                                eprintln!("GPUI workspace tab keyboard navigation failed");
+                                cx.quit();
+                                return;
+                            }
+                            println!("GPUI workspace tab keyboard navigation wrapped and returned");
                             let narrow = px(620.);
                             resize_and_check_tab_layout(test_workspace.clone(), window, cx, size(narrow, px(440.)), move |passed, window, cx| {
                                 if !passed {
@@ -898,6 +909,56 @@ fn workspace_smoke_test(
         "Terminal theme must update the top and bottom bars and their contrast"
     );
     println!("GPUI terminal themes update the top and bottom bars");
+
+    for theme in appearance::TerminalTheme::ALL {
+        appearance::apply_theme(theme, cx);
+        let colors = &cx.theme().colors;
+        for (label, text, backgrounds) in [
+            (
+                "muted chrome",
+                colors.muted_foreground,
+                [colors.background, colors.popover, colors.status_bar],
+            ),
+            (
+                "inactive tab",
+                colors.tab_foreground,
+                [
+                    colors.tab_bar,
+                    colors.secondary_hover,
+                    colors.secondary_active,
+                ],
+            ),
+            (
+                "active tab",
+                colors.tab_active_foreground,
+                [
+                    colors.tab_active,
+                    colors.tab_active,
+                    colors.secondary_active,
+                ],
+            ),
+            (
+                "secondary button",
+                colors.secondary_foreground,
+                [
+                    colors.secondary,
+                    colors.secondary_hover,
+                    colors.secondary_active,
+                ],
+            ),
+        ] {
+            for background in backgrounds {
+                let ratio = appearance::contrast_ratio(text, background);
+                anyhow::ensure!(
+                    ratio >= 4.5,
+                    "{} {label} contrast is {ratio}",
+                    theme.label()
+                );
+            }
+        }
+    }
+    appearance::apply_theme(current_theme, cx);
+    println!("GPUI chrome and tab text meet AA contrast in every bundled theme");
 
     for choice in terminal_font::TerminalFont::ALL {
         let typography = terminal_font::TerminalTypography::measure(

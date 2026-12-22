@@ -2,7 +2,7 @@
 
 use crate::*;
 
-pub(crate) fn workspace_key_bindings() -> [KeyBinding; 21] {
+pub(crate) fn workspace_key_bindings() -> [KeyBinding; 23] {
     [
         KeyBinding::new("ctrl-enter", RunKubernetesCommand, Some("KubernetesTab")),
         KeyBinding::new("tab", NoAction, Some("Terminal")),
@@ -19,6 +19,8 @@ pub(crate) fn workspace_key_bindings() -> [KeyBinding; 21] {
         KeyBinding::new("escape", DismissProfiles, Some("ProfilesDialog")),
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-t", NewTab, Some("Workspace")),
+        KeyBinding::new("ctrl-pagedown", NextWorkspaceTab, Some("Workspace")),
+        KeyBinding::new("ctrl-pageup", PreviousWorkspaceTab, Some("Workspace")),
         KeyBinding::new("ctrl-shift-d", SplitRight, Some("Workspace")),
         KeyBinding::new("ctrl-alt-shift-d", SplitDown, Some("Workspace")),
         KeyBinding::new("ctrl-shift-p", ToggleProfiles, Some("Workspace")),

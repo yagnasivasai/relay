@@ -182,7 +182,7 @@ impl Workspace {
                                     .xsmall()
                                     .icon(Icon::default().path("icons/close.svg"))
                                     .tab_stop(active)
-                                    .tooltip("Close tab")
+                                    .tooltip_with_action("Close tab", &CloseTab, Some("Workspace"))
                                     .accessibility_label("Close tab")
                                     .on_click(cx.listener(move |workspace, _, window, cx| {
                                         cx.stop_propagation();
