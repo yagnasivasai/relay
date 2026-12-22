@@ -118,9 +118,11 @@ impl Workspace {
                 );
             }
         }
-        for index in source.min(destination)..=source.max(destination) {
-            let delta = if index == source { moved } else { neighbor };
-            *offsets.entry(self.tabs[index].id()).or_insert(px(0.)) += delta;
+        let moved_tab = self.tabs[source].id();
+        for tab in &self.tabs[source.min(destination)..=source.max(destination)] {
+            let id = tab.id();
+            let delta = if id == moved_tab { moved } else { neighbor };
+            *offsets.entry(id).or_insert(px(0.)) += delta;
         }
         self.tab_reorder = Some(TabReorder {
             offsets,
