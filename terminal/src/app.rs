@@ -247,7 +247,15 @@ pub(super) fn run() {
                     eprintln!("Could not initialize terminal fonts: {error}");
                     terminal_font::TerminalTypography::default()
                 });
-            cx.set_global(typography);
+            let layout = if smoke || workspace_smoke {
+                terminal_font::TerminalLayout::default()
+            } else {
+                terminal_font::TerminalLayout::load().unwrap_or_else(|error| {
+                    eprintln!("Could not load terminal layout: {error}");
+                    terminal_font::TerminalLayout::default()
+                })
+            };
+            cx.set_global(typography.with_layout(layout));
             cx.bind_keys(workspace_key_bindings());
             cx.on_action(|_: &Quit, cx| cx.quit());
             if smoke || workspace_smoke {

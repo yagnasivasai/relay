@@ -254,7 +254,7 @@ impl TerminalView {
         let executor = cx.background_executor().clone();
         let initial_fallback = grid_size(
             Bounds::new(point(px(0.), px(0.)), window.viewport_size()),
-            TerminalTypography::current(cx).cell,
+            TerminalTypography::current(cx),
         );
         let sizing = executor.clone();
         let launch = executor.spawn(async move {
@@ -1330,12 +1330,12 @@ impl Render for TerminalView {
             );
         } else if matches!(self.profile.transport, Transport::Ssh(_)) {
             let initial_size = self.initial_size.clone();
-            let cell = self.frame.borrow().typography.cell;
+            let typography = self.frame.borrow().typography;
             terminal = terminal.child(
                 canvas(
                     move |bounds, _, _| {
                         if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                            let _ = initial_size.force_send(grid_size(bounds, cell));
+                            let _ = initial_size.force_send(grid_size(bounds, typography));
                         }
                     },
                     |_, (), _, _| {},
@@ -1414,7 +1414,7 @@ impl Render for TerminalView {
                             .bg(cx.theme().sidebar)
                             .p_1()
                             .shadow_lg()
-                            .child(Input::new(&self.search)),
+                            .child(Input::new(&self.search).aria_label("Find in scrollback")),
                     ),
             );
         }

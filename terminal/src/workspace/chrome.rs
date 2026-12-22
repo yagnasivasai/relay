@@ -412,6 +412,20 @@ impl Workspace {
                                                     .on_click(|_, _, cx| set_font_size(DEFAULT_FONT_SIZE, cx)),
                                             )
                                         })
+                                        .submenu("Terminal spacing", window, cx, |mut menu, _, cx| {
+                                            let current = terminal_font::TerminalTypography::current(cx).layout;
+                                            for (label, line_spacing) in [("Default line height", 0), ("Airy line height", 4), ("Extra line height", 8)] {
+                                                menu = menu.item(PopupMenuItem::new(label)
+                                                    .checked(line_spacing == current.line_spacing)
+                                                    .on_click(move |_, _, cx| terminal_font::TerminalLayout { line_spacing, ..current }.apply(cx)));
+                                            }
+                                            for (label, padding) in [("Default padding", 0), ("Medium padding", 4), ("Wide padding", 8)] {
+                                                menu = menu.item(PopupMenuItem::new(label)
+                                                    .checked(padding == current.padding)
+                                                    .on_click(move |_, _, cx| terminal_font::TerminalLayout { padding, ..current }.apply(cx)));
+                                            }
+                                            menu
+                                        })
                                         .submenu(
                                             "Default profile",
                                             window,
