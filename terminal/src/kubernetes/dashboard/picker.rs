@@ -19,6 +19,23 @@ impl Workspace {
         let (sidebar, can_run) = self.kubernetes_sidebar(running, width, cx);
         let divider = div()
             .id("kubernetes-sidebar-divider")
+            .role(Role::Splitter)
+            .aria_label("Kubernetes cluster sidebar width")
+            .aria_numeric_value(f64::from(f32::from(width)))
+            .aria_min_numeric_value(f64::from(f32::from(min_width)))
+            .aria_max_numeric_value(f64::from(f32::from(max_width)))
+            .tab_index(0)
+            .focus_visible(|style| style.bg(cx.theme().ring))
+            .on_key_down(cx.listener(move |workspace, event: &KeyDownEvent, _, cx| {
+                let delta = match event.keystroke.key.as_str() {
+                    "left" => -px(16.),
+                    "right" => px(16.),
+                    _ => return,
+                };
+                workspace.kubernetes_sidebar_width = (width + delta).clamp(min_width, max_width);
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .w(px(5.))
             .flex_none()
             .border_l_1()
@@ -98,9 +115,27 @@ impl Workspace {
             ))
             .track_focus(&self.kubernetes_focus)
             .key_context("KubernetesTab")
+            .on_action(
+                cx.listener(|workspace, _: &FocusKubernetesCommand, window, cx| {
+                    if let Some(input) = &workspace.kubernetes_input {
+                        input.focus_handle(cx).focus(window, cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|workspace, _: &RunKubernetesCommand, _, cx| {
                 workspace.run_kubernetes_command(cx)
             }))
+            .on_action(
+                cx.listener(|workspace, _: &DismissKubernetesPanel, window, cx| {
+                    if workspace.kube_logs.is_some() {
+                        workspace.toggle_live_logs(window, cx);
+                    } else if workspace.kubernetes_explorer_open {
+                        workspace.toggle_kubernetes_explorer(window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                }),
+            )
             .size_full()
             .min_h_0()
             .min_w_0()

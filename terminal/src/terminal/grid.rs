@@ -7,16 +7,21 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 const HORIZONTAL_GUTTER: Pixels = px(3.);
 const VERTICAL_GUTTER: Pixels = px(1.);
 
-fn grid_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-    let x = HORIZONTAL_GUTTER.min(bounds.size.width / 2.);
-    let y = VERTICAL_GUTTER.min(bounds.size.height / 2.);
+fn grid_bounds(bounds: Bounds<Pixels>, typography: TerminalTypography) -> Bounds<Pixels> {
+    let padding = px(f32::from(typography.layout.padding));
+    let x = (HORIZONTAL_GUTTER + padding).min(bounds.size.width / 2.);
+    let y = (VERTICAL_GUTTER + padding).min(bounds.size.height / 2.);
     Bounds::new(
         point(bounds.origin.x + x, bounds.origin.y + y),
         size(bounds.size.width - x * 2., bounds.size.height - y * 2.),
     )
 }
-pub(crate) fn grid_size(bounds: Bounds<Pixels>, cell: Size<Pixels>) -> crate::terminal_core::Size {
-    let bounds = grid_bounds(bounds);
+pub(crate) fn grid_size(
+    bounds: Bounds<Pixels>,
+    typography: TerminalTypography,
+) -> crate::terminal_core::Size {
+    let bounds = grid_bounds(bounds, typography);
+    let cell = typography.cell;
     crate::terminal_core::Size {
         columns: ((bounds.size.width / cell.width) as u16).clamp(2, 500),
         rows: ((bounds.size.height / cell.height) as u16).clamp(1, 300),
@@ -97,8 +102,8 @@ impl Element for TerminalOverlay {
         cx: &mut App,
     ) {
         let mut frame = self.frame.borrow_mut();
-        let size = grid_size(bounds, frame.typography.cell);
-        let bounds = grid_bounds(bounds);
+        let size = grid_size(bounds, frame.typography);
+        let bounds = grid_bounds(bounds, frame.typography);
         frame.bounds = Some(bounds);
         let desired = (size.columns, size.rows);
         if !frame.resizing
@@ -148,7 +153,7 @@ impl Element for TerminalOverlay {
         };
         let cell = frame.typography.cell;
         if let Some((row, col, shape)) = view.cursor {
-            let grid = grid_bounds(bounds);
+            let grid = grid_bounds(bounds, frame.typography);
             let origin = point(
                 grid.origin.x + cell.width * col as f32,
                 grid.origin.y + cell.height * row as f32,
@@ -234,7 +239,7 @@ fn paint_grid(
             .viewport
             .map_or(cx.theme().background, |view| rgb(view.background).into());
         window.paint_quad(fill(bounds, background));
-        let bounds = grid_bounds(bounds);
+        let bounds = grid_bounds(bounds, frame.typography);
         let Some(view) = frame.viewport else { return };
         let default_background = view.background;
         let typography = frame.typography;

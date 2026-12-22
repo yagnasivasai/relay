@@ -4,6 +4,8 @@ use crate::*;
 impl Workspace {
     #[inline(never)]
     pub(crate) fn profile_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let spacing = cx.theme().spacing_tokens();
+        let radii = cx.theme().radius_tokens();
         let mut footer = None;
         let mut drawer = div()
             .id("profile-dialog-content")
@@ -11,8 +13,8 @@ impl Workspace {
             .flex_col()
             .min_h_0()
             .overflow_y_scroll()
-            .gap_2()
-            .p_3();
+            .gap(spacing.sm)
+            .p(spacing.md);
         if self.login_editor.is_none() {
             drawer = self.connection_management(drawer, cx);
         }
@@ -21,7 +23,7 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(spacing.xs)
                     .child(div().flex_1().text_sm().child(notice.clone()))
                     .child(
                         Button::new("dismiss-import-notice")
@@ -36,7 +38,9 @@ impl Workspace {
                     ),
             );
         }
-        if let Some(status) = &self.login_status {
+        if self.login_editor.is_none()
+            && let Some(status) = &self.login_status
+        {
             drawer = drawer.child(div().text_sm().child(status.clone()));
         }
         if let Some(editor) = &self.login_editor {
@@ -52,8 +56,8 @@ impl Workspace {
             .items_center()
             .justify_between()
             .flex_none()
-            .px_3()
-            .py_2()
+            .px(spacing.md)
+            .py(spacing.sm)
             .border_b_1()
             .border_color(cx.theme().border)
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
@@ -86,7 +90,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .child(
+            .child(crate::ui::fade_in(
                 div()
                     .id("profile-modal-backdrop")
                     .absolute()
@@ -95,7 +99,9 @@ impl Workspace {
                     .on_click(cx.listener(|workspace, _, window, cx| {
                         workspace.toggle_profiles(window, cx)
                     })),
-            )
+                "connections-backdrop",
+                cx,
+            ))
             .child(
                 div()
                     .id("profile-modal")
@@ -116,7 +122,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .min_h_0()
-                    .rounded_xl()
+                    .rounded(radii.xl)
                     .shadow_lg()
                     .border_1()
                     .border_color(cx.theme().border)
