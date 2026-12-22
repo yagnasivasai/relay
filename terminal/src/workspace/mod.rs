@@ -55,7 +55,6 @@ pub(crate) struct Workspace {
     pub(crate) collapsed_connection_folders: HashSet<String>,
     pub(crate) connection_folder_input: Option<ConnectionFolderEditor>,
     pub(crate) profiles_focus: FocusHandle,
-    pub(crate) launcher_focus: FocusHandle,
     pub(crate) _profiles_keys: Option<Subscription>,
     pub(crate) profiles_advanced_focus: FocusHandle,
     pub(crate) profiles_folder_focus: FocusHandle,
@@ -85,38 +84,6 @@ impl Render for Workspace {
                 .text_color(cx.theme().foreground)
                 .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                     this.open_default_profile(None, window, cx);
-                }))
-                .on_action(cx.listener(|this, _: &FocusWorkspaceLauncher, window, cx| {
-                    if !this.profiles_open {
-                        this.remember_focus(window, cx);
-                        this.launcher_focus.focus(window, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &FocusWorkspaceContent, window, cx| {
-                    if this.profiles_open {
-                        return;
-                    }
-                    if this.forwards_open {
-                        this.focus_forward_controls(window, cx);
-                    } else if this.broadcast_open {
-                        this.focus_broadcast_controls(window, cx);
-                    } else {
-                        this.focus_active(window, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &NextWorkspaceTab, window, cx| {
-                    if !this.profiles_open && this.tabs.len() > 1 {
-                        this.select_tab((this.active + 1) % this.tabs.len(), window, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &PreviousWorkspaceTab, window, cx| {
-                    if !this.profiles_open && this.tabs.len() > 1 {
-                        this.select_tab(
-                            (this.active + this.tabs.len() - 1) % this.tabs.len(),
-                            window,
-                            cx,
-                        );
-                    }
                 }))
                 .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
                     this.open_default_profile(Some(Placement::Right), window, cx);
@@ -156,42 +123,13 @@ impl Render for Workspace {
             }
             None => {}
         }
-        root = root
-            .relative()
-            .child(if self.forwards_open || self.broadcast_open {
-                let panel = if self.forwards_open {
-                    self.render_forwards(cx)
-                } else {
-                    self.render_broadcast(window, cx)
-                };
-                crate::ui::fade_in(
-                    div()
-                        .id("workspace-tool")
-                        .key_context("WorkspaceTool")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .on_action(cx.listener(
-                            |workspace, _: &DismissWorkspaceTool, window, cx| {
-                                if workspace.forwards_open {
-                                    workspace.toggle_forwards(window, cx);
-                                } else if workspace.broadcast_open {
-                                    workspace.toggle_broadcast(window, cx);
-                                }
-                            },
-                        ))
-                        .child(panel),
-                    if self.forwards_open {
-                        "forwards-enter"
-                    } else {
-                        "broadcast-enter"
-                    },
-                    cx,
-                )
-            } else {
-                body.into_any_element()
-            });
+        root = root.relative().child(if self.forwards_open {
+            self.render_forwards(cx)
+        } else if self.broadcast_open {
+            self.render_broadcast(window, cx)
+        } else {
+            body.into_any_element()
+        });
         if self.profiles_open {
             root = root.child(self.profile_modal(cx));
         }

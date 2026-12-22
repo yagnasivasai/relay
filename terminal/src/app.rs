@@ -2,15 +2,9 @@
 
 use crate::*;
 
-pub(crate) fn workspace_key_bindings() -> [KeyBinding; 32] {
+pub(crate) fn workspace_key_bindings() -> [KeyBinding; 21] {
     [
         KeyBinding::new("ctrl-enter", RunKubernetesCommand, Some("KubernetesTab")),
-        KeyBinding::new("ctrl-l", FocusKubernetesCommand, Some("KubernetesTab")),
-        KeyBinding::new("escape", DismissKubernetesPanel, Some("KubernetesTab")),
-        KeyBinding::new("f6", FocusWorkspaceLauncher, Some("Workspace")),
-        KeyBinding::new("shift-f6", FocusWorkspaceContent, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-y", ReadTerminalOutput, Some("Terminal")),
-        KeyBinding::new("escape", DismissTerminalOutput, Some("TerminalReadout")),
         KeyBinding::new("tab", NoAction, Some("Terminal")),
         KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
         KeyBinding::new("ctrl-shift-c", CopySelection, Some("Terminal")),
@@ -23,13 +17,8 @@ pub(crate) fn workspace_key_bindings() -> [KeyBinding; 32] {
         KeyBinding::new("ctrl-shift-f", Find, Some("Terminal")),
         KeyBinding::new("escape", DismissSearch, Some("TerminalSearch")),
         KeyBinding::new("escape", DismissProfiles, Some("ProfilesDialog")),
-        KeyBinding::new("escape", DismissWorkspaceTool, Some("WorkspaceTool")),
-        KeyBinding::new("ctrl-alt-shift-f", ToggleSftp, Some("Terminal")),
-        KeyBinding::new("escape", DismissSftp, Some("SftpDrawer")),
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-t", NewTab, Some("Workspace")),
-        KeyBinding::new("ctrl-pagedown", NextWorkspaceTab, Some("Workspace")),
-        KeyBinding::new("ctrl-pageup", PreviousWorkspaceTab, Some("Workspace")),
         KeyBinding::new("ctrl-shift-d", SplitRight, Some("Workspace")),
         KeyBinding::new("ctrl-alt-shift-d", SplitDown, Some("Workspace")),
         KeyBinding::new("ctrl-shift-p", ToggleProfiles, Some("Workspace")),
@@ -204,15 +193,6 @@ pub(super) fn run() {
         .with_assets(appearance::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
-            if !smoke && !workspace_smoke {
-                match preference_path(crate::preferences::MOTION_PREFERENCE)
-                    .and_then(|path| read_json::<Option<bool>>(&path))
-                {
-                    Ok(Some(reduce)) => cx.set_reduce_motion(reduce),
-                    Ok(None) => {}
-                    Err(error) => eprintln!("Could not load motion preference: {error}"),
-                }
-            }
             sftp_menu::init(cx);
             let terminal_theme = if smoke || workspace_smoke {
                 appearance::TerminalTheme::default()
@@ -258,15 +238,7 @@ pub(super) fn run() {
                     eprintln!("Could not initialize terminal fonts: {error}");
                     terminal_font::TerminalTypography::default()
                 });
-            let layout = if smoke || workspace_smoke {
-                terminal_font::TerminalLayout::default()
-            } else {
-                terminal_font::TerminalLayout::load().unwrap_or_else(|error| {
-                    eprintln!("Could not load terminal layout: {error}");
-                    terminal_font::TerminalLayout::default()
-                })
-            };
-            cx.set_global(typography.with_layout(layout));
+            cx.set_global(typography);
             cx.bind_keys(workspace_key_bindings());
             cx.on_action(|_: &Quit, cx| cx.quit());
             if smoke || workspace_smoke {
@@ -395,7 +367,6 @@ pub(super) fn run() {
                     collapsed_connection_folders: HashSet::new(),
                     connection_folder_input: None,
                     profiles_focus: cx.focus_handle(),
-                    launcher_focus: cx.focus_handle(),
                     _profiles_keys: None,
                     profiles_advanced_focus: cx.focus_handle().tab_stop(true),
                     profiles_folder_focus: cx.focus_handle().tab_stop(true),

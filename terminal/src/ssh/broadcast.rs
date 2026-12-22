@@ -25,12 +25,6 @@ pub(crate) struct Broadcast {
 }
 
 impl Workspace {
-    pub(crate) fn focus_broadcast_controls(&self, window: &mut Window, cx: &mut App) {
-        if let Some(panel) = &self.broadcast {
-            panel.command.focus_handle(cx).focus(window, cx);
-        }
-    }
-
     pub(crate) fn ssh_targets(&self, cx: &App) -> Vec<Target> {
         let mut targets = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -68,22 +62,18 @@ impl Workspace {
         }
         self.forwards_open = false;
         if self.broadcast_open {
-            self.broadcast.get_or_insert_with(|| {
+            let panel = self.broadcast.get_or_insert_with(|| {
                 let command = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("SSH command, then press Enter")
                 });
-                cx.subscribe_in(
-                    &command,
-                    window,
-                    |workspace, _, event, window, cx| match event {
-                        InputEvent::PressEnter {
-                            secondary: false,
-                            shift: false,
-                        } if workspace.broadcast_open => workspace.submit_broadcast(window, cx),
-                        InputEvent::Change => cx.notify(),
-                        _ => {}
-                    },
-                )
+                cx.subscribe(&command, |workspace, _, event, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } if workspace.broadcast_open => workspace.submit_broadcast(cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                })
                 .detach();
                 Broadcast {
                     command,
@@ -94,14 +84,14 @@ impl Workspace {
                     notice: None,
                 }
             });
-            self.focus_broadcast_controls(window, cx);
+            panel.command.focus_handle(cx).focus(window, cx);
         } else {
             self.select_tab(self.active, window, cx);
         }
         cx.notify();
     }
 
-    fn submit_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit_broadcast(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = &self.broadcast else { return };
         let command = panel.command.read(cx).value().to_string();
         let targets: Vec<_> = self
@@ -165,31 +155,21 @@ impl Workspace {
             })
             .collect();
         drop(sender);
-        panel.task = Some(cx.spawn_in(window, async move |workspace, cx| {
+        panel.task = Some(cx.spawn(async move |workspace, cx| {
             let _workers = workers;
             while let Ok((index, result)) = results.recv().await {
-                let _ = cx.update(|_, cx| {
-                    workspace.update(cx, |workspace, cx| {
-                        if let Some(panel) = &mut workspace.broadcast {
-                            panel.rows[index].result = Some(result);
-                            cx.notify();
-                        }
-                    })
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if let Some(panel) = &mut workspace.broadcast {
+                        panel.rows[index].result = Some(result);
+                        cx.notify();
+                    }
                 });
             }
-            let _ = cx.update(|window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    if let Some(panel) = &mut workspace.broadcast {
-                        panel.task = None;
-                    }
-                    crate::ui::toast(
-                        window,
-                        cx,
-                        gpui_component::notification::NotificationType::Info,
-                        "SSH broadcast finished. See the panel for each result.",
-                    );
-                    cx.notify();
-                })
+            let _ = workspace.update(cx, |workspace, cx| {
+                if let Some(panel) = &mut workspace.broadcast {
+                    panel.task = None;
+                }
+                cx.notify();
             });
         }));
         cx.notify();
@@ -281,12 +261,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&panel.command).aria_label("SSH broadcast command")),
-                    )
+                    .child(div().flex_1().min_w_0().child(Input::new(&panel.command)))
                     .child(div().text_sm().child(format!(
                         "{selected}/{TARGET_LIMIT} selected - {}",
                         if running { "Running" } else { "Enter to run" }

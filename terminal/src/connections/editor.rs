@@ -1,30 +1,25 @@
 //! SSH and EC2 login editor, keyboard focus, and save controls.
 
 use crate::*;
-use gpui_component::notification::NotificationType;
-
-fn login_field(editor: &LoginEditor, label: &'static str, index: usize, cx: &App) -> Div {
-    let input = &editor.fields[index];
-    let field = crate::ui::labeled_input(label, input, cx);
-    if editor.show_validation
-        && let Some(error) = editor.field_error(index, &input.read(cx).value())
-    {
-        field.child(div().text_xs().text_color(cx.theme().danger).child(error))
-    } else {
-        field
-    }
-}
 
 impl Workspace {
     fn ec2_key_form(&self, editor: &LoginEditor, cx: &mut Context<Self>) -> impl IntoElement {
-        let field = |label, input| crate::ui::labeled_input(label, input, cx);
+        let field = |label: &'static str,
+                     input: &Entity<gpui_kit::component::input::InputState>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().child(label))
+                .child(Input::new(input))
+        };
         let username = editor.fields[2].clone();
         let selected = username.read(cx).value().to_string();
         let mut form = div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(login_field(editor, "Profile Name", 0, cx))
+            .child(field("Profile Name", &editor.fields[0]))
             .child(
                 div().flex().gap_1().children(
                     [
@@ -46,10 +41,10 @@ impl Workspace {
                     }),
                 ),
             )
-            .child(login_field(editor, "Host (Public IP or DNS)", 1, cx))
-            .child(login_field(editor, "Username", 2, cx))
-            .child(login_field(editor, "Port", 3, cx))
-            .child(login_field(editor, "Private Key (.pem)", 5, cx));
+            .child(field("Host (Public IP or DNS)", &editor.fields[1]))
+            .child(field("Username", &editor.fields[2]))
+            .child(field("Port", &editor.fields[3]))
+            .child(field("Private Key (.pem)", &editor.fields[5]));
         #[cfg(windows)]
         {
             let input = editor.fields[5].clone();
@@ -130,7 +125,7 @@ impl Workspace {
                     ),
                 );
             if editor.require_known_hosts {
-                form = form.child(login_field(editor, "OpenSSH known_hosts path", 4, cx));
+                form = form.child(field("OpenSSH known_hosts path", &editor.fields[4]));
             }
             let jump = editor.fields[6].clone();
             let selected = jump.read(cx).value().to_string();
@@ -284,8 +279,10 @@ impl Workspace {
         if editor.ec2 {
             drawer = drawer.child(self.ec2_key_form(editor, cx));
         } else {
-            for (index, label) in LOGIN_FIELDS.iter().take(4).enumerate() {
-                drawer = drawer.child(login_field(editor, label, index, cx));
+            for (label, input) in LOGIN_FIELDS.iter().zip(&editor.fields).take(4) {
+                drawer = drawer
+                    .child(div().text_xs().child(*label))
+                    .child(Input::new(input));
             }
             if !editor.iam {
                 drawer = drawer
@@ -316,7 +313,7 @@ impl Workspace {
                         .child(div().text_xs().text_color(cx.theme().muted_foreground)
                             .child("Connect through another SSH server. Leave the address blank for a direct connection or to use saved jump profiles."))
                         .children(JUMP_FIELDS.iter().zip(&editor.jump_fields).map(|(label, input)| {
-                            crate::ui::labeled_input(label, input, cx)
+                            div().flex().flex_col().gap_1().child(div().text_xs().child(*label)).child(Input::new(input))
                         }))
                         .child(div().text_xs().child("Jump password (optional)"))
                         .child(Input::new(&editor.jump_password).aria_label("Jump host password"))
@@ -328,7 +325,9 @@ impl Workspace {
                     LOGIN_FIELDS.iter().zip(&editor.fields).enumerate().skip(4)
                 {
                     if index != 5 || editor.has_existing_private_key() {
-                        drawer = drawer.child(crate::ui::labeled_input(label, input, cx));
+                        drawer = drawer
+                            .child(div().text_xs().child(*label))
+                            .child(Input::new(input));
                     }
                 }
                 drawer = drawer
@@ -418,16 +417,6 @@ impl Workspace {
             .py_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .when_some(self.login_status.clone(), |footer, message| {
-                footer.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(message),
-                )
-            })
             .child(
                 Button::new("cancel-ssh-login")
                     .track_focus(&self.profiles_cancel_focus)
@@ -452,22 +441,9 @@ impl Workspace {
                         "Save SSH login"
                     })
                     .on_click(cx.listener(|view, _, window, cx| {
-                        let Some(editor) = &mut view.login_editor else {
+                        let Some(editor) = &view.login_editor else {
                             return;
                         };
-                        view.login_status = None;
-                        if let Some((index, _)) = editor.first_invalid_field(cx) {
-                            editor.show_validation = true;
-                            if index == 4 {
-                                editor.advanced = true;
-                            }
-                            let field = editor.fields[index].clone();
-                            window.on_next_frame(move |window, cx| {
-                                field.focus_handle(cx).focus(window, cx);
-                            });
-                            cx.notify();
-                            return;
-                        }
                         match editor.save(&mut view.saved_logins, cx) {
                             Ok(()) => {
                                 let status = if editor.ec2 || editor.iam {
@@ -477,17 +453,9 @@ impl Workspace {
                                 };
                                 view.login_editor = None;
                                 view.profiles_focus.focus(window, cx);
-                                crate::ui::toast(window, cx, NotificationType::Success, status);
+                                view.login_status = Some(status.into());
                             }
-                            Err(error) => {
-                                view.login_status = Some(format!("{error:#}").into());
-                                crate::ui::toast(
-                                    window,
-                                    cx,
-                                    NotificationType::Error,
-                                    "Could not save connection",
-                                );
-                            }
+                            Err(error) => view.login_status = Some(format!("{error:#}").into()),
                         }
                         cx.notify();
                     })),

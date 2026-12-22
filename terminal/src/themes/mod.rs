@@ -163,94 +163,16 @@ impl AssetSource for Assets {
     }
 }
 
-const CHROME_BAR_TINT: f32 = 0.07;
-const CHROME_SURFACE_TINT: f32 = 0.10;
-const CHROME_HOVER_TINT: f32 = 0.15;
-const CHROME_BORDER_TINT: f32 = 0.24;
-const CHROME_MUTED_TEXT_TINT: f32 = 0.20;
-const CHROME_SELECTED_TAB_TINT: f32 = 0.20;
-
-fn relative_luminance(color: gpui_kit::Hsla) -> f32 {
-    fn linear(channel: f32) -> f32 {
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    let color = gpui_kit::Rgba::from(color);
-    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
-}
-
-fn primary_foreground(accent: gpui_kit::Hsla) -> gpui_kit::Hsla {
-    let luminance = relative_luminance(accent) + 0.05;
-    if luminance / 0.05 >= 1.05 / luminance {
-        rgb(0x000000).into()
-    } else {
-        rgb(0xffffff).into()
-    }
-}
-
-pub(crate) fn contrast_ratio(first: gpui_kit::Hsla, second: gpui_kit::Hsla) -> f32 {
-    let first = relative_luminance(first);
-    let second = relative_luminance(second);
-    (first.max(second) + 0.05) / (first.min(second) + 0.05)
-}
-
-fn readable_chrome_text(
-    preferred: gpui_kit::Hsla,
-    fallback: gpui_kit::Hsla,
-    surfaces: &[gpui_kit::Hsla],
-) -> gpui_kit::Hsla {
-    let minimum = |color| {
-        surfaces
-            .iter()
-            .map(|surface| contrast_ratio(color, *surface))
-            .fold(f32::INFINITY, f32::min)
-    };
-    if minimum(preferred) >= 4.5 {
-        return preferred;
-    }
-    if minimum(fallback) >= 4.5 {
-        return fallback;
-    }
-    let black = rgb(0x000000).into();
-    let white = rgb(0xffffff).into();
-    if minimum(black) >= minimum(white) {
-        black
-    } else {
-        white
-    }
-}
-
-fn readable_status(
-    color: gpui_kit::Hsla,
-    foreground: gpui_kit::Hsla,
-    surfaces: &[gpui_kit::Hsla],
-) -> gpui_kit::Hsla {
-    for step in 0..=16 {
-        let candidate = color.blend(foreground.opacity(step as f32 / 16.));
-        if surfaces
-            .iter()
-            .all(|surface| contrast_ratio(candidate, *surface) >= 4.5)
-        {
-            return candidate;
-        }
-    }
-    readable_chrome_text(foreground, foreground, surfaces)
-}
-
 pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
     let palette = choice.palette();
     let background = gpui_kit::Hsla::from(rgb(palette.background.unwrap_or(0x282a36)));
     let foreground = gpui_kit::Hsla::from(rgb(palette.foreground.unwrap_or(0xf8f8f2)));
     let accent = gpui_kit::Hsla::from(rgb(palette.ansi[4].unwrap_or(0xbd93f9)));
-    let bar = background.blend(foreground.opacity(CHROME_BAR_TINT));
-    let surface = background.blend(foreground.opacity(CHROME_SURFACE_TINT));
-    let hover = background.blend(foreground.opacity(CHROME_HOVER_TINT));
-    let border = background.blend(foreground.opacity(CHROME_BORDER_TINT));
-    let muted = foreground.blend(background.opacity(CHROME_MUTED_TEXT_TINT));
-    let selected_tab = bar.blend(accent.opacity(CHROME_SELECTED_TAB_TINT));
+    let bar = background.blend(foreground.opacity(0.07));
+    let surface = background.blend(foreground.opacity(0.10));
+    let hover = background.blend(foreground.opacity(0.15));
+    let border = background.blend(foreground.opacity(0.24));
+    let muted = foreground.blend(background.opacity(0.20));
     let mode = if background.l >= 0.5 {
         ThemeMode::Light
     } else {
@@ -268,8 +190,7 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
         colors.border = border;
         colors.input = border;
         colors.muted = surface;
-        colors.muted_foreground =
-            readable_chrome_text(muted, foreground, &[background, surface, bar]);
+        colors.muted_foreground = muted;
         colors.accent = hover;
         colors.accent_foreground = foreground;
         colors.popover = surface;
@@ -280,23 +201,21 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
         colors.secondary = surface;
         colors.secondary_hover = hover;
         colors.secondary_active = border;
-        colors.secondary_foreground =
-            readable_chrome_text(foreground, foreground, &[surface, hover, border]);
+        colors.secondary_foreground = foreground;
         colors.primary = accent;
-        colors.primary_foreground = primary_foreground(accent);
+        colors.primary_foreground = if accent.l >= 0.5 {
+            rgb(0x101010).into()
+        } else {
+            rgb(0xffffff).into()
+        };
         colors.ring = accent;
         colors.tab = bar;
         colors.tab_bar = bar;
         colors.tab_bar_segmented = bar;
-        colors.tab_active = selected_tab;
-        colors.tab_active_foreground =
-            readable_chrome_text(foreground, foreground, &[selected_tab, border]);
-        colors.tab_foreground = readable_chrome_text(muted, foreground, &[bar, hover, border]);
-        let status_surfaces = [background, surface, hover, border, selected_tab];
-        colors.danger = readable_status(colors.danger, foreground, &status_surfaces);
-        colors.warning = readable_status(colors.warning, foreground, &status_surfaces);
-        colors.success = readable_status(colors.success, foreground, &status_surfaces);
-        colors.danger_foreground = primary_foreground(colors.danger);
+        colors.tab_active = bar.blend(accent.opacity(0.20));
+        colors.tab_active_foreground = foreground;
+        colors.tab_foreground = muted;
+        theme.radius = px(4.);
     });
     cx.set_global(choice);
 }

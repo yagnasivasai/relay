@@ -227,17 +227,6 @@ fn run_workspace(test_workspace: Entity<Workspace>, window: &mut Window) {
                                 cx.quit();
                                 return;
                             }
-                            let active = test_workspace.read(cx).active;
-                            let tab_count = test_workspace.read(cx).tabs.len();
-                            window.dispatch_event(key("ctrl-pagedown"), cx);
-                            let moved = test_workspace.read(cx).active == (active + 1) % tab_count;
-                            window.dispatch_event(key("ctrl-pageup"), cx);
-                            if !moved || test_workspace.read(cx).active != active {
-                                eprintln!("GPUI workspace tab keyboard navigation failed");
-                                cx.quit();
-                                return;
-                            }
-                            println!("GPUI workspace tab keyboard navigation wrapped and returned");
                             let narrow = px(620.);
                             resize_and_check_tab_layout(test_workspace.clone(), window, cx, size(narrow, px(440.)), move |passed, window, cx| {
                                 if !passed {
@@ -867,7 +856,7 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     break;
                 }
             }
-            let passed = cx.update(|window, cx| {
+            cx.update(|window, cx| {
                 let probe = cx.global::<TabFireProbe>();
                 if !probe.painted.get() {
                     eprintln!("GPUI active-tab fire did not paint a visible hotspot");
@@ -876,103 +865,13 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     eprintln!("GPUI active-tab fire did not advance");
                 } else {
                     println!("GPUI active-tab fire painted its border and respected window focus");
-                    return true;
+                    connections_smoke::run(workspace, window, cx);
+                    return;
                 }
                 cx.quit();
-                false
-            })?;
-            if passed {
-                let result = check_panel_keyboard(&workspace, cx).await;
-                cx.update(|window, cx| match result {
-                    Ok(()) => connections_smoke::run(workspace, window, cx),
-                    Err(error) => {
-                        eprintln!("GPUI keyboard walkthrough failed: {error:#}");
-                        cx.quit();
-                    }
-                })?;
-            }
-            Ok::<(), anyhow::Error>(())
+            })
         })
         .detach_and_log_err(cx);
-}
-
-async fn check_panel_keyboard(
-    workspace: &Entity<Workspace>,
-    cx: &mut AsyncWindowContext,
-) -> anyhow::Result<()> {
-    let terminal_focus = cx.update(|window, cx| {
-        workspace.update(cx, |view, cx| {
-            let index = view
-                .tabs
-                .iter()
-                .position(|tab| tab.terminal().is_some())
-                .ok_or_else(|| anyhow::anyhow!("No terminal tab in keyboard fixture"))?;
-            view.select_tab(index, window, cx);
-            window
-                .focused(cx)
-                .ok_or_else(|| anyhow::anyhow!("Terminal did not receive focus"))
-        })
-    })??;
-    connections_smoke::press(cx, &["f6"]).await?;
-    anyhow::ensure!(
-        cx.update(|window, cx| workspace.read(cx).launcher_focus.is_focused(window))?,
-        "F6 did not focus the workspace launcher"
-    );
-    connections_smoke::press(cx, &["shift-f6"]).await?;
-    anyhow::ensure!(
-        cx.update(|window, _| terminal_focus.is_focused(window))?,
-        "Shift+F6 did not return to the terminal"
-    );
-    connections_smoke::press(cx, &["ctrl-shift-y"]).await?;
-    painted(cx).await?;
-    anyhow::ensure!(
-        cx.update(|window, cx| window
-            .focused(cx)
-            .is_some_and(|focus| focus != terminal_focus))?,
-        "Visible terminal output did not take focus"
-    );
-    connections_smoke::press(cx, &["escape"]).await?;
-    anyhow::ensure!(
-        cx.update(|window, _| terminal_focus.is_focused(window))?,
-        "Escape did not return focus from visible terminal output"
-    );
-    for forwarding in [true, false] {
-        cx.update(|window, cx| {
-            workspace.update(cx, |view, cx| {
-                if forwarding {
-                    view.toggle_forwards(window, cx);
-                } else {
-                    view.toggle_broadcast(window, cx);
-                }
-            })
-        })?;
-        painted(cx).await?;
-        let panel_focus = cx
-            .update(|window, cx| window.focused(cx))?
-            .ok_or_else(|| anyhow::anyhow!("Workspace tool did not receive focus"))?;
-        connections_smoke::press(cx, &["f6"]).await?;
-        anyhow::ensure!(
-            cx.update(|window, cx| workspace.read(cx).launcher_focus.is_focused(window))?,
-            "F6 did not leave the workspace tool"
-        );
-        connections_smoke::press(cx, &["shift-f6"]).await?;
-        anyhow::ensure!(
-            cx.update(|window, _| panel_focus.is_focused(window))?,
-            "Shift+F6 did not return to the workspace tool"
-        );
-        connections_smoke::press(cx, &["escape"]).await?;
-        anyhow::ensure!(
-            cx.update(|window, cx| {
-                let view = workspace.read(cx);
-                !view.broadcast_open && !view.forwards_open && terminal_focus.is_focused(window)
-            })?,
-            "Escape did not close the workspace tool and restore terminal focus"
-        );
-    }
-    println!(
-        "GPUI keyboard walkthrough passed for launcher, terminal readout, forwarding and broadcast"
-    );
-    Ok(())
 }
 
 fn workspace_smoke_test(
@@ -999,71 +898,6 @@ fn workspace_smoke_test(
         "Terminal theme must update the top and bottom bars and their contrast"
     );
     println!("GPUI terminal themes update the top and bottom bars");
-
-    for theme in appearance::TerminalTheme::ALL {
-        appearance::apply_theme(theme, cx);
-        let colors = &cx.theme().colors;
-        for status in [colors.danger, colors.warning, colors.success] {
-            for surface in [
-                colors.background,
-                colors.sidebar,
-                colors.secondary_hover,
-                colors.secondary_active,
-                colors.tab_active,
-            ] {
-                anyhow::ensure!(
-                    appearance::contrast_ratio(status, surface) >= 4.5,
-                    "{} semantic status text is below AA contrast",
-                    theme.label()
-                );
-            }
-        }
-        for (label, text, backgrounds) in [
-            (
-                "muted chrome",
-                colors.muted_foreground,
-                [colors.background, colors.popover, colors.status_bar],
-            ),
-            (
-                "inactive tab",
-                colors.tab_foreground,
-                [
-                    colors.tab_bar,
-                    colors.secondary_hover,
-                    colors.secondary_active,
-                ],
-            ),
-            (
-                "active tab",
-                colors.tab_active_foreground,
-                [
-                    colors.tab_active,
-                    colors.tab_active,
-                    colors.secondary_active,
-                ],
-            ),
-            (
-                "secondary button",
-                colors.secondary_foreground,
-                [
-                    colors.secondary,
-                    colors.secondary_hover,
-                    colors.secondary_active,
-                ],
-            ),
-        ] {
-            for background in backgrounds {
-                let ratio = appearance::contrast_ratio(text, background);
-                anyhow::ensure!(
-                    ratio >= 4.5,
-                    "{} {label} contrast is {ratio}",
-                    theme.label()
-                );
-            }
-        }
-    }
-    appearance::apply_theme(current_theme, cx);
-    println!("GPUI chrome and tab text meet AA contrast in every bundled theme");
 
     for choice in terminal_font::TerminalFont::ALL {
         let typography = terminal_font::TerminalTypography::measure(
@@ -1098,24 +932,6 @@ fn workspace_smoke_test(
         "Terminal font sizing must clamp to the supported range and resize the grid"
     );
     println!("GPUI terminal font size limits and cell metrics passed");
-
-    let typography = terminal_font::TerminalTypography::current(cx);
-    let layout = terminal_font::TerminalLayout {
-        line_spacing: 4,
-        padding: 8,
-    };
-    let spaced = typography.with_layout(layout);
-    let grid_bounds = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
-    let normal_grid = crate::terminal_element::grid_size(grid_bounds, typography);
-    let spaced_grid = crate::terminal_element::grid_size(grid_bounds, spaced);
-    anyhow::ensure!(
-        spaced.cell.height == typography.cell.height + px(4.)
-            && spaced_grid.rows < normal_grid.rows
-            && spaced_grid.columns < normal_grid.columns
-            && spaced.with_layout(typography.layout).cell == typography.cell,
-        "Terminal spacing must update the cell geometry and restore the original size"
-    );
-    println!("GPUI terminal spacing adjusted rows and columns and restored the defaults");
 
     let profile = workspace.profiles.default_profile().clone();
     workspace.open(profile.clone(), None, window, cx);
@@ -1301,22 +1117,9 @@ fn workspace_smoke_test(
         "Reopening Profiles retained a stale import result"
     );
     let password_editor = LoginEditor::new(None, window, cx);
-    anyhow::ensure!(matches!(
-        password_editor.first_invalid_field(cx),
-        Some((0, _))
-    ));
     for (index, value) in [(0, "Password fixture"), (1, "fixture.invalid"), (2, "user")] {
         password_editor.fields[index].update(cx, |field, cx| field.set_value(value, window, cx));
     }
-    password_editor.fields[3].update(cx, |field, cx| field.set_value("0", window, cx));
-    anyhow::ensure!(
-        matches!(password_editor.first_invalid_field(cx), Some((3, _)))
-            && password_editor.profile(cx).is_err(),
-        "Connections must flag port zero on the port field and prevent saving"
-    );
-    password_editor.fields[3].update(cx, |field, cx| field.set_value("22", window, cx));
-    anyhow::ensure!(password_editor.first_invalid_field(cx).is_none());
-    println!("GPUI Connections identifies invalid fields and clears the corrected port error");
     let password_profile = password_editor.profile(cx)?;
     let Transport::Ssh(ssh) = password_profile.transport else {
         anyhow::bail!("Expected a password SSH profile");

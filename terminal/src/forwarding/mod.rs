@@ -58,12 +58,6 @@ enum Destination {
 }
 
 impl Workspace {
-    pub(crate) fn focus_forward_controls(&self, window: &mut Window, cx: &mut App) {
-        if let Some(manager) = &self.forwards {
-            manager.destination.focus_handle(cx).focus(window, cx);
-        }
-    }
-
     pub(super) fn toggle_forwards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forwards_open = !self.forwards_open;
         if self.forwards_open {
@@ -87,9 +81,7 @@ impl Workspace {
                 error: None,
             });
         }
-        if self.forwards_open {
-            self.focus_forward_controls(window, cx);
-        } else {
+        if !self.forwards_open {
             self.select_tab(self.active, window, cx);
         }
         cx.notify();
@@ -148,7 +140,7 @@ impl Workspace {
         }
     }
 
-    fn start_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_forward(&mut self, cx: &mut Context<Self>) {
         let spec = self.forward_spec(cx);
         let Some(manager) = &mut self.forwards else {
             return;
@@ -219,42 +211,25 @@ impl Workspace {
                 return;
             }
         }
-        cx.spawn_in(window, async move |workspace, cx| {
+        cx.spawn(async move |workspace, cx| {
             while let Ok(status) = events.recv().await {
-                if cx
-                    .update(|window, cx| {
-                        workspace.update(cx, |view, cx| {
-                            if let Some(row) = view
-                                .forwards
-                                .as_mut()
-                                .and_then(|m| m.rows.iter_mut().find(|r| r.id == id))
-                            {
-                                if matches!(status, Status::Stopped | Status::Failed(_)) {
-                                    row.stop = None;
-                                }
-                                if !matches!(row.status, Status::Stopping)
-                                    || !matches!(status, Status::Active)
-                                {
-                                    use gpui_component::notification::NotificationType;
-                                    let toast = match &status {
-                                        Status::Active => Some((
-                                            NotificationType::Success,
-                                            format!("Forward active on port {port}"),
-                                        )),
-                                        Status::Failed(_) => Some((
-                                            NotificationType::Error,
-                                            format!("Forward failed on port {port}"),
-                                        )),
-                                        _ => None,
-                                    };
-                                    row.status = status;
-                                    if let Some((kind, message)) = toast {
-                                        crate::ui::toast(window, cx, kind, &message);
-                                    }
-                                }
-                                cx.notify();
+                if workspace
+                    .update(cx, |view, cx| {
+                        if let Some(row) = view
+                            .forwards
+                            .as_mut()
+                            .and_then(|m| m.rows.iter_mut().find(|r| r.id == id))
+                        {
+                            if matches!(status, Status::Stopped | Status::Failed(_)) {
+                                row.stop = None;
                             }
-                        })
+                            if !matches!(row.status, Status::Stopping)
+                                || !matches!(status, Status::Active)
+                            {
+                                row.status = status;
+                            }
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {
@@ -331,16 +306,8 @@ impl Workspace {
                     .gap_2()
                     .items_center()
                     .when(manager.kubernetes, |form| {
-                        form.child(
-                            div().w(px(180.)).child(
-                                Input::new(&manager.context).aria_label("Kubernetes context"),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .w(px(160.))
-                                .child(Input::new(&manager.namespace).aria_label("Namespace")),
-                        )
+                        form.child(div().w(px(180.)).child(Input::new(&manager.context)))
+                            .child(div().w(px(160.)).child(Input::new(&manager.namespace)))
                     })
                     .when(!manager.kubernetes, |form| {
                         form.child(
@@ -383,25 +350,15 @@ impl Workspace {
                             },
                         )),
                     )
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .child(Input::new(&manager.local).aria_label("Local port")),
-                    )
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .child(Input::new(&manager.remote).aria_label("Destination port")),
-                    )
+                    .child(div().w(px(100.)).child(Input::new(&manager.local)))
+                    .child(div().w(px(110.)).child(Input::new(&manager.remote)))
                     .child(
                         smoke::track_button(div(), smoke::ButtonKind::Start, cx).child(
                             Button::new("start-forward")
                                 .small()
                                 .primary()
                                 .label("Start")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.start_forward(window, cx)
-                                })),
+                                .on_click(cx.listener(|view, _, _, cx| view.start_forward(cx))),
                         ),
                     ),
             )

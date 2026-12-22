@@ -76,18 +76,6 @@ impl Workspace {
                 self.load_log_pods(cx);
             }
         }
-        let focus = self
-            .kube_logs
-            .as_ref()
-            .map(|logs| logs.namespace.focus_handle(cx))
-            .or_else(|| {
-                self.kubernetes_input
-                    .as_ref()
-                    .map(|input| input.focus_handle(cx))
-            });
-        if let Some(focus) = focus {
-            window.on_next_frame(move |window, cx| focus.focus(window, cx));
-        }
         cx.notify();
     }
 
@@ -304,13 +292,7 @@ impl Workspace {
                     .flex_wrap()
                     .gap_1()
                     .items_center()
-                    .child(
-                        div().w(px(175.)).child(
-                            Input::new(&logs.namespace)
-                                .small()
-                                .aria_label("Pod namespace"),
-                        ),
-                    )
+                    .child(div().w(px(175.)).child(Input::new(&logs.namespace).small()))
                     .child(
                         Button::new("reload-log-pods")
                             .small()
@@ -323,11 +305,10 @@ impl Workspace {
                             .on_click(cx.listener(|view, _, _, cx| view.load_log_pods(cx))),
                     )
                     .child(
-                        div().flex_1().min_w(px(180.)).child(
-                            Input::new(&logs.filter)
-                                .small()
-                                .aria_label("Filter pods by context, pod, or container"),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w(px(180.))
+                            .child(Input::new(&logs.filter).small()),
                     )
                     .child(
                         Button::new("close-live-pod-logs")
@@ -428,10 +409,6 @@ impl Workspace {
                                                 .xsmall()
                                                 .ghost()
                                                 .label("Stop")
-                                                .accessibility_label(format!(
-                                                    "Stop logs for {}",
-                                                    stream.pod.label()
-                                                ))
                                                 .disabled(stream.status.as_str() == "Stopping")
                                                 .on_click(cx.listener(move |view, _, _, cx| {
                                                     if let Some(stream) =
@@ -455,10 +432,6 @@ impl Workspace {
                                                 .xsmall()
                                                 .ghost()
                                                 .label("Remove")
-                                                .accessibility_label(format!(
-                                                    "Remove logs for {}",
-                                                    stream.pod.label()
-                                                ))
                                                 .on_click(cx.listener(move |view, _, _, cx| {
                                                     if let Some(logs) = &mut view.kube_logs {
                                                         logs.streams
@@ -473,7 +446,6 @@ impl Workspace {
                                 div().flex_1().min_h_0().child(
                                     Textarea::new(&stream.output)
                                         .readonly(true)
-                                        .aria_label(format!("Logs for {}", stream.pod.label()))
                                         .h_full()
                                         .font_family("Cascadia Mono")
                                         .text_xs(),
