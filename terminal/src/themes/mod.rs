@@ -170,6 +170,27 @@ const CHROME_BORDER_TINT: f32 = 0.24;
 const CHROME_MUTED_TEXT_TINT: f32 = 0.20;
 const CHROME_SELECTED_TAB_TINT: f32 = 0.20;
 
+fn relative_luminance(color: gpui_kit::Hsla) -> f32 {
+    fn linear(channel: f32) -> f32 {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let color = gpui_kit::Rgba::from(color);
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+fn primary_foreground(accent: gpui_kit::Hsla) -> gpui_kit::Hsla {
+    let luminance = relative_luminance(accent) + 0.05;
+    if luminance / 0.05 >= 1.05 / luminance {
+        rgb(0x000000).into()
+    } else {
+        rgb(0xffffff).into()
+    }
+}
+
 pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
     let palette = choice.palette();
     let background = gpui_kit::Hsla::from(rgb(palette.background.unwrap_or(0x282a36)));
@@ -210,11 +231,7 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
         colors.secondary_active = border;
         colors.secondary_foreground = foreground;
         colors.primary = accent;
-        colors.primary_foreground = if accent.l >= 0.5 {
-            rgb(0x101010).into()
-        } else {
-            rgb(0xffffff).into()
-        };
+        colors.primary_foreground = primary_foreground(accent);
         colors.ring = accent;
         colors.tab = bar;
         colors.tab_bar = bar;

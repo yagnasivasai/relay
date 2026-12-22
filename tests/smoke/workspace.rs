@@ -933,6 +933,24 @@ fn workspace_smoke_test(
     );
     println!("GPUI terminal font size limits and cell metrics passed");
 
+    let typography = terminal_font::TerminalTypography::current(cx);
+    let layout = terminal_font::TerminalLayout {
+        line_spacing: 4,
+        padding: 8,
+    };
+    let spaced = typography.with_layout(layout);
+    let grid_bounds = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
+    let normal_grid = crate::terminal_element::grid_size(grid_bounds, typography);
+    let spaced_grid = crate::terminal_element::grid_size(grid_bounds, spaced);
+    anyhow::ensure!(
+        spaced.cell.height == typography.cell.height + px(4.)
+            && spaced_grid.rows < normal_grid.rows
+            && spaced_grid.columns < normal_grid.columns
+            && spaced.with_layout(typography.layout).cell == typography.cell,
+        "Terminal spacing must update the cell geometry and restore the original size"
+    );
+    println!("GPUI terminal spacing adjusted rows and columns and restored the defaults");
+
     let profile = workspace.profiles.default_profile().clone();
     workspace.open(profile.clone(), None, window, cx);
     let second_shell = quick_shells()
