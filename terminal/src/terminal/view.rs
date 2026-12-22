@@ -1195,6 +1195,7 @@ impl Render for TerminalView {
             && self.frame.borrow().has_blinking_cursor()
             && self.focus.is_focused(window)
             && window.is_window_active()
+            && !cx.reduce_motion()
         {
             if self.cursor_timer.is_none() {
                 let tick = cx.background_executor().timer(CURSOR_BLINK_INTERVAL);

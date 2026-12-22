@@ -129,7 +129,7 @@ impl Workspace {
                     })
                     .when(active, |tab| {
                         let border = div().absolute().inset_0();
-                        tab.child(if window.is_window_active() {
+                        tab.child(if window.is_window_active() && !cx.reduce_motion() {
                             border
                                 .with_animation(
                                     ("active-tab-fire", id),
@@ -267,6 +267,8 @@ impl Workspace {
                                         let selected = state.startup_profile_id.clone();
                                         let connections = workspace.clone();
                                         let recording = session_log::enabled().unwrap_or(false);
+                                        let reduce_motion = cx.reduce_motion();
+                                        let motion_workspace = workspace.clone();
                                         let startup = workspace.clone();
                                         menu.item(PopupMenuItem::new("Connections").on_click(
                                             move |_, window, cx| {
@@ -319,6 +321,24 @@ impl Workspace {
                                                 }
                                             }),
                                         )
+                                        .item(PopupMenuItem::new("Reduce motion")
+                                            .checked(reduce_motion)
+                                            .on_click(move |_, _, cx| {
+                                                let result = storage::directory().map_err(Into::into)
+                                                    .and_then(|directory| {
+                                                        std::fs::create_dir_all(&directory)?;
+                                                        write_json(&directory.join(crate::preferences::MOTION_PREFERENCE), &!reduce_motion)
+                                                    });
+                                                match result {
+                                                    Ok(()) => cx.set_reduce_motion(!reduce_motion),
+                                                    Err(error) => {
+                                                        let _ = motion_workspace.update(cx, |workspace, cx| {
+                                                            workspace.config_status = Some(format!("Could not save motion preference: {error}").into());
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }
+                                            }))
                                         .submenu("Terminal theme", window, cx, |mut menu, _, cx| {
                                             use appearance::TerminalTheme;
                                             let selected = *cx.global::<TerminalTheme>();

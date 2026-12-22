@@ -193,6 +193,15 @@ pub(super) fn run() {
         .with_assets(appearance::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
+            if !smoke && !workspace_smoke {
+                match preference_path(crate::preferences::MOTION_PREFERENCE)
+                    .and_then(|path| read_json::<Option<bool>>(&path))
+                {
+                    Ok(Some(reduce)) => cx.set_reduce_motion(reduce),
+                    Ok(None) => {}
+                    Err(error) => eprintln!("Could not load motion preference: {error}"),
+                }
+            }
             sftp_menu::init(cx);
             let terminal_theme = if smoke || workspace_smoke {
                 appearance::TerminalTheme::default()
