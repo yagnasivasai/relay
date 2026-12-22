@@ -49,8 +49,11 @@ impl Workspace {
     }
 
     pub(crate) fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let spacing = cx.theme().spacing_tokens();
         let mut tabs = div()
             .id("shared-tabs")
+            .role(Role::TabList)
+            .aria_label("Workspace tabs")
             .flex()
             .h_full()
             .min_w_0()
@@ -78,6 +81,10 @@ impl Workspace {
             tabs = tabs.child(
                 div()
                     .id(("workspace-tab", id))
+                    .role(Role::Tab)
+                    .aria_label(tab.title().to_owned())
+                    .aria_selected(active)
+                    .when(disconnected, |tab| tab.aria_description("Disconnected"))
                     .group("workspace-tab")
                     .relative()
                     .flex()
@@ -86,14 +93,21 @@ impl Workspace {
                     .h_full()
                     .flex_none()
                     .max_w(px(180.))
-                    .px_1()
-                    .gap_1()
+                    .px(spacing.xs)
+                    .gap(spacing.xs)
                     .border_r_1()
                     .border_color(cx.theme().title_bar_border)
                     .text_sm()
                     .cursor_pointer()
                     .tab_index(0)
-                    .hover(|style| style.bg(cx.theme().secondary_hover))
+                    .hover(|style| {
+                        if active {
+                            style.bg(cx.theme().tab_active)
+                        } else {
+                            style.bg(cx.theme().secondary_hover)
+                        }
+                    })
+                    .active(|style| style.bg(cx.theme().secondary_active))
                     .focus_visible(|style| style.border_b_2().border_color(cx.theme().ring))
                     .text_color(if disconnected {
                         accent
@@ -109,13 +123,13 @@ impl Workspace {
                                 .left_0()
                                 .right_0()
                                 .bottom_0()
-                                .h(px(2.))
+                                .h(spacing.xxs)
                                 .bg(accent),
                         )
                     })
                     .when(active, |tab| {
                         let border = div().absolute().inset_0();
-                        tab.child(if window.is_window_active() {
+                        tab.child(if window.is_window_active() && !cx.reduce_motion() {
                             border
                                 .with_animation(
                                     ("active-tab-fire", id),
@@ -133,7 +147,9 @@ impl Workspace {
                     .on_drag(DraggedTab(id, tab.title().to_owned()), |drag, _, _, cx| {
                         cx.new(|_| drag.clone())
                     })
-                    .drag_over::<DraggedTab>(|style, _, _, cx| style.bg(cx.theme().secondary_hover))
+                    .drag_over::<DraggedTab>(|style, _, _, cx| {
+                        style.bg(cx.theme().tab_active.blend(cx.theme().ring.opacity(0.25)))
+                    })
                     .on_drop(cx.listener(move |workspace, drag: &DraggedTab, _, cx| {
                         workspace.move_tab(drag.0, index, cx);
                     }))
@@ -147,11 +163,11 @@ impl Workspace {
                         }),
                     )
                     .when(disconnected, |tab| {
-                        tab.child(div().size(px(5.)).flex_none().rounded_full().bg(accent))
+                        tab.child(div().size(spacing.xs).flex_none().rounded_full().bg(accent))
                     })
                     .children(tab.terminal().map(|tab| {
                         appearance::profile_icon(&tab.profile.transport)
-                            .size(px(13.))
+                            .size(spacing.md)
                             .flex_none()
                     }))
                     .child(div().min_w_0().truncate().child(tab.title().to_owned()))
@@ -166,7 +182,7 @@ impl Workspace {
                                     .xsmall()
                                     .icon(Icon::default().path("icons/close.svg"))
                                     .tab_stop(active)
-                                    .tooltip("Close tab")
+                                    .tooltip_with_action("Close tab", &CloseTab, Some("Workspace"))
                                     .accessibility_label("Close tab")
                                     .on_click(cx.listener(move |workspace, _, window, cx| {
                                         cx.stop_propagation();
@@ -184,7 +200,7 @@ impl Workspace {
                 .tooltip(label)
                 .accessibility_label(label)
         };
-        TitleBar::new().h(px(30.)).pl_0().child(
+        TitleBar::new().h(spacing.xxl).pl_0().child(
             div()
                 .flex()
                 .items_center()
@@ -210,6 +226,7 @@ impl Workspace {
                                 "New tab",
                                 Icon::default().path(appearance::NEW_TAB),
                             )
+                            .tooltip_with_action("New tab", &NewTab, Some("Workspace"))
                             .on_click(cx.listener(
                                 |workspace, _, window, cx| {
                                     workspace.open_default_profile(None, window, cx);
@@ -250,6 +267,8 @@ impl Workspace {
                                         let selected = state.startup_profile_id.clone();
                                         let connections = workspace.clone();
                                         let recording = session_log::enabled().unwrap_or(false);
+                                        let reduce_motion = cx.reduce_motion();
+                                        let motion_workspace = workspace.clone();
                                         let startup = workspace.clone();
                                         menu.item(PopupMenuItem::new("Connections").on_click(
                                             move |_, window, cx| {
@@ -302,6 +321,24 @@ impl Workspace {
                                                 }
                                             }),
                                         )
+                                        .item(PopupMenuItem::new("Reduce motion")
+                                            .checked(reduce_motion)
+                                            .on_click(move |_, _, cx| {
+                                                let result = storage::directory().map_err(Into::into)
+                                                    .and_then(|directory| {
+                                                        std::fs::create_dir_all(&directory)?;
+                                                        write_json(&directory.join(crate::preferences::MOTION_PREFERENCE), &!reduce_motion)
+                                                    });
+                                                match result {
+                                                    Ok(()) => cx.set_reduce_motion(!reduce_motion),
+                                                    Err(error) => {
+                                                        let _ = motion_workspace.update(cx, |workspace, cx| {
+                                                            workspace.config_status = Some(format!("Could not save motion preference: {error}").into());
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }
+                                            }))
                                         .submenu("Terminal theme", window, cx, |mut menu, _, cx| {
                                             use appearance::TerminalTheme;
                                             let selected = *cx.global::<TerminalTheme>();
@@ -375,6 +412,20 @@ impl Workspace {
                                                     .on_click(|_, _, cx| set_font_size(DEFAULT_FONT_SIZE, cx)),
                                             )
                                         })
+                                        .submenu("Terminal spacing", window, cx, |mut menu, _, cx| {
+                                            let current = terminal_font::TerminalTypography::current(cx).layout;
+                                            for (label, line_spacing) in [("Default line height", 0), ("Airy line height", 4), ("Extra line height", 8)] {
+                                                menu = menu.item(PopupMenuItem::new(label)
+                                                    .checked(line_spacing == current.line_spacing)
+                                                    .on_click(move |_, _, cx| terminal_font::TerminalLayout { line_spacing, ..current }.apply(cx)));
+                                            }
+                                            for (label, padding) in [("Default padding", 0), ("Medium padding", 4), ("Wide padding", 8)] {
+                                                menu = menu.item(PopupMenuItem::new(label)
+                                                    .checked(padding == current.padding)
+                                                    .on_click(move |_, _, cx| terminal_font::TerminalLayout { padding, ..current }.apply(cx)));
+                                            }
+                                            menu
+                                        })
                                         .submenu(
                                             "Default profile",
                                             window,
@@ -434,6 +485,7 @@ impl Workspace {
                                 "Split right",
                                 Icon::new(IconName::PanelRight),
                             )
+                            .tooltip_with_action("Split right", &SplitRight, Some("Workspace"))
                             .on_click(cx.listener(
                                 |workspace, _, window, cx| {
                                     workspace.open_default_profile(Some(Placement::Right), window, cx);
@@ -442,6 +494,7 @@ impl Workspace {
                         )
                         .child(
                             button("split-down", "Split down", Icon::new(IconName::PanelBottom))
+                                .tooltip_with_action("Split down", &SplitDown, Some("Workspace"))
                                 .on_click(cx.listener(|workspace, _, window, cx| {
                                     workspace.open_default_profile(Some(Placement::Bottom), window, cx);
                                 })),

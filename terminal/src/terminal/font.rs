@@ -5,6 +5,34 @@ pub const DEFAULT_FONT_SIZE: u16 = 14;
 pub const MIN_FONT_SIZE: u16 = 8;
 pub const MAX_FONT_SIZE: u16 = 36;
 
+const LAYOUT_PREFERENCE: &str = "terminal-layout.json";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct TerminalLayout {
+    pub(crate) line_spacing: u8,
+    pub(crate) padding: u8,
+}
+
+impl TerminalLayout {
+    pub(crate) fn load() -> Result<Self> {
+        crate::preferences::preference_path(LAYOUT_PREFERENCE)
+            .and_then(|path| crate::preferences::read_json(&path))
+    }
+
+    pub(crate) fn apply(self, cx: &mut App) {
+        let result = crate::storage::directory()
+            .map_err(Into::into)
+            .and_then(|directory| {
+                std::fs::create_dir_all(&directory)?;
+                crate::write_json(&directory.join(LAYOUT_PREFERENCE), &self)
+            });
+        match result {
+            Ok(()) => cx.set_global(TerminalTypography::current(cx).with_layout(self)),
+            Err(error) => eprintln!("Could not save terminal layout: {error}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalFont {
@@ -53,6 +81,7 @@ pub struct TerminalTypography {
     pub choice: TerminalFont,
     pub font_size: u16,
     pub cell: Size<Pixels>,
+    pub(crate) layout: TerminalLayout,
 }
 
 impl Global for TerminalTypography {}
@@ -66,6 +95,7 @@ impl Default for TerminalTypography {
             choice: TerminalFont::default(),
             font_size: DEFAULT_FONT_SIZE,
             cell: size(px(8.4), px(17.5)),
+            layout: TerminalLayout::default(),
         }
     }
 }
@@ -106,7 +136,20 @@ impl TerminalTypography {
             choice,
             font_size,
             cell: size(width, height),
-        })
+            layout: TerminalLayout::default(),
+        }
+        .with_layout(Self::current(cx).layout))
+    }
+
+    pub(crate) fn with_layout(mut self, layout: TerminalLayout) -> Self {
+        let layout = TerminalLayout {
+            line_spacing: layout.line_spacing.min(8),
+            padding: layout.padding.min(16),
+        };
+        self.cell.height +=
+            px(f32::from(layout.line_spacing) - f32::from(self.layout.line_spacing));
+        self.layout = layout;
+        self
     }
 
     pub fn font_size_px(self) -> Pixels {
