@@ -1418,15 +1418,31 @@ impl Render for TerminalView {
                     ),
             );
         }
-        if let Some(status) = &self.status {
+        let connecting = matches!(self.profile.transport, Transport::Ssh(_))
+            && self.session.is_none()
+            && self.ssh_prompt.is_none()
+            && !self.disconnected;
+        if let Some(status) = self
+            .status
+            .clone()
+            .or_else(|| connecting.then(|| "Connecting…".into()))
+        {
             pane = pane.child(
                 div()
                     .absolute()
                     .bottom(px(6.))
                     .left(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .rounded_sm()
                     .bg(cx.theme().popover)
                     .text_color(cx.theme().popover_foreground)
-                    .child(status.clone()),
+                    .when(connecting, |status| {
+                        status.child(gpui_kit::component::spinner::Spinner::new().small())
+                    })
+                    .child(status),
             );
         }
         if let Some(panel) = self.command_panel(cx) {
