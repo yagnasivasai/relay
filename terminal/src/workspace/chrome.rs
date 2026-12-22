@@ -52,6 +52,8 @@ impl Workspace {
         let spacing = cx.theme().spacing_tokens();
         let mut tabs = div()
             .id("shared-tabs")
+            .role(Role::TabList)
+            .aria_label("Workspace tabs")
             .flex()
             .h_full()
             .min_w_0()
@@ -79,6 +81,10 @@ impl Workspace {
             tabs = tabs.child(
                 div()
                     .id(("workspace-tab", id))
+                    .role(Role::Tab)
+                    .aria_label(tab.title().to_owned())
+                    .aria_selected(active)
+                    .when(disconnected, |tab| tab.aria_description("Disconnected"))
                     .group("workspace-tab")
                     .relative()
                     .flex()
@@ -220,6 +226,7 @@ impl Workspace {
                                 "New tab",
                                 Icon::default().path(appearance::NEW_TAB),
                             )
+                            .tooltip_with_action("New tab", &NewTab, Some("Workspace"))
                             .on_click(cx.listener(
                                 |workspace, _, window, cx| {
                                     workspace.open_default_profile(None, window, cx);
@@ -444,6 +451,7 @@ impl Workspace {
                                 "Split right",
                                 Icon::new(IconName::PanelRight),
                             )
+                            .tooltip_with_action("Split right", &SplitRight, Some("Workspace"))
                             .on_click(cx.listener(
                                 |workspace, _, window, cx| {
                                     workspace.open_default_profile(Some(Placement::Right), window, cx);
@@ -452,6 +460,7 @@ impl Workspace {
                         )
                         .child(
                             button("split-down", "Split down", Icon::new(IconName::PanelBottom))
+                                .tooltip_with_action("Split down", &SplitDown, Some("Workspace"))
                                 .on_click(cx.listener(|workspace, _, window, cx| {
                                     workspace.open_default_profile(Some(Placement::Bottom), window, cx);
                                 })),
