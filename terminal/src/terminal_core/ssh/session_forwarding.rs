@@ -215,5 +215,5 @@ impl X11Route {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/terminal_core/session_forwarding.rs"]
+#[path = "../../../../tests/unit/session_forwarding.rs"]
 mod tests;

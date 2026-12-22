@@ -352,5 +352,5 @@ pub fn profile_icon(transport: &Transport) -> Icon {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/appearance.rs"]
+#[path = "../../../tests/unit/appearance.rs"]
 mod tests;

@@ -41,5 +41,5 @@ impl Perform for DirectoryReport {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/terminal_core/shell_directory.rs"]
+#[path = "../../../tests/unit/shell_directory.rs"]
 mod tests;

@@ -101,7 +101,7 @@ use preferences::{preference_path, read_json, write_json};
 use workspace::Workspace;
 
 #[cfg(test)]
-#[path = "../../tests/unit/app/workspace.rs"]
+#[path = "../../tests/unit/workspace.rs"]
 mod workspace_tests;
 
 #[path = "../../tests/smoke/connections.rs"]

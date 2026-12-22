@@ -242,5 +242,5 @@ impl Workspace {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/resource_explorer.rs"]
+#[path = "../../../tests/unit/resource_explorer.rs"]
 mod tests;

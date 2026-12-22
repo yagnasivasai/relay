@@ -458,5 +458,5 @@ impl Workspace {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/app/kube_logs.rs"]
+#[path = "../../../../tests/unit/kube_logs.rs"]
 mod tests;

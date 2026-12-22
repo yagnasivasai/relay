@@ -104,5 +104,5 @@ impl Ec2InstanceConnect {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/terminal_core/ec2.rs"]
+#[path = "../../../../tests/unit/ec2.rs"]
 mod tests;

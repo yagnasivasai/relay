@@ -67,5 +67,5 @@ fn copy_if_missing(source: &Path, destination: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/storage.rs"]
+#[path = "../../../tests/unit/storage.rs"]
 mod tests;

@@ -10,7 +10,7 @@ use std::{
 };
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/app/saved_logins.rs"]
+#[path = "../../../../tests/unit/saved_logins.rs"]
 mod tests;
 
 pub(crate) const DEFAULT_CONNECTION_FOLDER: &str = "Default";

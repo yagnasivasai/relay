@@ -250,5 +250,5 @@ fn remember_first_key(path: &std::path::Path, fingerprint: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/terminal_core/known_hosts.rs"]
+#[path = "../../../../tests/unit/known_hosts.rs"]
 mod tests;

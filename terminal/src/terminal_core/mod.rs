@@ -536,8 +536,13 @@ impl Session {
         ));
         if previous_revision != Some(state.revision) {
             let default_foreground = rgb(content.colors, foreground_color, &state.palette);
-            cells.clear();
-            cells.reserve(columns * rows);
+            let visible_cells = columns * rows;
+            if cells.capacity() > visible_cells.saturating_mul(4) {
+                *cells = Vec::with_capacity(visible_cells);
+            } else {
+                cells.clear();
+                cells.reserve(visible_cells);
+            }
             for row in 0..rows {
                 let line = Line(row as i32 - content.display_offset as i32);
                 for cell in &state.term.grid()[line][..] {
@@ -604,7 +609,9 @@ impl Session {
         // Trailing blank cells can only complete a match ending in a space.
         let search_padding = needle.ends_with(' ');
         let mut end = self.state.lock().unwrap().term.screen_lines() as i32;
-        let mut lines: [String; 32] = std::array::from_fn(|_| String::new());
+        // Reuse one buffer for the batch and search each row after releasing the grid lock.
+        let mut text = String::new();
+        let mut row_ends = [0; 32];
         loop {
             if cancelled() {
                 return None;
@@ -613,12 +620,12 @@ impl Session {
                 let state = self.state.lock().unwrap();
                 let grid = state.term.grid();
                 end = end.min(state.term.screen_lines() as i32);
-                let first = (end - lines.len() as i32).max(-(grid.history_size() as i32));
+                let first = (end - row_ends.len() as i32).max(-(grid.history_size() as i32));
                 if first >= end {
                     return None;
                 }
-                for (row, text) in (first..end).rev().zip(&mut lines) {
-                    text.clear();
+                text.clear();
+                for (row, row_end) in (first..end).rev().zip(&mut row_ends) {
                     let row = &grid[Line(row)];
                     let cells = if search_padding {
                         &row[..]
@@ -636,15 +643,19 @@ impl Session {
                             }
                         }
                     }
+                    *row_end = text.len();
                 }
                 (first, (end - first) as usize)
             };
-            for (index, text) in lines[..count].iter_mut().enumerate() {
-                let matches = if text.is_ascii() {
-                    text.make_ascii_lowercase();
-                    text.contains(&needle)
+            let mut row_start = 0;
+            for (index, &row_end) in row_ends[..count].iter().enumerate() {
+                let row = &mut text[row_start..row_end];
+                row_start = row_end;
+                let matches = if row.is_ascii() {
+                    row.make_ascii_lowercase();
+                    row.contains(&needle)
                 } else {
-                    text.to_lowercase().contains(&needle)
+                    row.to_lowercase().contains(&needle)
                 };
                 if matches {
                     return Some((end - 1 - index as i32).saturating_neg().max(0) as u32);
@@ -738,5 +749,5 @@ fn pack(red: u8, green: u8, blue: u8) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/terminal_core/viewport.rs"]
+#[path = "../../../tests/unit/viewport.rs"]
 mod tests;

@@ -137,5 +137,5 @@ impl SavedPassword for WindowsPassword {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/credentials.rs"]
+#[path = "../../../tests/unit/credentials.rs"]
 mod tests;

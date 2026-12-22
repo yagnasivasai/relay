@@ -229,5 +229,5 @@ pub(crate) fn settings(
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/kube_refresh.rs"]
+#[path = "../../../tests/unit/kube_refresh.rs"]
 mod tests;

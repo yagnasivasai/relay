@@ -343,6 +343,12 @@ fn paint_row(
         }
     }
 
+    // Backgrounds and selection are already painted. Leave the trailing
+    // text-free cells out of shaping, even when they have their own background.
+    let Some(last_text_column) = cells.iter().rposition(|cell| has_visible_text(*cell)) else {
+        return;
+    };
+    let cells = &cells[..=last_text_column];
     let ignored_font_styles = CellFlags::BOLD | CellFlags::ITALIC;
     let mut column = 0;
     while let Some(cell) = cells.get(column).copied() {

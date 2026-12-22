@@ -657,7 +657,7 @@ fn read_kube_output(
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/forwards.rs"]
+#[path = "../../../tests/unit/forwards.rs"]
 mod tests;
 
 #[path = "../../../tests/smoke/forwards.rs"]

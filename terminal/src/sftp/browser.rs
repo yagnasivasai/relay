@@ -160,12 +160,13 @@ impl SftpBrowser {
                 .as_ref()
                 .filter(|_| !query.is_empty())
                 .map(|directory| {
+                    let mut folded = String::new();
                     directory
                         .entries
                         .iter()
                         .enumerate()
                         .filter_map(|(index, entry)| {
-                            entry.name.to_lowercase().contains(&query).then_some(index)
+                            name_matches_filter(&entry.name, &query, &mut folded).then_some(index)
                         })
                         .collect()
                 });
@@ -712,6 +713,17 @@ fn upload_paths(
     })
 }
 
+fn name_matches_filter(name: &str, lowercase_query: &str, folded: &mut String) -> bool {
+    if name.is_ascii() {
+        folded.clear();
+        folded.push_str(name);
+        folded.make_ascii_lowercase();
+        folded.contains(lowercase_query)
+    } else {
+        name.to_lowercase().contains(lowercase_query)
+    }
+}
+
 fn permission_label(mode: u32) -> String {
     let mut label = String::with_capacity(9);
     for (shift, special, marker) in [(6, 0o4000, 's'), (3, 0o2000, 's'), (0, 0o1000, 't')] {
@@ -729,7 +741,7 @@ fn permission_label(mode: u32) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/sftp_browser.rs"]
+#[path = "../../../tests/unit/sftp_browser.rs"]
 mod tests;
 
 impl SftpBrowser {

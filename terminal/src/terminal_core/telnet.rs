@@ -284,5 +284,5 @@ impl Read for Reader {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/terminal_core/telnet.rs"]
+#[path = "../../../tests/unit/telnet.rs"]
 mod tests;

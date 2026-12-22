@@ -173,5 +173,5 @@ fn create_at(
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/session_log.rs"]
+#[path = "../../../tests/unit/session_log.rs"]
 mod tests;

@@ -224,5 +224,5 @@ async fn socks_connect(
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/terminal_core/outbound.rs"]
+#[path = "../../../../tests/unit/outbound.rs"]
 mod tests;

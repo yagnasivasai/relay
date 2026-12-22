@@ -142,5 +142,5 @@ pub fn set_font_size(requested: u16, cx: &mut App) {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/terminal_font.rs"]
+#[path = "../../../tests/unit/terminal_font.rs"]
 mod tests;

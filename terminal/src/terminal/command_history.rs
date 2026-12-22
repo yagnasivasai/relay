@@ -322,5 +322,5 @@ impl History {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/command_history.rs"]
+#[path = "../../../tests/unit/command_history.rs"]
 mod tests;

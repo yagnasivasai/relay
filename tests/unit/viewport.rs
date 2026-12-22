@@ -41,6 +41,24 @@ fn history_search_preserves_combining_marks_and_space_queries() {
 }
 
 #[test]
+fn history_search_keeps_unicode_matches_within_each_row() {
+    let session = session_from_output("Zulu\r\nÉCHO", 10);
+    assert_eq!(session.find_latest("écho"), Some(0));
+    assert_eq!(session.find_latest("ZULU"), Some(0));
+    assert_eq!(session.find_latest("échozulu"), None);
+}
+
+#[test]
+fn snapshot_releases_oversized_cell_allocation() {
+    let session = session_from_output("X", 0);
+    let mut cells = Vec::with_capacity(4096);
+    let viewport = session.snapshot(None, &mut cells).unwrap();
+    assert_eq!(cells.len(), viewport.columns * viewport.rows);
+    assert!(cells.capacity() <= cells.len() * 4);
+    assert_eq!(cells[0].character, 'X');
+}
+
+#[test]
 fn history_search_checks_older_batches_and_respects_eviction() {
     let mut lines: Vec<_> = (0..48).map(|line| format!("line {line:02}")).collect();
     lines[0] = "evicted".into();

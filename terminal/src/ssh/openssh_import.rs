@@ -674,5 +674,5 @@ fn words(input: &str) -> std::io::Result<(Vec<String>, bool)> {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/openssh_import.rs"]
+#[path = "../../../tests/unit/openssh_import.rs"]
 mod tests;

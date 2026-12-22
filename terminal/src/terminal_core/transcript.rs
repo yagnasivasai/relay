@@ -78,5 +78,5 @@ impl Perform for Text<'_> {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/terminal_core/transcript.rs"]
+#[path = "../../../tests/unit/transcript.rs"]
 mod tests;

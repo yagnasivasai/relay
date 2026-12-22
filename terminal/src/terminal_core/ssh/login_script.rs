@@ -128,5 +128,5 @@ fn unescape(value: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/terminal_core/login_script.rs"]
+#[path = "../../../../tests/unit/login_script.rs"]
 mod tests;

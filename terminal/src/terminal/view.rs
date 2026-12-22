@@ -594,7 +594,10 @@ impl TerminalView {
                     Ok(_) => {}
                     Err(error) => eprintln!("Terminal snapshot: {error}"),
                 }
-                view.spare_cells = cells;
+                let visible_cells = view.frame.borrow().cells.len();
+                if cells.capacity() <= visible_cells.saturating_mul(4) {
+                    view.spare_cells = cells;
+                }
                 if changed || view.snapshot_dirty {
                     cx.notify();
                 }
@@ -1649,5 +1652,5 @@ fn word_range(cells: &[DisplayCell], columns: usize, index: usize) -> Option<(us
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/terminal_view.rs"]
+#[path = "../../../tests/unit/terminal_view.rs"]
 mod tests;

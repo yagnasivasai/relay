@@ -23,5 +23,5 @@ use client::command_output;
 #[cfg(test)]
 use results::pod_rows;
 #[cfg(test)]
-#[path = "../../../tests/unit/app/kubernetes.rs"]
+#[path = "../../../tests/unit/kubernetes.rs"]
 mod tests;

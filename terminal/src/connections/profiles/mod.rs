@@ -220,5 +220,5 @@ fn parse_color(text: &str) -> gpui_kit::Result<u32> {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/app/profiles.rs"]
+#[path = "../../../../tests/unit/profiles.rs"]
 mod tests;

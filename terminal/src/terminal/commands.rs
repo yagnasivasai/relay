@@ -765,7 +765,7 @@ fn row_prefix_http(prefix: &[DisplayCell]) -> bool {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/app/commands.rs"]
+#[path = "../../../tests/unit/commands.rs"]
 mod tests;
 
 #[path = "../../../tests/smoke/commands.rs"]

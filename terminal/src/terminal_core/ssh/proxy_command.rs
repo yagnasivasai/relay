@@ -178,5 +178,5 @@ impl AsyncWrite for CommandStream {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/terminal_core/proxy_command.rs"]
+#[path = "../../../../tests/unit/proxy_command.rs"]
 mod tests;

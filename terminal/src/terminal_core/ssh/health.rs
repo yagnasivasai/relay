@@ -238,5 +238,5 @@ impl SshConnection {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/terminal_core/ssh_health.rs"]
+#[path = "../../../../tests/unit/ssh_health.rs"]
 mod tests;
