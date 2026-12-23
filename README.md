@@ -8,6 +8,12 @@ Relay uses ConPTY on Windows x64 and supports local shells, SSH connections, and
 
 Download the Windows executable for your processor (x64 or ARM64) from the [Relay releases page](https://github.com/yagnasivasai/relay/releases) and open it. Use **Settings > Connections** to add an SSH login.
 
+### Open a folder from File Explorer
+
+In Relay, select **Settings > Open with Relay in File Explorer** to enable the context menu for your Windows account. You can do this from the downloaded executable without administrator privileges.
+
+Right-click a folder or an empty area inside it to open a local shell there. In Windows 11, the entry is under **Show more options**. Select the setting again to remove the entry. If you move the executable, open it from its new location and enable the setting again.
+
 ## Download and run from source on Windows
 
 Install Git for Windows, the Rust MSVC toolchain, Visual Studio C++ Build Tools, and a Windows SDK. Run these commands in Git Bash.

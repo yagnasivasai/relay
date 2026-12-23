@@ -1,15 +1,15 @@
 use super::*;
 
 #[derive(Default)]
-pub(crate) struct TabFireProbe {
+pub(crate) struct FastLineProbe {
     painted: Cell<bool>,
     animated_phase: Cell<Option<f32>>,
     advanced: Cell<bool>,
 }
 
-impl Global for TabFireProbe {}
+impl Global for FastLineProbe {}
 
-impl TabFireProbe {
+impl FastLineProbe {
     pub(crate) fn record(&self, phase: f32, animated: bool) {
         self.painted.set(true);
         if animated
@@ -17,6 +17,26 @@ impl TabFireProbe {
             && (previous - phase).abs() > 0.001
         {
             self.advanced.set(true);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TabWaveProbe {
+    phase: Cell<Option<f32>>,
+    looped: Cell<bool>,
+}
+
+impl Global for TabWaveProbe {}
+
+impl TabWaveProbe {
+    pub(crate) fn record(&self, phase: f32) {
+        if self
+            .phase
+            .replace(Some(phase))
+            .is_some_and(|previous| previous - phase > 0.3)
+        {
+            self.looped.set(true);
         }
     }
 }
@@ -149,7 +169,8 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
             .spawn(cx, async move |cx| {
                 let result = async {
                     TerminalView::verify_commands(&terminal, cx).await?;
-                    crate::forwards::smoke::verify(&test_workspace, cx).await
+                    crate::forwards::smoke::verify(&test_workspace, cx).await?;
+                    verify_tab_hover(&test_workspace, cx).await
                 }
                 .await;
                 cx.update(|window, cx| match result {
@@ -165,6 +186,53 @@ pub(super) fn run(test_workspace: Entity<Workspace>, window: &mut Window) {
             })
             .detach_and_log_err(cx);
     });
+}
+
+async fn verify_tab_hover(
+    workspace: &Entity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+
+    let previous_motion = cx.update(|window, cx| {
+        let previous = cx.reduce_motion();
+        cx.set_reduce_motion(true);
+        workspace.update(cx, |workspace, cx| {
+            let profile = workspace.profiles.default_profile().clone();
+            workspace.new_tab(profile, false, window, cx);
+        });
+        previous
+    })?;
+    painted(cx).await?;
+    for index in [0, 1] {
+        let expected = cx.update(|window, cx| {
+            let scroll = &workspace.read(cx).tab_scroll;
+            let tab = scroll
+                .bounds_for_item(index)
+                .context("hover fixture tab missing")?;
+            let expected = (tab.left() - scroll.bounds().left(), tab.size.width);
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: tab.center() + scroll.offset(),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            Ok::<_, anyhow::Error>(expected)
+        })??;
+        painted(cx).await?;
+        let highlight = cx.update(|_, cx| workspace.read(cx).tab_hover.painted.get())?;
+        anyhow::ensure!(
+            highlight == Some(expected),
+            "tab hover did not snap to tab {index}"
+        );
+    }
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(previous_motion);
+        workspace.update(cx, |workspace, cx| workspace.close_tab(1, window, cx));
+    })?;
+    println!("GPUI tab hover snaps between tabs with Reduce motion enabled");
+    Ok(())
 }
 
 fn run_workspace(test_workspace: Entity<Workspace>, window: &mut Window) {
@@ -406,7 +474,7 @@ fn check_kubernetes_compare(workspace: Entity<Workspace>, window: &mut Window, c
             match verify_kubernetes_comparison(&workspace, cx).await {
                 Ok(()) => cx.update(|window, cx| {
                     println!("GPUI Kubernetes checked a 2×2 grid, six side-by-side contexts, resizing, and horizontal collapse");
-                    check_tab_fire(workspace, window, cx);
+                    check_fast_line(workspace, window, cx);
                 }),
                 Err(error) => cx.update(|_, cx| {
                     eprintln!("GPUI Kubernetes compare layout failed: {error:#}");
@@ -845,8 +913,8 @@ fn click_kubernetes_control(position: Point<Pixels>, window: &mut Window, cx: &m
     );
 }
 
-fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
-    cx.set_global(TabFireProbe::default());
+fn check_fast_line(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    cx.set_global(FastLineProbe::default());
     window.refresh();
     window
         .spawn(cx, async move |cx| {
@@ -858,7 +926,7 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     .timer(Duration::from_millis(50))
                     .await;
                 if cx.update(|window, cx| {
-                    let probe = cx.global::<TabFireProbe>();
+                    let probe = cx.global::<FastLineProbe>();
                     probe.painted.get()
                         && (!window.is_window_active()
                             || cx.reduce_motion()
@@ -868,21 +936,27 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                 }
             }
             let passed = cx.update(|window, cx| {
-                let probe = cx.global::<TabFireProbe>();
+                let probe = cx.global::<FastLineProbe>();
                 if !probe.painted.get() {
-                    eprintln!("GPUI active-tab fire did not paint a visible hotspot");
+                    eprintln!("GPUI active-tab fast line did not paint a visible hotspot");
                 } else if window.is_window_active() && !cx.reduce_motion() && !probe.advanced.get()
                 {
-                    eprintln!("GPUI active-tab fire did not advance");
+                    eprintln!("GPUI active-tab fast line did not advance");
                 } else {
-                    println!("GPUI active-tab fire painted its border and respected window focus");
+                    println!(
+                        "GPUI active-tab fast line painted its border and respected window focus"
+                    );
                     return true;
                 }
                 cx.quit();
                 false
             })?;
             if passed {
-                let result = check_panel_keyboard(&workspace, cx).await;
+                let result = async {
+                    check_tab_wave(cx).await?;
+                    check_panel_keyboard(&workspace, cx).await
+                }
+                .await;
                 cx.update(|window, cx| match result {
                     Ok(()) => connections_smoke::run(workspace, window, cx),
                     Err(error) => {
@@ -894,6 +968,68 @@ fn check_tab_fire(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
             Ok::<(), anyhow::Error>(())
         })
         .detach_and_log_err(cx);
+}
+
+async fn check_tab_wave(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    use appearance::TabAnimation;
+
+    let previous_motion = cx.update(|window, cx| {
+        let previous_motion = cx.reduce_motion();
+        cx.set_reduce_motion(false);
+        cx.set_global(TabWaveProbe::default());
+        cx.set_global(TabAnimation::Wave);
+        window.refresh();
+        previous_motion
+    })?;
+    painted(cx).await?;
+    let start = Instant::now();
+    loop {
+        let looped = cx.update(|window, cx| {
+            !window.is_window_active() || cx.global::<TabWaveProbe>().looped.get()
+        })?;
+        if looped {
+            break;
+        }
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(2),
+            "active-tab wave did not loop"
+        );
+        cx.background_executor()
+            .timer(Duration::from_millis(40))
+            .await;
+    }
+
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        cx.set_global(TabWaveProbe::default());
+        window.refresh();
+    })?;
+    painted(cx).await?;
+    anyhow::ensure!(
+        cx.update(|_, cx| cx.global::<TabWaveProbe>().phase.get().is_none())?,
+        "active-tab wave painted with Reduce motion enabled"
+    );
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(false);
+        cx.set_global(TabAnimation::Off);
+        cx.set_global(FastLineProbe::default());
+        window.refresh();
+    })?;
+    painted(cx).await?;
+    anyhow::ensure!(
+        cx.update(|_, cx| {
+            !cx.global::<FastLineProbe>().painted.get()
+                && cx.global::<TabWaveProbe>().phase.get().is_none()
+        })?,
+        "active-tab effect painted with tab animation set to Off"
+    );
+    cx.update(|window, cx| {
+        cx.set_global(TabAnimation::FastLine);
+        cx.set_reduce_motion(previous_motion);
+        window.refresh();
+    })?;
+    println!("GPUI active-tab wave loops and tab animations respect Off and Reduce motion");
+    Ok(())
 }
 
 async fn check_panel_keyboard(

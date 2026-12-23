@@ -69,14 +69,41 @@ fn attach_parent_console() {}
 
 pub(super) fn run() {
     attach_parent_console();
-    let smoke = std::env::args().any(|arg| arg == "--smoke");
-    let workspace_smoke = std::env::args().any(|arg| arg == "--workspace-smoke");
+    let mut smoke = false;
+    let mut workspace_smoke = false;
+    let mut split = false;
+    let mut check_saved_logins = false;
+    let mut legacy_profiles = false;
+    let mut layout_path = None;
+    let mut directory = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--smoke") => smoke = true,
+            Some("--workspace-smoke") => workspace_smoke = true,
+            Some("--split") => split = true,
+            Some("--check-saved-logins") => check_saved_logins = true,
+            Some("--profiles") => legacy_profiles = true,
+            Some("--workspace") => layout_path = args.next().map(PathBuf::from),
+            Some("--directory") => {
+                directory = args.next().map(PathBuf::from);
+                if !directory.as_deref().is_some_and(std::path::Path::is_dir) {
+                    eprintln!("--directory requires an existing directory");
+                    std::process::exit(2);
+                }
+            }
+            _ => {}
+        }
+    }
+    if smoke || workspace_smoke || directory.is_some() {
+        layout_path = None;
+    }
     let migration = if smoke || workspace_smoke {
         Ok(())
     } else {
         storage::migrate()
     };
-    if std::env::args_os().any(|arg| arg == "--check-saved-logins") {
+    if check_saved_logins {
         match migration
             .map_err(Into::into)
             .and_then(|()| SavedLogins::load())
@@ -89,7 +116,6 @@ pub(super) fn run() {
         }
         return;
     }
-    let split = std::env::args().any(|arg| arg == "--split");
     let (kubernetes_custom_presets, kubernetes_preset_path) = if smoke || workspace_smoke {
         (Vec::new(), None)
     } else {
@@ -144,16 +170,8 @@ pub(super) fn run() {
         })
         .filter(|path| !path.is_empty())
         .unwrap_or_else(|| kubernetes::DEFAULT_EXECUTABLE.into());
-    let layout_path = (!smoke && !workspace_smoke)
-        .then(|| {
-            std::env::args_os()
-                .skip_while(|arg| arg != "--workspace")
-                .nth(1)
-                .map(PathBuf::from)
-        })
-        .flatten();
     let profiles = Profiles::default();
-    let config_status = std::env::args_os().any(|arg| arg == "--profiles").then(|| {
+    let config_status = legacy_profiles.then(|| {
         "The --profiles option was removed. Use Settings > Connections to manage logins.".into()
     });
 
@@ -225,6 +243,27 @@ pub(super) fn run() {
                     })
             };
             appearance::apply_theme(terminal_theme, cx);
+            let tab_motion = if smoke || workspace_smoke {
+                settings::tab_motion::TabMotionSettings::default()
+            } else {
+                settings::tab_motion::TabMotionSettings::load().unwrap_or_else(|error| {
+                    eprintln!("Could not load tab animation settings: {error}");
+                    settings::tab_motion::TabMotionSettings::default()
+                })
+            };
+            let tab_animation = tab_motion.effect.unwrap_or_else(|| {
+                if smoke || workspace_smoke {
+                    return appearance::TabAnimation::default();
+                }
+                preference_path(preferences::TAB_ANIMATION_PREFERENCE)
+                    .and_then(|path| read_json(&path))
+                    .unwrap_or_else(|error| {
+                        eprintln!("Could not load tab animation preference: {error}");
+                        appearance::TabAnimation::default()
+                    })
+            });
+            cx.set_global(tab_animation);
+            cx.set_global(tab_motion);
             if !smoke && !workspace_smoke {
                 terminal_view::commands::load_snippets(cx);
                 command_history::init(cx);
@@ -321,8 +360,9 @@ pub(super) fn run() {
                 startup_profiles
                     .profiles
                     .extend(quick_shells().iter().cloned());
+                let startup_profiles = Rc::new(startup_profiles);
                 for panel_name in [terminal_view::PANEL_NAME, "TabbyTerminal"] {
-                    let startup_profiles = startup_profiles.clone();
+                    let startup_profiles = Rc::clone(&startup_profiles);
                     let kubectl_executable = kubectl_executable.clone();
                     let kubeconfig = kubeconfig.clone();
                     register_panel(cx, panel_name, move |context, window, cx| {
@@ -343,7 +383,7 @@ pub(super) fn run() {
                             }),
                             _ => None,
                         }
-                        .unwrap_or_else(|| Profiles::default().default_profile().clone());
+                        .unwrap_or_else(|| startup_profiles.default_profile().clone());
                         profile.resolve_route(startup_profiles.profiles.iter());
                         panel_handle(cx.new(|cx| TerminalView::new(profile, false, window, cx)))
                     });
@@ -382,6 +422,9 @@ pub(super) fn run() {
                     tabs: Vec::new(),
                     active: 0,
                     tab_scroll: ScrollHandle::new(),
+                    tab_hover: Default::default(),
+                    tab_reorder: None,
+                    new_tab_ripple: None,
                     tab_viewport_width: None,
                     profiles,
                     startup_profile_id,
@@ -440,8 +483,24 @@ pub(super) fn run() {
                         }
                     });
                     if !restored {
-                        let profile = workspace.default_launch_profile();
+                        let profile = if let Some(directory) = directory {
+                            let mut profile = workspace.profiles.default_profile().clone();
+                            // cmd.exe falls back to the Windows directory for UNC paths.
+                            if cfg!(windows)
+                                && directory.as_os_str().to_string_lossy().starts_with(r"\\")
+                            {
+                                profile.transport = Transport::Local {
+                                    command: "powershell.exe".into(),
+                                    args: vec!["-NoProfile".into()],
+                                };
+                            }
+                            profile.cwd = Some(directory);
+                            profile
+                        } else {
+                            workspace.default_launch_profile()
+                        };
                         workspace.new_tab(profile.clone(), smoke, window, cx);
+                        workspace.new_tab_ripple = None;
                         if split && !smoke && !workspace_smoke {
                             workspace.open(profile, Some(Placement::Right), window, cx);
                         }

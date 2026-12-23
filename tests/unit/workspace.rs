@@ -7,6 +7,15 @@ use crate::app::workspace_key_bindings;
 use gpui_kit::{Axis, KeyContext, Keymap, Keystroke};
 
 #[test]
+fn original_fire_preference_loads_as_fast_line() {
+    use crate::appearance::TabAnimation;
+    let old: TabAnimation = serde_json::from_str(r#""fire""#).unwrap();
+    assert!(old == TabAnimation::FastLine);
+    let fire = serde_json::to_string(&TabAnimation::Fire).unwrap();
+    assert!(serde_json::from_str::<TabAnimation>(&fire).unwrap() == TabAnimation::Fire);
+}
+
+#[test]
 fn workspace_keys_route_actions_by_focus_context() {
     let mut keymap = Keymap::default();
     keymap.add_bindings(workspace_key_bindings());

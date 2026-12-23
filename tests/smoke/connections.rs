@@ -56,16 +56,18 @@ pub(super) fn track(element: Div, control: &'static str, child: usize, cx: &App)
 pub(super) fn run(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
-            let result = check(workspace, cx).await;
+            let result = async {
+                check(workspace, cx).await?;
+                println!("GPUI Connections rename, delete, folder visibility, and launcher passed");
+                settings::tab_motion::smoke::verify(cx).await
+            }
+            .await;
             cx.update(|_, cx| {
                 match result {
                     Ok(()) => {
-                        println!(
-                            "GPUI Connections rename, delete, folder visibility, and launcher passed"
-                        );
                         println!("GPUI workspace smoke completed");
                     }
-                    Err(error) => eprintln!("GPUI Connections smoke failed: {error:#}"),
+                    Err(error) => eprintln!("GPUI settings smoke failed: {error:#}"),
                 }
                 cx.quit();
             })
@@ -404,7 +406,7 @@ async fn check_launcher(
     })?
 }
 
-async fn click(cx: &mut AsyncWindowContext, control: &str) -> anyhow::Result<()> {
+pub(super) async fn click(cx: &mut AsyncWindowContext, control: &str) -> anyhow::Result<()> {
     workspace_smoke::painted(cx).await?;
     cx.update(|window, cx| {
         let position = cx

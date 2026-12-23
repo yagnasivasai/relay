@@ -327,6 +327,7 @@ impl Workspace {
         if source == destination || destination >= self.tabs.len() {
             return;
         }
+        self.animate_tab_reorder(source, destination, cx);
         let active = self.tabs[self.active].id();
         let tab = self.tabs.remove(source);
         self.tabs.insert(destination, tab);
@@ -558,6 +559,7 @@ impl Workspace {
             profile,
             last_focus: Some(focus.clone()),
         })));
+        self.new_tab_ripple = appearance::TabAnimation::motion_allowed(cx).then(Instant::now);
         self.reveal_active_tab();
         focus.focus(window, cx);
         cx.notify();

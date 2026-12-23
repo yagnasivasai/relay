@@ -2,14 +2,116 @@ use crate::profiles::Transport;
 use crate::terminal_core::Palette;
 use gpui_kit::component::{Icon, Theme, ThemeMode};
 use gpui_kit::{
-    App, AssetSource, Bounds, Global, IntoElement, Result, Rgba, SharedString, Styled, canvas,
-    fill, point, px, rgb, size,
+    Animation, AnyElement, App, AssetSource, Bounds, Empty, Global, Hsla, IntoElement, Result,
+    Rgba, SharedString, Styled, canvas, fill, point, px, rgb, size,
 };
 use std::borrow::Cow;
 
+mod tab_effects;
+use tab_effects::{tab_flames, tab_lightning};
+
 pub const NEW_TAB: &str = "icons/plus.svg";
 
-pub fn tab_fire(phase: f32) -> impl IntoElement {
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TabAnimation {
+    #[default]
+    #[serde(alias = "fire")]
+    FastLine,
+    #[serde(rename = "burning_fire")]
+    Fire,
+    Wave,
+    Lightning,
+    Off,
+}
+
+impl Global for TabAnimation {}
+
+impl TabAnimation {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::FastLine,
+        Self::Wave,
+        Self::Fire,
+        Self::Lightning,
+        Self::Off,
+    ];
+
+    pub(crate) fn motion_allowed(cx: &App) -> bool {
+        !cx.reduce_motion() && cx.try_global::<Self>() != Some(&Self::Off)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::FastLine => "Fast line",
+            Self::Fire => "Fire",
+            Self::Wave => "Wave",
+            Self::Lightning => "Lightning",
+            Self::Off => "Off",
+        }
+    }
+
+    pub(crate) fn animation(
+        self,
+        settings: crate::settings::tab_motion::TabMotionSettings,
+    ) -> Animation {
+        let (millis, fps) = match self {
+            Self::FastLine => (1650, 24.),
+            Self::Wave => (1100, 30.),
+            Self::Fire => (950, 30.),
+            Self::Lightning => (1500, 30.),
+            Self::Off => (0, 30.),
+        };
+        Animation::new(settings.duration(millis))
+            .repeat()
+            .with_max_fps(fps)
+    }
+
+    pub(crate) fn effect(self, phase: f32, accent: Hsla, scale: f32) -> AnyElement {
+        match self {
+            Self::FastLine => tab_fast_line(phase, scale).into_any_element(),
+            Self::Wave => tab_wave(phase, accent, scale).into_any_element(),
+            Self::Fire => tab_flames(phase, scale).into_any_element(),
+            Self::Lightning => tab_lightning(phase, scale).into_any_element(),
+            Self::Off => Empty.into_any_element(),
+        }
+    }
+}
+
+pub(crate) fn tab_wave(phase: f32, accent: Hsla, scale: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            if let Some(probe) = cx.try_global::<crate::workspace_smoke::TabWaveProbe>() {
+                probe.record(phase);
+            }
+            if phase >= 1. {
+                return;
+            }
+            let width = f32::from(bounds.size.width);
+            let half_crest = width * 0.23 * scale;
+            let center = (width + 2. * half_crest) * phase - half_crest;
+            let mut left = (center - half_crest).max(0.);
+            let end = (center + half_crest).min(width);
+            while left < end {
+                let right = (left + 2.).min(end);
+                let distance = ((left + right) * 0.5 - center) / half_crest;
+                let crest = (1. - distance * distance).max(0.).powi(2);
+                let height = px(11. * scale * crest);
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.left() + px(left), bounds.bottom() - height),
+                        size(px(right - left), height),
+                    ),
+                    accent.opacity(0.2 + 0.55 * crest),
+                ));
+                left = right;
+            }
+        },
+    )
+    .size_full()
+}
+
+fn tab_fast_line(phase: f32, scale: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
@@ -40,7 +142,8 @@ pub fn tab_fire(phase: f32) -> impl IntoElement {
                     let start = index as f32 * step;
                     let position = (offset + start + step * 0.5) / perimeter;
                     let behind = (phase - position).rem_euclid(1.);
-                    let heat = (behind / 0.035).min(1.) * (1. - behind / 0.55).max(0.);
+                    let heat =
+                        (behind / (0.035 * scale)).min(1.) * (1. - behind / (0.55 * scale)).max(0.);
                     let flicker =
                         0.88 + 0.12 * (std::f32::consts::TAU * (position * 11. - phase * 3.)).sin();
                     let along = if reverse {
@@ -78,6 +181,7 @@ pub fn tab_fire(phase: f32) -> impl IntoElement {
                             },
                         ),
                     ] {
+                        let depth = depth * scale;
                         let (x, y, w, h) = match (horizontal, reverse) {
                             (true, false) => (along, 0., step, depth),
                             (false, false) => (width - depth, along, depth, step),
@@ -95,7 +199,7 @@ pub fn tab_fire(phase: f32) -> impl IntoElement {
                 }
             }
             if visible_hotspot
-                && let Some(probe) = cx.try_global::<crate::workspace_smoke::TabFireProbe>()
+                && let Some(probe) = cx.try_global::<crate::workspace_smoke::FastLineProbe>()
             {
                 probe.record(phase, window.is_window_active() && !cx.reduce_motion());
             }
