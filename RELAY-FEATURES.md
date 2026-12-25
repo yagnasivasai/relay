@@ -4,7 +4,7 @@ Relay is a native Windows terminal for local shells, remote connections, and Kub
 
 ## Tabs and panes
 
-Use **Search settings** in the Settings tab to find an option by name or keyword. Click a result or press **Enter** to jump to the first match. **Connections** shows saved logins and their editor in the workspace. On a narrow window, the editor takes the place of the list until you save or cancel.
+Use **Search settings** in the Settings tab to find an option by name or keyword. Click a result or press **Enter** to jump to the first match. **Connections** shows saved logins and their editor in the workspace. Drag the divider to resize the saved list or the Connections panel opened beside the terminal. On a narrow panel, the editor takes the place of the list until you save or cancel.
 
 - Click **+** to open the default profile. Use **▼** to browse **Local shells**, your **Default** and custom connection folders, and **Kubernetes**. **Open tabs** lets you switch between tabs, and you can drag tabs to reorder them.
 - Click the pane you want to split, then use **Split right** or **Split down** beside the gear. Use the corresponding submenu under **▼** to choose the new pane’s profile.

@@ -118,6 +118,56 @@ connections-smoke = "Connections smoke folder"
     })?;
 
     workspace_smoke::painted(cx).await?;
+    cx.update(|window, cx| {
+        let start = cx
+            .global::<Probe>()
+            .points
+            .borrow()
+            .get("connections divider")
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("Connections divider did not render"))?;
+        let old = workspace.read(cx).connection_drawer_width;
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: start,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        for delta in [12., 32., 64.] {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: start - point(px(delta), px(0.)),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: start - point(px(64.), px(0.)),
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        anyhow::ensure!(
+            workspace
+                .read(cx)
+                .connection_drawer_width
+                .unwrap_or_default()
+                > old.unwrap_or(window.viewport_size().width * 0.48),
+            "Dragging the Connections divider did not widen the panel"
+        );
+        workspace.update(cx, |view, cx| {
+            view.connection_drawer_width = old;
+            cx.notify();
+        });
+        Ok::<_, anyhow::Error>(())
+    })??;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         let probe = cx.global::<Probe>();
         let (toolbar, folder) = probe
@@ -126,11 +176,12 @@ connections-smoke = "Connections smoke folder"
             .zip(probe.folder_row_edges.get())
             .ok_or_else(|| anyhow::anyhow!("Connections toolbar or folder row did not render"))?;
         anyhow::ensure!(
-            (toolbar.0 - folder.0).abs() <= px(1.) && (toolbar.1 - folder.1).abs() <= px(1.),
-            "Connections toolbar edges {toolbar:?} differ from folder row edges {folder:?}"
+            (toolbar.0 - folder.0).abs() <= px(1.) && toolbar.1 <= folder.1 + px(1.),
+            "Connections toolbar {toolbar:?} does not fit the folder row {folder:?}"
         );
         Ok::<_, anyhow::Error>(())
     })??;
+    println!("GPUI Connections divider resizes and toolbar fits the saved list");
     click(cx, "folder actions").await?;
     press(cx, &["down", "enter"]).await?;
     cx.update(|window, cx| {

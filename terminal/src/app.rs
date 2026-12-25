@@ -432,6 +432,8 @@ pub(super) fn run() {
                     recent_profiles_path,
                     config_status,
                     profiles_open: false,
+                    connection_drawer_width: None,
+                    connection_list_width: px(286.),
                     hide_empty_default_folder,
                     default_folder_visibility_path,
                     collapsed_connection_folders: HashSet::new(),

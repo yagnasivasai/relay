@@ -282,6 +282,8 @@ impl Workspace {
         let option =
             |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
         let narrow = window.viewport_size().width < px(680.);
+        let navigation_width = if narrow { px(0.) } else { px(216.) };
+        let search_box = || Input::new(&search).small().aria_label("Search settings");
         let border = cx.theme().border;
         let nav = if narrow {
             let workspace = cx.entity().downgrade();
@@ -291,6 +293,7 @@ impl Workspace {
                 .py_2()
                 .border_b_1()
                 .border_color(border)
+                .child(search_box())
                 .child(choices(
                     "Category",
                     category,
@@ -308,28 +311,40 @@ impl Workspace {
                 ))
         } else {
             div()
-                .w(px(208.))
+                .w(navigation_width)
                 .flex_none()
                 .border_r_1()
                 .border_color(border)
+                .bg(cx.theme().secondary.opacity(0.30))
                 .flex()
                 .flex_col()
                 .gap_1()
                 .p_3()
-                .child(
-                    div()
-                        .px_2()
-                        .py_2()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Settings"),
-                )
+                .child(div().pb_3().child(search_box()))
                 .children(Category::ALL.map(|item| {
                     let tab = tab.clone();
                     Button::new(("settings-category", item as usize))
                         .ghost()
+                        .small()
                         .w_full()
-                        .label(item.label())
-                        .when(item == category, |button| button.primary())
+                        .accessibility_label(item.label())
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_left()
+                                .child(
+                                    div()
+                                        .w(px(2.))
+                                        .h(px(14.))
+                                        .rounded_full()
+                                        .when(item == category, |bar| bar.bg(cx.theme().ring)),
+                                )
+                                .child(item.label()),
+                        )
+                        .when(item == category, |button| button.bg(cx.theme().secondary))
                         .on_click(cx.listener(move |_, _, window, cx| {
                             let search = tab.read(cx).search.clone();
                             search.update(cx, |input, cx| input.set_value("", window, cx));
@@ -443,7 +458,10 @@ impl Workspace {
                         } else {
                             border
                         })
-                        .child(self.connection_panel(window.viewport_size().width >= px(900.), cx)),
+                        .child(self.connection_panel(
+                            window.viewport_size().width - navigation_width - px(34.),
+                            cx,
+                        )),
                 ),
             Category::SessionLogs => div()
                 .flex()
@@ -503,87 +521,69 @@ impl Workspace {
             .min_w_0()
             .when(narrow, |root| root.flex_col())
             .child(nav)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(border)
-                            .child(Input::new(&search).aria_label("Search settings")),
-                    )
-                    .child(if !query.is_empty() {
-                        let results: Vec<_> = matching_options(&query).collect();
-                        div()
-                            .id("settings-search-results")
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .p_4()
-                            .when(results.is_empty(), |list| {
-                                list.child("No matching settings")
-                            })
-                            .children(results.into_iter().map(|(category, label)| {
-                                let tab = tab.clone();
-                                let search = search.clone();
-                                Button::new(label)
-                                    .ghost()
-                                    .w_full()
-                                    .label(format!("{} / {label}", category.label()))
-                                    .on_click(cx.listener(move |_, _, window, cx| {
-                                        tab.update(cx, |state, _| {
-                                            state.navigate(category, Some(label))
-                                        });
-                                        search.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                        cx.notify();
-                                    }))
-                            }))
-                            .into_any_element()
-                    } else {
-                        let connections = category == Category::Connections;
-                        div()
-                            .id("settings-content")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .when(!connections, |content| {
-                                content.overflow_y_scroll().track_scroll(&scroll)
-                            })
-                            .child(
-                                div()
-                                    .w_full()
-                                    .p_4()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_4()
-                                    .when(connections, |content| content.flex_1().min_h_0())
-                                    .when(!connections, |content| {
-                                        content.max_w(px(680.)).flex_none()
-                                    })
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(category.label()),
-                                    )
-                                    .child(panel),
-                            )
-                            .into_any_element()
-                    }),
-            )
+            .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(
+                if !query.is_empty() {
+                    let results: Vec<_> = matching_options(&query).collect();
+                    div()
+                        .id("settings-search-results")
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p_4()
+                        .when(results.is_empty(), |list| {
+                            list.child("No matching settings")
+                        })
+                        .children(results.into_iter().map(|(category, label)| {
+                            let tab = tab.clone();
+                            let search = search.clone();
+                            Button::new(label)
+                                .ghost()
+                                .w_full()
+                                .label(format!("{} / {label}", category.label()))
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    tab.update(cx, |state, _| {
+                                        state.navigate(category, Some(label))
+                                    });
+                                    search.update(cx, |input, cx| input.set_value("", window, cx));
+                                    cx.notify();
+                                }))
+                        }))
+                        .into_any_element()
+                } else {
+                    let connections = category == Category::Connections;
+                    div()
+                        .id("settings-content")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .when(!connections, |content| {
+                            content.overflow_y_scroll().track_scroll(&scroll)
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .p_4()
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .when(connections, |content| content.flex_1().min_h_0())
+                                .when(!connections, |content| content.max_w(px(680.)).flex_none())
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(category.label()),
+                                )
+                                .child(panel),
+                        )
+                        .into_any_element()
+                },
+            ))
     }
 
     fn terminal_settings(&self, tab: &Entity<SettingsTab>, cx: &mut Context<Self>) -> Div {

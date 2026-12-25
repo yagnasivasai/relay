@@ -82,6 +82,7 @@ pub(crate) fn load_default_folder_visibility(path: &std::path::Path) -> bool {
 }
 
 mod dialog;
+pub(crate) use dialog::ConnectionDividerDrag;
 mod rows;
 
 impl Workspace {

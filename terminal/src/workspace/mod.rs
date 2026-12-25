@@ -52,6 +52,8 @@ pub(crate) struct Workspace {
     pub(crate) _import_notice_timer: Option<Task<()>>,
     pub(crate) logins_writable: bool,
     pub(crate) profiles_open: bool,
+    pub(crate) connection_drawer_width: Option<Pixels>,
+    pub(crate) connection_list_width: Pixels,
     pub(crate) hide_empty_default_folder: bool,
     pub(crate) default_folder_visibility_path: Option<PathBuf>,
     pub(crate) collapsed_connection_folders: HashSet<String>,
@@ -85,6 +87,13 @@ impl Render for Workspace {
                 .size_full()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
+                .on_drag_move(cx.listener(
+                    |view, event: &DragMoveEvent<connections::ConnectionDividerDrag>, _, cx| {
+                        let drag = event.drag(cx);
+                        drag.resize(view, event.event.position.x - drag.start_x.get());
+                        cx.notify();
+                    },
+                ))
                 .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                     this.open_default_profile(None, window, cx);
                 }))

@@ -12,6 +12,7 @@ impl Workspace {
         drawer = drawer.child(
             connections_smoke::track(div(), "add connection", 1, cx)
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_1()
