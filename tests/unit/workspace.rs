@@ -7,6 +7,30 @@ use crate::app::workspace_key_bindings;
 use gpui_kit::{Axis, KeyContext, Keymap, Keystroke};
 
 #[test]
+fn settings_sidebar_width_restores_last_saved_value() {
+    use crate::preferences::{
+        SETTINGS_SIDEBAR_PREFERENCE, load_settings_sidebar_width, save_settings_sidebar_width,
+    };
+    use gpui_kit::px;
+
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile
+        .path()
+        .join("preferences")
+        .join(SETTINGS_SIDEBAR_PREFERENCE);
+    assert_eq!(load_settings_sidebar_width(Some(&path)), px(256.));
+
+    save_settings_sidebar_width(&path, px(300.)).unwrap();
+    save_settings_sidebar_width(&path, px(344.)).unwrap();
+
+    // Startup reads the preference from disk without any previous workspace state.
+    assert_eq!(load_settings_sidebar_width(Some(&path)), px(344.));
+
+    std::fs::write(&path, "invalid JSON").unwrap();
+    assert_eq!(load_settings_sidebar_width(Some(&path)), px(256.));
+}
+
+#[test]
 fn original_fire_preference_loads_as_fast_line() {
     use crate::appearance::TabAnimation;
     let old: TabAnimation = serde_json::from_str(r#""fire""#).unwrap();

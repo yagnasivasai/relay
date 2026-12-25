@@ -314,8 +314,17 @@ impl Workspace {
         let scroll = state.scroll.clone();
         let option =
             |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
-        let narrow = window.viewport_size().width < px(720.);
-        let navigation_width = if narrow { px(0.) } else { px(256.) };
+        let viewport_width = window.viewport_size().width;
+        let narrow = viewport_width < px(720.);
+        let min_sidebar = px(preferences::SETTINGS_SIDEBAR_MIN);
+        let max_sidebar = (viewport_width - px(440.) - connections::DIVIDER)
+            .clamp(min_sidebar, px(preferences::SETTINGS_SIDEBAR_MAX));
+        let navigation_width = self.settings_sidebar_width.clamp(min_sidebar, max_sidebar);
+        let content_width = if narrow {
+            viewport_width
+        } else {
+            viewport_width - navigation_width - connections::DIVIDER
+        };
         let search_box = || Input::new(&search).small().aria_label("Search settings");
         let border = cx.theme().border;
         let nav = if narrow {
@@ -345,8 +354,6 @@ impl Workspace {
             div()
                 .w(navigation_width)
                 .flex_none()
-                .border_r_1()
-                .border_color(border)
                 .bg(cx.theme().secondary.opacity(0.30))
                 .flex()
                 .flex_col()
@@ -452,10 +459,7 @@ impl Workspace {
                     } else {
                         border
                     })
-                    .child(self.connection_panel(
-                        window.viewport_size().width - navigation_width - px(34.),
-                        cx,
-                    )),
+                    .child(self.connection_panel(content_width - px(34.), cx)),
             ),
             Category::Broadcast | Category::SshTunnels | Category::KubernetesForwards => {
                 unreachable!("Tools open in workspace tabs")
@@ -508,7 +512,7 @@ impl Workspace {
                 panel
             }
         };
-        div()
+        settings_sidebar_smoke::track(div(), cx)
             .id("settings-tab")
             .track_focus(&focus)
             .tab_group()
@@ -518,6 +522,14 @@ impl Workspace {
             .min_w_0()
             .when(narrow, |root| root.flex_col())
             .child(nav)
+            .when(!narrow, |root| {
+                root.child(connections::settings_sidebar_divider(
+                    navigation_width,
+                    min_sidebar,
+                    max_sidebar,
+                    cx,
+                ))
+            })
             .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(
                 if !query.is_empty() {
                     let results: Vec<_> = matching_options(&query).collect();

@@ -310,38 +310,22 @@ impl Workspace {
                         }),
                     )
                 });
-            let section =
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(header)
-                    .when(!collapsed, |section| {
-                        section.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .px_2()
-                                .gap_1()
-                                .when(rows.is_empty(), |body| {
-                                    body.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("No saved connections"),
-                                    )
-                                })
-                                .children(rows.into_iter().map(|(managed, profile)| {
-                                    self.connection_row(
-                                        profile,
-                                        managed,
-                                        selected == Some((managed, profile.id.as_str())),
-                                        narrow,
-                                        cx,
-                                    )
-                                })),
-                        )
-                    });
+            let section = div().flex().flex_col().gap_1().child(header).when(
+                !collapsed && !rows.is_empty(),
+                |section| {
+                    section.child(div().flex().flex_col().px_2().gap_1().children(
+                        rows.into_iter().map(|(managed, profile)| {
+                            self.connection_row(
+                                profile,
+                                managed,
+                                selected == Some((managed, profile.id.as_str())),
+                                narrow,
+                                cx,
+                            )
+                        }),
+                    ))
+                },
+            );
             drawer = drawer.child(section);
         }
         if !searching && !hidden.is_empty() {

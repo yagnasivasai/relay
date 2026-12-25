@@ -210,6 +210,19 @@ pub(super) fn run() {
         .as_deref()
         .and_then(|path| read_json(path).ok())
         .unwrap_or_default();
+    let sidebar_smoke_path = workspace_smoke
+        .then(|| std::env::var_os(settings_sidebar_smoke::PATH_ENV).map(PathBuf::from))
+        .flatten();
+    let sidebar_smoke = sidebar_smoke_path.is_some();
+    let settings_sidebar_width_path = if sidebar_smoke {
+        sidebar_smoke_path
+    } else if smoke || workspace_smoke {
+        None
+    } else {
+        preference_path(preferences::SETTINGS_SIDEBAR_PREFERENCE).ok()
+    };
+    let settings_sidebar_width =
+        preferences::load_settings_sidebar_width(settings_sidebar_width_path.as_deref());
     let default_folder_visibility_path = if smoke || workspace_smoke {
         None
     } else {
@@ -437,6 +450,8 @@ pub(super) fn run() {
                     profiles_open: false,
                     connection_drawer_width: None,
                     connection_list_width: px(286.),
+                    settings_sidebar_width,
+                    settings_sidebar_width_path: settings_sidebar_width_path.clone(),
                     connection_search: connection_search.clone(),
                     selected_connection: None,
                     connection_details_open: false,
@@ -523,7 +538,9 @@ pub(super) fn run() {
                     })
                     .detach();
                 });
-                if workspace_smoke {
+                if sidebar_smoke {
+                    settings_sidebar_smoke::run(workspace.clone(), window, cx);
+                } else if workspace_smoke {
                     workspace_smoke::run(workspace.clone(), window);
                 }
                 workspace

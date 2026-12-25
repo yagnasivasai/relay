@@ -55,6 +55,8 @@ pub(crate) struct Workspace {
     pub(crate) profiles_open: bool,
     pub(crate) connection_drawer_width: Option<Pixels>,
     pub(crate) connection_list_width: Pixels,
+    pub(crate) settings_sidebar_width: Pixels,
+    pub(crate) settings_sidebar_width_path: Option<std::path::PathBuf>,
     pub(crate) connection_search: Entity<InputState>,
     pub(crate) selected_connection: Option<(bool, String)>,
     pub(crate) connection_details_open: bool,
@@ -100,6 +102,11 @@ impl Render for Workspace {
                         cx.notify();
                     },
                 ))
+                .on_drop(
+                    cx.listener(|view, drag: &connections::ConnectionDividerDrag, _, _| {
+                        drag.save_width(view);
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                     this.open_default_profile(None, window, cx);
                 }))

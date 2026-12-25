@@ -2,27 +2,52 @@
 
 use crate::*;
 
-const DIVIDER: Pixels = px(6.);
+pub(crate) const DIVIDER: Pixels = px(6.);
 const MIN_LIST: Pixels = px(220.);
 const MIN_EDITOR: Pixels = px(336.);
 
 #[derive(Clone)]
 pub(crate) struct ConnectionDividerDrag {
-    drawer: bool,
+    target: Sidebar,
     width: Pixels,
     min: Pixels,
     max: Pixels,
     pub(crate) start_x: Cell<Pixels>,
 }
 
+#[derive(Clone, Copy)]
+enum Sidebar {
+    ConnectionDrawer,
+    ConnectionList,
+    Settings,
+}
+
 impl ConnectionDividerDrag {
+    pub(crate) fn save_width(&self, workspace: &Workspace) {
+        if !matches!(self.target, Sidebar::Settings)
+            || workspace.settings_sidebar_width == self.width
+        {
+            return;
+        }
+        if let Some(path) = &workspace.settings_sidebar_width_path
+            && let Err(error) =
+                preferences::save_settings_sidebar_width(path, workspace.settings_sidebar_width)
+        {
+            eprintln!("Could not save Settings sidebar width: {error:#}");
+        }
+    }
+
     pub(crate) fn resize(&self, workspace: &mut Workspace, delta: Pixels) {
-        let delta = if self.drawer { -delta } else { delta };
-        let width = (self.width + delta).clamp(self.min, self.max);
-        if self.drawer {
-            workspace.connection_drawer_width = Some(width);
+        let delta = if matches!(self.target, Sidebar::ConnectionDrawer) {
+            -delta
         } else {
-            workspace.connection_list_width = width;
+            delta
+        };
+        let width = (self.width + delta).clamp(self.min, self.max);
+        match self.target {
+            Sidebar::ConnectionDrawer => workspace.connection_drawer_width = Some(width),
+            Sidebar::ConnectionList => workspace.connection_list_width = width,
+            Sidebar::Settings => workspace.settings_sidebar_width = width,
         }
     }
 }
@@ -33,20 +58,17 @@ impl Render for ConnectionDividerDrag {
     }
 }
 
-fn divider(drag: ConnectionDividerDrag, cx: &mut Context<Workspace>) -> impl IntoElement {
+fn divider(drag: ConnectionDividerDrag, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     let ring = cx.theme().ring;
+    let (id, label) = match drag.target {
+        Sidebar::ConnectionDrawer => ("connections-drawer-divider", "Connections panel width"),
+        Sidebar::ConnectionList => ("connections-list-divider", "Connection list width"),
+        Sidebar::Settings => ("settings-sidebar-divider", "Settings sidebar width"),
+    };
     div()
-        .id(if drag.drawer {
-            "connections-drawer-divider"
-        } else {
-            "connections-list-divider"
-        })
+        .id(id)
         .role(Role::Splitter)
-        .aria_label(if drag.drawer {
-            "Connections panel width"
-        } else {
-            "Saved connections width"
-        })
+        .aria_label(label)
         .aria_numeric_value(f64::from(f32::from(drag.width)))
         .aria_min_numeric_value(f64::from(f32::from(drag.min)))
         .aria_max_numeric_value(f64::from(f32::from(drag.max)))
@@ -68,6 +90,7 @@ fn divider(drag: ConnectionDividerDrag, cx: &mut Context<Workspace>) -> impl Int
                     _ => return,
                 };
                 drag.resize(workspace, delta);
+                drag.save_width(workspace);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -76,6 +99,24 @@ fn divider(drag: ConnectionDividerDrag, cx: &mut Context<Workspace>) -> impl Int
             drag.start_x.set(window.mouse_position().x);
             cx.new(|_| drag.clone())
         })
+}
+
+pub(crate) fn settings_sidebar_divider(
+    width: Pixels,
+    min: Pixels,
+    max: Pixels,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement + use<> {
+    divider(
+        ConnectionDividerDrag {
+            target: Sidebar::Settings,
+            width,
+            min,
+            max,
+            start_x: Cell::default(),
+        },
+        cx,
+    )
 }
 
 impl Workspace {
@@ -163,12 +204,7 @@ impl Workspace {
                         .flex_none()
                 })
                 .when(!side_by_side, |list| list.flex_1())
-                .bg(cx.theme().secondary.opacity(0.28))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Saved connections"),
-                );
+                .bg(cx.theme().secondary.opacity(0.28));
             list = list.child(
                 Input::new(&self.connection_search)
                     .small()
@@ -197,7 +233,7 @@ impl Workspace {
             if side_by_side {
                 columns = columns.child(divider(
                     ConnectionDividerDrag {
-                        drawer: false,
+                        target: Sidebar::ConnectionList,
                         width: self.connection_list_width.clamp(MIN_LIST, max_list),
                         min: MIN_LIST,
                         max: max_list,
@@ -436,7 +472,7 @@ impl Workspace {
                     .flex_none()
                     .child(divider(
                         ConnectionDividerDrag {
-                            drawer: true,
+                            target: Sidebar::ConnectionDrawer,
                             width: drawer,
                             min,
                             max,
