@@ -5,10 +5,11 @@ use russh::{
 };
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
+#[cfg(test)]
+use std::net::Ipv4Addr;
 use std::{
     collections::HashMap,
     io::{self, Cursor, Read, Write},
-    net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::Duration,
@@ -27,6 +28,7 @@ pub use command::CommandOutput;
 mod ec2;
 pub use ec2::Ec2InstanceConnect;
 mod forwarding;
+pub use forwarding::SshRemoteForward;
 mod health;
 pub use health::{LinuxHealth, LinuxRates};
 mod known_hosts;
@@ -108,8 +110,7 @@ pub struct RemoteForward {
 struct Handler {
     session_forwarding: Arc<SessionForwarding>,
     trust: HostTrust,
-    // Populated only after the authenticated server confirms each listener.
-    remote: Arc<std::sync::Mutex<HashMap<u16, u16>>>,
+    remote: forwarding::RemoteRoutes,
     cancellation: watch::Receiver<bool>,
     capacity: Arc<Semaphore>,
 }
@@ -195,16 +196,16 @@ impl client::Handler for Handler {
         reply: client::ChannelOpenHandle,
         _: &mut client::Session,
     ) -> Result<()> {
-        let target = u16::try_from(port)
-            .ok()
-            .and_then(|port| self.remote.lock().unwrap().get(&port).copied());
-        if address != "127.0.0.1" || *self.cancellation.borrow() {
+        let target = forwarding::remote_target(&self.remote, address, port);
+        if *self.cancellation.borrow() {
             reply
                 .reject(ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
             return Ok(());
         }
-        let (Some(target), Ok(permit)) = (target, self.capacity.clone().try_acquire_owned()) else {
+        let (Some((host, target, mut tunnel_cancel)), Ok(permit)) =
+            (target, self.capacity.clone().try_acquire_owned())
+        else {
             reply
                 .reject(ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
@@ -214,9 +215,11 @@ impl client::Handler for Handler {
         tokio::spawn(async move {
             let _permit = permit;
             tokio::select! {
+                biased;
                 _ = cancellation.changed() => {}
+                _ = tunnel_cancel.changed() => {}
                 _ = async move {
-                    let Ok(Ok(mut socket)) = timeout(DEADLINE, TcpStream::connect((Ipv4Addr::LOCALHOST, target))).await else {
+                    let Ok(Ok(mut socket)) = timeout(DEADLINE, TcpStream::connect((host.as_str(), target))).await else {
                         reply.reject(ChannelOpenFailure::ConnectFailed).await;
                         return;
                     };
@@ -237,6 +240,7 @@ struct Connection {
     jumps: Vec<SshConnection>,
     peer: Arc<client::Handle<Handler>>,
     cancel: watch::Sender<bool>,
+    remote: forwarding::RemoteRoutes,
 }
 
 impl Drop for Connection {
@@ -492,7 +496,7 @@ impl SshConnection {
             )
         })??;
         let (cancel, cancellation) = watch::channel(false);
-        let remote = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let remote = forwarding::RemoteRoutes::default();
         let capacity = Arc::new(Semaphore::new(64));
         let session_forwarding = SessionForwarding::new(&options)?;
         let mut config = client::Config::default();
@@ -531,28 +535,17 @@ impl SshConnection {
             jumps,
             peer: Arc::new(peer),
             cancel,
+            remote,
         }));
         for forward in options.remote_forwards {
-            ensure!(
-                forward.listen_port > 0 && forward.target_port > 0,
-                "Remote forward ports must be nonzero"
-            );
-            ensure!(
-                !remote.lock().unwrap().contains_key(&forward.listen_port),
-                "Duplicate remote forward port"
-            );
-            timeout(
-                DEADLINE,
-                connection
-                    .0
-                    .peer
-                    .tcpip_forward("127.0.0.1", u32::from(forward.listen_port)),
+            forwarding::request_remote(
+                &connection.0,
+                forward.listen_port,
+                "127.0.0.1".into(),
+                forward.target_port,
+                false,
             )
-            .await??;
-            remote
-                .lock()
-                .unwrap()
-                .insert(forward.listen_port, forward.target_port);
+            .await?;
         }
         for forward in options.local_forwards {
             ensure!(
@@ -605,6 +598,33 @@ impl SshConnection {
 
     pub fn terminal(&self, size: Size, history: u32) -> Result<Session> {
         self.terminal_with_transcript(size, history, None)
+    }
+
+    pub fn start_dynamic_forward(&self, port: u16) -> Result<SshLocalForward> {
+        let task = runtime()?.block_on(forwarding::listen(
+            &self.0,
+            port,
+            forwarding::Target::Socks,
+            Arc::new(Semaphore::new(32)),
+        ))?;
+        Ok(SshLocalForward { task })
+    }
+
+    pub fn start_remote_forward(
+        &self,
+        port: u16,
+        host: String,
+        target_port: u16,
+        exposed: bool,
+    ) -> Result<SshRemoteForward> {
+        runtime()?.block_on(forwarding::request_remote(
+            &self.0,
+            port,
+            host,
+            target_port,
+            exposed,
+        ))?;
+        Ok(SshRemoteForward::new(&self.0, port))
     }
 
     pub fn terminal_with_transcript(

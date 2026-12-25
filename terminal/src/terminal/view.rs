@@ -546,6 +546,31 @@ impl TerminalView {
         }
     }
 
+    pub(crate) fn accepts_library_command(&self) -> bool {
+        !self.disconnected && self.session.is_some() && !self.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    pub(crate) fn insert_library_command(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts_library_command() || !commands::valid_snippet(command) {
+            return;
+        }
+        let text = if self.mode().contains(TermMode::BRACKETED_PASTE) {
+            format!("\x1b[200~{command}\x1b[201~")
+        } else {
+            command.to_owned()
+        };
+        if self.production && commands::risky(command) {
+            self.confirm_input(text, window, cx);
+        } else {
+            self.send(text, cx);
+        }
+    }
+
     fn reset_cursor_blink(&mut self) {
         self.cursor_visible = true;
         self.cursor_timer = None;

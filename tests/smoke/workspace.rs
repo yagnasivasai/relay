@@ -44,6 +44,7 @@ impl TabWaveProbe {
 #[derive(Default)]
 struct KubernetesCompareProbe {
     settings: Cell<Option<Point<Pixels>>>,
+    toolbar_timing: RefCell<Option<String>>,
     grid_rows: RefCell<Vec<Bounds<Pixels>>>,
     grid_columns: RefCell<HashMap<usize, usize>>,
     command_submissions: Cell<usize>,
@@ -83,13 +84,21 @@ pub(super) fn track_kubernetes_grid_row(element: Div, cx: &App, row: usize) -> D
 
 impl Global for KubernetesCompareProbe {}
 
-pub(super) fn track_kubernetes_settings(element: Div, cx: &App) -> Div {
+pub(super) fn track_kubernetes_settings(element: Div, timing: Option<&str>, cx: &App) -> Div {
     if !cx.has_global::<KubernetesCompareProbe>() {
         return element;
     }
-    element.on_children_prepainted(|bounds, _, cx| {
+    let timing = timing.map(str::to_owned);
+    element.on_children_prepainted(move |bounds, _, cx| {
         let probe = cx.global::<KubernetesCompareProbe>();
         probe.settings.set(bounds.last().map(Bounds::center));
+        let timing_next_to_gear = matches!(bounds.as_slice(), [label, gear]
+            if label.size.width > px(0.) && label.right() <= gear.left()
+                && gear.left() - label.right() <= px(16.)
+                && (label.center().y - gear.center().y).abs() <= px(1.));
+        probe
+            .toolbar_timing
+            .replace(timing.clone().filter(|_| timing_next_to_gear));
     })
 }
 
@@ -455,7 +464,7 @@ fn check_kubernetes_compare(workspace: Entity<Workspace>, window: &mut Window, c
         .spawn(cx, async move |cx| {
             match verify_kubernetes_comparison(&workspace, cx).await {
                 Ok(()) => cx.update(|window, cx| {
-                    println!("GPUI Kubernetes checked a 2×2 grid, six side-by-side contexts, resizing, and always-visible output");
+                    println!("GPUI Kubernetes checked a 2×2 grid, six side-by-side contexts, resizing, and output visible by default");
                     check_fast_line(workspace, window, cx);
                 }),
                 Err(error) => cx.update(|_, cx| {
@@ -486,7 +495,12 @@ async fn verify_kubernetes_comparison(
     })?;
     painted(cx).await?;
     cx.update(|_, cx| {
-        let bar = &cx.global::<KubernetesCompareProbe>().run_bar;
+        let probe = cx.global::<KubernetesCompareProbe>();
+        anyhow::ensure!(
+            probe.toolbar_timing.borrow().as_deref() == Some("4 clusters · 0.1s"),
+            "Expected only the run timing and gear together in the Kubernetes toolbar"
+        );
+        let bar = &probe.run_bar;
         anyhow::ensure!(bar.replace(false), "Preset result bar missing");
         let plan = kubernetes::custom_plan("get pods")?;
         workspace.update(cx, |view, cx| {

@@ -90,7 +90,12 @@ impl Workspace {
                                 return;
                             };
                             for (item, rect) in run.rows.iter().zip(bounds.iter()) {
-                                widths.insert(item.context.clone(), rect.size.width);
+                                if !workspace
+                                    .kubernetes_collapsed_contexts
+                                    .contains(&item.context)
+                                {
+                                    widths.insert(item.context.clone(), rect.size.width);
+                                }
                             }
                             drag.initial_width.set(Some(column.size.width));
                             column.size.width

@@ -429,6 +429,7 @@ pub(super) fn run() {
                     kubernetes_custom_presets: kubernetes_custom_presets.clone(),
                     kubernetes_preset_path: kubernetes_preset_path.clone(),
                     kubernetes_run: None,
+                    kubernetes_collapsed_contexts: HashSet::new(),
                     kubernetes_task: None,
                     kubernetes_history: Vec::new(),
                     kubernetes_contexts: None,

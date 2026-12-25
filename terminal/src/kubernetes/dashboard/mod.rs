@@ -80,6 +80,15 @@ impl Render for KubernetesColumnDrag {
 }
 
 impl KubernetesRun {
+    pub(super) fn check_progress(&self) -> (usize, usize) {
+        let finished = self
+            .rows
+            .iter()
+            .map(|row| row.checks.as_ref().map_or(0, Vec::len))
+            .sum();
+        (finished, self.rows.len() * self.plan.check_count())
+    }
+
     pub(crate) fn running(&self) -> bool {
         self.elapsed.is_none()
     }

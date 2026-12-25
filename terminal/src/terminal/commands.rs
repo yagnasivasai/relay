@@ -73,6 +73,71 @@ fn expand(template: &str, value: &str) -> Option<String> {
 struct Snippets(Vec<String>);
 impl Global for Snippets {}
 
+pub(crate) fn saved_snippets(cx: &App) -> &[String] {
+    cx.try_global::<Snippets>()
+        .map_or(&[], |saved| saved.0.as_slice())
+}
+
+pub(crate) fn valid_snippet(command: &str) -> bool {
+    command.len() <= MAX_COMMAND && single_line(command)
+}
+
+pub(crate) fn update_snippets(
+    path: &std::path::Path,
+    command: &str,
+    remove: bool,
+    cx: &mut App,
+) -> gpui_kit::Result<Vec<String>> {
+    let mut saved: Vec<String> = crate::read_json(path)?;
+    saved.retain(|item| item != command);
+    if !remove {
+        saved.insert(0, command.to_owned());
+    }
+    write_snippets(path, &saved)?;
+    cx.set_global(Snippets(saved.clone()));
+    Ok(saved)
+}
+
+pub(crate) fn change_saved_snippet(
+    path: &std::path::Path,
+    original: &str,
+    replacement: Option<&str>,
+) -> gpui_kit::Result<Vec<String>> {
+    let mut saved: Vec<String> = crate::read_json(path)?;
+    let Some(index) = saved.iter().position(|item| item == original) else {
+        anyhow::bail!("This command is no longer saved");
+    };
+    if let Some(replacement) = replacement {
+        anyhow::ensure!(
+            valid_snippet(replacement),
+            "Enter a valid single-line command"
+        );
+        if replacement == original {
+            return Ok(saved);
+        }
+        anyhow::ensure!(
+            !saved.iter().any(|item| item == replacement),
+            "That command is already in My commands"
+        );
+        saved[index] = replacement.to_owned();
+    } else {
+        saved.retain(|item| item != original);
+    }
+    write_snippets(path, &saved)?;
+    Ok(saved)
+}
+
+pub(crate) fn publish_snippets(saved: Vec<String>, cx: &mut App) {
+    cx.set_global(Snippets(saved));
+}
+
+fn write_snippets(path: &std::path::Path, saved: &[String]) -> gpui_kit::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::write_json(path, &saved)
+}
+
 pub(crate) fn load_snippets(cx: &mut App) {
     let saved = crate::preference_path("snippets.json")
         .and_then(|path| crate::read_json(&path))
@@ -190,7 +255,7 @@ fn completion<'a>(
     items
         .filter_map(|item| {
             let literal = item
-                .split_once(VARIABLE)
+                .split_once("{{")
                 .map_or(item.as_str(), |(head, _)| head);
             let suffix = literal.strip_prefix(prefix)?;
             (!suffix.is_empty()
@@ -498,20 +563,9 @@ impl TerminalView {
         let Some(p) = self.commands.path.as_ref() else {
             return;
         };
-        let result = (|| -> gpui_kit::Result<()> {
-            let mut saved: Vec<String> = crate::read_json(p)?;
-            saved.retain(|s| s != command);
-            if !remove {
-                saved.insert(0, command.to_owned());
-            }
-            if let Some(parent) = p.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            crate::write_json(p, &saved)?;
-            cx.set_global(Snippets(saved.clone()));
+        let result = update_snippets(p, command, remove, cx).map(|saved| {
             self.commands.saved = saved;
-            Ok(())
-        })();
+        });
         self.commands.message = Some(match result {
             Ok(()) if remove => {
                 self.commands
@@ -532,8 +586,11 @@ impl TerminalView {
         let value = self.commands.value.as_ref()?;
         let template = editor.read(cx).value().to_string();
         let variable = template.contains(VARIABLE);
+        let named_parameters = template.split(VARIABLE).any(|part| part.contains("{{"));
         let replacement = value.read(cx).value();
-        let command = expand(&template, &replacement);
+        let command = (!named_parameters)
+            .then(|| expand(&template, &replacement))
+            .flatten();
         let warning = self.production && command.as_deref().is_some_and(risky);
         let saved = self.commands.saved.contains(&template);
         let save = template.clone();
@@ -602,7 +659,12 @@ impl TerminalView {
                             ),
                     ),
             )
-            .when(variable, |panel| panel.child(Input::new(value).small()))
+            .when(variable && !named_parameters, |panel| {
+                panel.child(Input::new(value).small())
+            })
+            .when(named_parameters, |panel| {
+                panel.child("Fill in named parameters in Settings → Command library.")
+            })
             .when(warning, |panel| {
                 panel.child(
                     div()

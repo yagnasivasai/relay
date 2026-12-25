@@ -28,6 +28,7 @@ pub(crate) struct Workspace {
     pub(crate) kubernetes_custom_presets: Vec<kubernetes::CustomPreset>,
     pub(crate) kubernetes_preset_path: Option<PathBuf>,
     pub(crate) kubernetes_run: Option<KubernetesRun>,
+    pub(crate) kubernetes_collapsed_contexts: HashSet<String>,
     pub(crate) kubernetes_task: Option<Task<()>>,
     pub(crate) kubernetes_history: Vec<KubernetesRun>,
     pub(crate) kubernetes_contexts: Option<anyhow::Result<Vec<String>>>,

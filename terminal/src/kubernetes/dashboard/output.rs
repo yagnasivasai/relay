@@ -3,6 +3,37 @@
 use crate::*;
 
 impl Workspace {
+    pub(super) fn kubernetes_context_panel_toggle(
+        &self,
+        run: &KubernetesRun,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let context = run.rows[index].context.clone();
+        let collapsed = self.kubernetes_collapsed_contexts.contains(&context);
+        let label = if collapsed {
+            "Expand cluster panel"
+        } else {
+            "Collapse cluster panel"
+        };
+        Button::new(("kube-toggle-context-panel", index))
+            .small()
+            .ghost()
+            .icon(Icon::new(if collapsed {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronLeft
+            }))
+            .accessibility_label(format!("{label} for {context}"))
+            .tooltip(label)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if !view.kubernetes_collapsed_contexts.remove(&context) {
+                    view.kubernetes_collapsed_contexts.insert(context.clone());
+                }
+                cx.notify();
+            }))
+    }
+
     pub(super) fn open_kubernetes_log(run: &KubernetesRun, index: usize) -> Button {
         let path = run.log_path(index);
         Button::new("open-kube-session-log")
@@ -151,7 +182,7 @@ impl Workspace {
                 } else {
                     kubernetes::Status::Ok
                 };
-                let mut summary = div()
+                let summary = div()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -179,7 +210,7 @@ impl Workspace {
                         },
                     )
                 });
-                summary = summary.child(
+                let summary = summary.child(
                     div()
                         .bg(cx.theme().muted)
                         .p_1()

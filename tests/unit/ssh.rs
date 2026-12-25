@@ -96,6 +96,19 @@ struct Fixture {
     channels: HashMap<ChannelId, Channel<server::Msg>>,
     files: Files,
     reverse: std::sync::mpsc::Sender<server::Handle>,
+    managed_remote: Option<std::sync::mpsc::Sender<RemoteEvent>>,
+}
+
+enum RemoteEvent {
+    Started {
+        bind: String,
+        port: u32,
+        server: server::Handle,
+    },
+    Stopped {
+        bind: String,
+        port: u32,
+    },
 }
 
 impl server::Server for Fixture {
@@ -110,6 +123,7 @@ impl server::Server for Fixture {
             channels: HashMap::new(),
             files: self.files.clone(),
             reverse: self.reverse.clone(),
+            managed_remote: self.managed_remote.clone(),
         }
     }
 }
@@ -335,11 +349,35 @@ impl server::Handler for Fixture {
         port: &mut u32,
         session: &mut server::Session,
     ) -> Result<bool> {
+        if let Some(events) = &self.managed_remote {
+            events.send(RemoteEvent::Started {
+                bind: address.into(),
+                port: *port,
+                server: session.handle(),
+            })?;
+            return Ok(true);
+        }
         ensure!(
             (address, *port) == ("127.0.0.1", 22223),
             "Unexpected reverse forward request"
         );
         self.reverse.send(session.handle())?;
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        address: &str,
+        port: u32,
+        _: &mut server::Session,
+    ) -> Result<bool> {
+        let Some(events) = &self.managed_remote else {
+            return Ok(false);
+        };
+        events.send(RemoteEvent::Stopped {
+            bind: address.into(),
+            port,
+        })?;
         Ok(true)
     }
 }
@@ -625,6 +663,7 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
         channels: HashMap::new(),
         files: files.clone(),
         reverse: reverse_tx,
+        managed_remote: None,
     };
     use russh::keys::ssh_key::certificate::{Builder, CertType};
     let ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
@@ -953,7 +992,7 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
             Handler {
                 session_forwarding: SessionForwarding::new(&options(fingerprint.clone()))?,
                 trust: HostTrust::Pin(fingerprint.clone()),
-                remote: Arc::default(),
+                remote: forwarding::RemoteRoutes::default(),
                 cancellation,
                 capacity: Arc::new(Semaphore::new(1)),
             },
@@ -1209,6 +1248,7 @@ fn windows_forwarding_fixture(
     identity: &PrivateKey,
     agent_probe: Option<std::sync::mpsc::Sender<server::Handle>>,
     x11_probe: Option<std::sync::mpsc::Sender<(server::Handle, String)>>,
+    managed_remote: Option<std::sync::mpsc::Sender<RemoteEvent>>,
 ) -> Result<(
     SshOptions,
     tokio::task::JoinHandle<Result<()>>,
@@ -1260,6 +1300,7 @@ fn windows_forwarding_fixture(
         channels: HashMap::new(),
         files: Arc::default(),
         reverse: std::sync::mpsc::channel().0,
+        managed_remote,
     };
     let server = runtime()?.spawn(async move {
         fixture
@@ -1285,7 +1326,8 @@ fn x11_forwarding_crosses_the_windows_ssh_channel() -> Result<()> {
     unsafe { std::env::set_var(FIXTURE_COOKIE_ENV, "08080808080808080808080808080808") };
     let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
     let (probe, received) = std::sync::mpsc::channel();
-    let (mut options, server, _fixture) = windows_forwarding_fixture(&identity, None, Some(probe))?;
+    let (mut options, server, _fixture) =
+        windows_forwarding_fixture(&identity, None, Some(probe), None)?;
     let x = runtime()?.block_on(async { TcpListener::bind(("127.0.0.1", 0)).await })?;
     options.x11 = Some(X11Options {
         port: x.local_addr()?.port(),
@@ -1335,7 +1377,8 @@ fn pageant_authentication_and_forwarding_on_windows() -> Result<()> {
         .context("Set the standalone Pageant fixture path")?;
     let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
     let (probe, received) = std::sync::mpsc::channel();
-    let (mut options, server, _fixture) = windows_forwarding_fixture(&identity, Some(probe), None)?;
+    let (mut options, server, _fixture) =
+        windows_forwarding_fixture(&identity, Some(probe), None, None)?;
     // Don't load the fixture key into an existing user agent.
     let mut pageant = runtime()?.block_on(async {
         if let Ok(mut existing) = AgentClient::connect_pageant().await
@@ -1410,7 +1453,7 @@ fn x11_forwarding_maps_a_window_on_vcxsrv() -> Result<()> {
     let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
     let (probe, received) = std::sync::mpsc::channel();
     let (mut options, ssh_server, fixture) =
-        windows_forwarding_fixture(&identity, None, Some(probe))?;
+        windows_forwarding_fixture(&identity, None, Some(probe), None)?;
     let display = (100..130)
         .find(|display| BlockingListener::bind(("127.0.0.1", 6000 + *display)).is_ok())
         .context("No free temporary X11 display")?;
@@ -1562,4 +1605,192 @@ async fn x11_reply(stream: &mut (impl AsyncReadExt + Unpin)) -> Result<Vec<u8>> 
             return Ok(packet);
         }
     }
+}
+
+#[cfg(windows)]
+fn with_managed_tunnel_fixture(
+    test: impl FnOnce(SshConnection, std::sync::mpsc::Receiver<RemoteEvent>) -> Result<()>,
+) -> Result<()> {
+    let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
+    let (send, events) = std::sync::mpsc::channel();
+    let (options, server, _directory) =
+        windows_forwarding_fixture(&identity, None, None, Some(send))?;
+    let result = SshConnection::connect(options).and_then(|connection| test(connection, events));
+    server.abort();
+    result
+}
+
+#[cfg(windows)]
+fn managed_listener_port() -> Result<u16> {
+    Ok(BlockingListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port())
+}
+
+#[cfg(windows)]
+fn managed_tunnel_stream(port: u16) -> Result<std::net::TcpStream> {
+    let socket = std::net::TcpStream::connect_timeout(
+        &(Ipv4Addr::LOCALHOST, port).into(),
+        Duration::from_secs(3),
+    )?;
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    Ok(socket)
+}
+
+#[cfg(windows)]
+fn assert_managed_echo(socket: &mut std::net::TcpStream) -> Result<()> {
+    socket.write_all(b"ping")?;
+    let mut response = [0; 4];
+    socket.read_exact(&mut response)?;
+    assert_eq!(&response, b"ping");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn assert_managed_listener_stopped(forward: SshLocalForward, port: u16) -> Result<()> {
+    forward.stop();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while forward.is_active() {
+        ensure!(Instant::now() < deadline, "SSH listener did not stop");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(managed_tunnel_stream(port).is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn managed_ssh_tunnel_local_relays_traffic_and_stops() -> Result<()> {
+    with_managed_tunnel_fixture(|connection, _| {
+        let port = managed_listener_port()?;
+        let forward = connection.start_local_forward(port, "fixture.invalid".into(), 1234)?;
+        assert!(forward.is_active());
+        assert_managed_echo(&mut managed_tunnel_stream(port)?)?;
+        assert_managed_listener_stopped(forward, port)
+    })
+}
+
+#[cfg(windows)]
+#[test]
+fn managed_ssh_tunnel_dynamic_socks5_relays_traffic_and_stops() -> Result<()> {
+    with_managed_tunnel_fixture(|connection, _| {
+        let port = managed_listener_port()?;
+        let forward = connection.start_dynamic_forward(port)?;
+        assert!(forward.is_active());
+        let mut socket = managed_tunnel_stream(port)?;
+        socket.write_all(&[5, 1, 0])?;
+        let mut method = [0; 2];
+        socket.read_exact(&mut method)?;
+        assert_eq!(method, [5, 0]);
+        let host = b"fixture.invalid";
+        socket.write_all(&[5, 1, 0, 3, host.len() as u8])?;
+        socket.write_all(host)?;
+        socket.write_all(&1234_u16.to_be_bytes())?;
+        let mut response = [0; 10];
+        socket.read_exact(&mut response)?;
+        assert_eq!(response, [5, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_managed_echo(&mut socket)?;
+        assert_managed_listener_stopped(forward, port)
+    })
+}
+
+#[cfg(windows)]
+fn check_managed_remote_tunnel(exposed: bool, expected_bind: &str) -> Result<()> {
+    with_managed_tunnel_fixture(|connection, events| {
+        // This fixture checks the requested bind address via SSH. Its only real
+        // TCP sockets stay on loopback, including for the server-network mode.
+        let endpoint = runtime()?.block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))?;
+        let local_port = endpoint.local_addr()?.port();
+        let server_port = 22224;
+        let tunnel = connection.start_remote_forward(
+            server_port,
+            "127.0.0.1".into(),
+            local_port,
+            exposed,
+        )?;
+        assert!(tunnel.is_active());
+        let RemoteEvent::Started { bind, port, server } =
+            events.recv_timeout(Duration::from_secs(3))?
+        else {
+            bail!("Expected the server to receive a remote forward request");
+        };
+        assert_eq!(bind, expected_bind);
+        assert_eq!(port, u32::from(server_port));
+        assert!(
+            connection
+                .start_remote_forward(server_port, "127.0.0.1".into(), local_port, exposed)
+                .is_err()
+        );
+
+        runtime()?.block_on(async {
+            timeout(Duration::from_secs(5), async {
+                if !exposed {
+                    assert!(
+                        server
+                            .channel_open_forwarded_tcpip("0.0.0.0", port, "127.0.0.1", 9000)
+                            .await
+                            .is_err()
+                    );
+                }
+                let local = async {
+                    let (mut socket, _) = endpoint.accept().await?;
+                    let mut data = [0; 4];
+                    socket.read_exact(&mut data).await?;
+                    assert_eq!(&data, b"ping");
+                    socket.write_all(b"pong").await?;
+                    Ok::<_, anyhow::Error>(())
+                };
+                let remote = async {
+                    let channel = server
+                        .channel_open_forwarded_tcpip(bind.as_str(), port, "127.0.0.1", 9000)
+                        .await?;
+                    let mut stream = channel.into_stream();
+                    stream.write_all(b"ping").await?;
+                    let mut reply = [0; 4];
+                    stream.read_exact(&mut reply).await?;
+                    assert_eq!(&reply, b"pong");
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::try_join!(local, remote)?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+        })??;
+
+        tunnel.stop()?;
+        let RemoteEvent::Stopped {
+            bind: cancelled,
+            port: cancelled_port,
+        } = events.recv_timeout(Duration::from_secs(3))?
+        else {
+            bail!("Expected the server to receive a cancellation request");
+        };
+        assert_eq!(cancelled, bind);
+        assert_eq!(cancelled_port, port);
+        let rejected = runtime()?.block_on(async {
+            timeout(
+                Duration::from_secs(3),
+                server.channel_open_forwarded_tcpip(bind.as_str(), port, "127.0.0.1", 9000),
+            )
+            .await
+        })?;
+        assert!(
+            rejected.is_err(),
+            "Relay accepted traffic for a stopped remote tunnel"
+        );
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+#[test]
+fn managed_ssh_tunnel_remote_loopback_relays_traffic_and_stops() -> Result<()> {
+    check_managed_remote_tunnel(false, "127.0.0.1")
+}
+
+#[cfg(windows)]
+#[test]
+fn managed_ssh_tunnel_remote_network_relays_traffic_and_stops() -> Result<()> {
+    check_managed_remote_tunnel(true, "0.0.0.0")
 }
