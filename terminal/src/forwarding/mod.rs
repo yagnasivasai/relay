@@ -17,6 +17,8 @@ use windows_sys::Win32::{
     },
 };
 
+mod picker;
+
 const LIMIT: usize = 8;
 
 pub(super) struct Manager {
@@ -30,6 +32,7 @@ pub(super) struct Manager {
     rows: Vec<Row>,
     next_id: usize,
     error: Option<String>,
+    picker: picker::Picker,
 }
 
 struct Row {
@@ -57,20 +60,29 @@ enum Destination {
     Kubernetes(Command),
 }
 
-impl Workspace {
-    pub(crate) fn focus_forward_controls(&self, window: &mut Window, cx: &mut App) {
-        if let Some(manager) = &self.forwards {
-            manager.destination.focus_handle(cx).focus(window, cx);
-        }
+impl Manager {
+    pub(crate) fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.destination.focus_handle(cx)
     }
+}
 
+impl Workspace {
+    /// Opens Port forwards in its own tab, switches to it if it is already open, and closes it
+    /// when it is the tab you are on.
     pub(super) fn toggle_forwards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forwards_open = !self.forwards_open;
-        if self.forwards_open {
-            self.close_active_health(cx);
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, WorkspaceTab::Forwards(_)))
+        {
+            if index == self.active {
+                self.close_tab(index, window, cx);
+            } else {
+                self.select_tab(index, window, cx);
+            }
+            return;
         }
-        self.broadcast_open = false;
-        if self.forwards_open && self.forwards.is_none() {
+        if self.forwards.is_none() {
             let input = |label, window: &mut Window, cx: &mut Context<Self>| {
                 cx.new(|cx| InputState::new(window, cx).placeholder(label))
             };
@@ -85,14 +97,13 @@ impl Workspace {
                 rows: Vec::new(),
                 next_id: 0,
                 error: None,
+                picker: Default::default(),
             });
         }
-        if self.forwards_open {
-            self.focus_forward_controls(window, cx);
-        } else {
-            self.select_tab(self.active, window, cx);
+        if let Some(manager) = &self.forwards {
+            let id = manager.destination.entity_id();
+            self.open_tool_tab(WorkspaceTab::Forwards(id), window, cx);
         }
-        cx.notify();
     }
 
     fn forward_spec(&self, cx: &App) -> anyhow::Result<(u16, String, Destination)> {
@@ -319,6 +330,12 @@ impl Workspace {
                             if let Some(manager) = &mut workspace.forwards {
                                 manager.kubernetes = kube;
                                 manager.error = None;
+                                if kube
+                                    && workspace.kubernetes_contexts.is_none()
+                                    && workspace.kubernetes_load.is_none()
+                                {
+                                    workspace.load_kubernetes_contexts(cx);
+                                }
                                 cx.notify();
                             }
                         }))
@@ -331,16 +348,7 @@ impl Workspace {
                     .gap_2()
                     .items_center()
                     .when(manager.kubernetes, |form| {
-                        form.child(
-                            div().w(px(180.)).child(
-                                Input::new(&manager.context).aria_label("Kubernetes context"),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .w(px(160.))
-                                .child(Input::new(&manager.namespace).aria_label("Namespace")),
-                        )
+                        form.children(self.forward_kubernetes_picker(manager, cx))
                     })
                     .when(!manager.kubernetes, |form| {
                         form.child(

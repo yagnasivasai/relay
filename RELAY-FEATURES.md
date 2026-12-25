@@ -84,7 +84,7 @@ Click **Health** in a connected Linux SSH pane. The status bar shows health metr
 
 ## Port forwarding
 
-Open **Settings → Port forwards**. Choose **SSH tunnel** and select a connected session, then enter a remote host, local port, and destination port. For **Kubernetes**, enter a context and resource such as `service/api`, the namespace if needed, and both ports. Relay uses the configured kubectl and kubeconfig. Click **Start** and wait for **Active** before using the displayed loopback address. Click **Stop** to release the listener, or leave the manager to keep a forward running while you work.
+Open **Settings → Port forwards**. Choose **SSH tunnel** and select a connected session, then enter a remote host, local port, and destination port. For **Kubernetes**, choose a **Context**, **Namespace**, and **Service** using the configured kubectl and kubeconfig. You can also type a resource such as `pod/example` or `service/api`. Enter both ports, click **Start**, and wait for **Active**. To forward another service in the same namespace, choose it from the **Service** menu and use a different local port. Click **Stop** to release a listener.
 
 SSH forwards use the selected connection and stop when that connection ends. Kubernetes forwards stop when their kubectl process exits. Both bind only to `127.0.0.1` and are recreated manually after restarting Relay.
 
@@ -117,7 +117,7 @@ Open **Resources** in the Kubernetes toolbar. Select one or more contexts and ch
 
 ### Follow pod logs across contexts
 
-Check one or more contexts in the Kubernetes sidebar and click **Live logs**. Enter a namespace if needed, then click **Find pods**. Filter by context, pod name, or container and click **Follow** beside each container you want to compare. Up to six streams appear side by side. Click **Stop** to stop one stream and keep its visible output, then **Remove** to free the slot. **Close logs** stops all streams.
+Check one or more contexts in the Kubernetes sidebar and click **Live logs**. Enter a namespace if needed, then click **Find pods**. Filter by context, pod name, or container and choose a container from the **Pods** menu to follow it. Up to six streams appear side by side. Click **Stop** to stop one stream and keep its visible output, then **Remove** to free the slot. **Close logs** stops all streams.
 
 Relay starts with the last 100 lines from each container and retains up to 64 KiB per stream in memory. The log viewer uses read-only `kubectl logs` requests and does not write a separate session transcript.
 

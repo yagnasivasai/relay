@@ -5,13 +5,17 @@ use crate::*;
 pub(crate) enum WorkspaceTab {
     Terminal(Box<TerminalTab>),
     Kubernetes(EntityId),
+    /// SSH broadcast, identified by its command input.
+    Broadcast(EntityId),
+    /// Port forwards, identified by its destination input.
+    Forwards(EntityId),
 }
 
 impl WorkspaceTab {
     pub(crate) fn id(&self) -> EntityId {
         match self {
             Self::Terminal(tab) => tab.dock.entity_id(),
-            Self::Kubernetes(id) => *id,
+            Self::Kubernetes(id) | Self::Broadcast(id) | Self::Forwards(id) => *id,
         }
     }
 
@@ -19,14 +23,21 @@ impl WorkspaceTab {
         match self {
             Self::Terminal(tab) => &tab.profile.name,
             Self::Kubernetes(_) => "Kubernetes",
+            Self::Broadcast(_) => "SSH broadcast",
+            Self::Forwards(_) => "Port forwards",
         }
     }
 
     pub(crate) fn terminal(&self) -> Option<&TerminalTab> {
         match self {
             Self::Terminal(tab) => Some(tab),
-            Self::Kubernetes(_) => None,
+            Self::Kubernetes(_) | Self::Broadcast(_) | Self::Forwards(_) => None,
         }
+    }
+
+    /// Tool tabs hold live state in the workspace and are not saved in a layout.
+    pub(crate) fn is_tool(&self) -> bool {
+        matches!(self, Self::Broadcast(_) | Self::Forwards(_))
     }
 }
 
@@ -170,22 +181,29 @@ impl Workspace {
     }
 
     pub(crate) fn snapshot(&self, cx: &App) -> SavedWorkspace {
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                WorkspaceTab::Terminal(tab) => Some(SavedTab {
+                    profile: tab.profile.id.clone(),
+                    dock: Some(tab.dock.read(cx).dump(cx)),
+                }),
+                WorkspaceTab::Kubernetes(_) => Some(SavedTab {
+                    profile: KUBERNETES_TAB_PROFILE.into(),
+                    dock: None,
+                }),
+                WorkspaceTab::Broadcast(_) | WorkspaceTab::Forwards(_) => None,
+            })
+            .collect();
+        // Tool tabs are skipped, so count only the saved tabs before the active one.
+        let before_active = self.tabs[..self.active.min(self.tabs.len())]
+            .iter()
+            .filter(|tab| !tab.is_tool())
+            .count();
         SavedWorkspace {
-            active: self.active,
-            tabs: self
-                .tabs
-                .iter()
-                .map(|tab| match tab {
-                    WorkspaceTab::Terminal(tab) => SavedTab {
-                        profile: tab.profile.id.clone(),
-                        dock: Some(tab.dock.read(cx).dump(cx)),
-                    },
-                    WorkspaceTab::Kubernetes(_) => SavedTab {
-                        profile: KUBERNETES_TAB_PROFILE.into(),
-                        dock: None,
-                    },
-                })
-                .collect(),
+            active: before_active.min(tabs.len().saturating_sub(1)),
+            tabs,
         }
     }
 
@@ -233,6 +251,7 @@ impl Workspace {
             })));
         }
         self.tabs = tabs;
+        self.tool_returns.clear();
         self.active = saved.active.min(self.tabs.len().saturating_sub(1));
         self.reveal_active_tab();
         self.focus_active(window, cx);
@@ -255,6 +274,13 @@ impl Workspace {
     pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut App) {
         let focus = match self.tabs.get(self.active) {
             Some(WorkspaceTab::Kubernetes(_)) => Some(self.kubernetes_focus.clone()),
+            Some(WorkspaceTab::Broadcast(_)) => {
+                self.broadcast.as_ref().map(|panel| panel.focus_handle(cx))
+            }
+            Some(WorkspaceTab::Forwards(_)) => self
+                .forwards
+                .as_ref()
+                .map(|manager| manager.focus_handle(cx)),
             Some(WorkspaceTab::Terminal(tab)) => tab.last_focus.clone().or_else(|| {
                 terminal_target(tab.dock.read(cx), window, cx, None).map(|(_, _, focus)| focus)
             }),
@@ -315,6 +341,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Adds a broadcast or forwarding tab next to the others and switches to it.
+    pub(crate) fn open_tool_tab(
+        &mut self,
+        tab: WorkspaceTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(current) = self.tabs.get(self.active) {
+            self.tool_returns.insert(tab.id(), current.id());
+        }
+        self.tabs.push(tab);
+        self.new_tab_ripple = appearance::TabAnimation::motion_allowed(cx).then(Instant::now);
+        self.select_tab(self.tabs.len() - 1, window, cx);
+    }
+
     pub(crate) fn move_tab(
         &mut self,
         source: EntityId,
@@ -347,11 +388,29 @@ impl Workspace {
         if matches!(self.tabs[index], WorkspaceTab::Kubernetes(_)) {
             self.kube_logs = None;
         }
+        // Closing a tool tab returns to the tab it was opened from.
+        let closed = self.tabs[index].id();
+        let origin = self.tool_returns.remove(&closed);
+        self.tool_returns.retain(|_, previous| {
+            if *previous != closed {
+                return true;
+            }
+            if let Some(origin) = origin {
+                *previous = origin;
+            }
+            origin.is_some()
+        });
+        let return_to = origin.filter(|_| index == self.active);
         self.tabs.remove(index);
         if self.active > index {
             self.active -= 1;
         }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        if let Some(position) =
+            return_to.and_then(|id| self.tabs.iter().position(|tab| tab.id() == id))
+        {
+            self.active = position;
+        }
         self.reveal_active_tab();
         self.focus_active(window, cx);
         cx.notify();

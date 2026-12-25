@@ -390,9 +390,8 @@ pub(super) fn run() {
                 }
                 let workspace = cx.new(|cx| Workspace {
                     broadcast: None,
-                    broadcast_open: false,
                     forwards: None,
-                    forwards_open: false,
+                    tool_returns: HashMap::new(),
                     kubectl_executable: kubectl_executable.clone(),
                     kubeconfig_files: kubeconfig_files.clone(),
                     kubeconfig: kubeconfig.clone(),

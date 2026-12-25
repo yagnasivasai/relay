@@ -4,9 +4,8 @@ use crate::*;
 
 pub(crate) struct Workspace {
     pub(crate) broadcast: Option<broadcast::Broadcast>,
-    pub(crate) broadcast_open: bool,
     pub(crate) forwards: Option<forwards::Manager>,
-    pub(crate) forwards_open: bool,
+    pub(crate) tool_returns: HashMap<EntityId, EntityId>,
     pub(crate) kubectl_executable: String,
     pub(crate) kubeconfig_files: Vec<String>,
     pub(crate) kubeconfig: Option<String>,
@@ -99,13 +98,7 @@ impl Render for Workspace {
                     if this.profiles_open {
                         return;
                     }
-                    if this.forwards_open {
-                        this.focus_forward_controls(window, cx);
-                    } else if this.broadcast_open {
-                        this.focus_broadcast_controls(window, cx);
-                    } else {
-                        this.focus_active(window, cx);
-                    }
+                    this.focus_active(window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &NextWorkspaceTab, window, cx| {
                     if !this.profiles_open && this.tabs.len() > 1 {
@@ -157,17 +150,14 @@ impl Render for Workspace {
             Some(WorkspaceTab::Kubernetes(_)) => {
                 body = body.child(self.kubernetes_picker(window, cx));
             }
-            None => {}
-        }
-        root = root
-            .relative()
-            .child(if self.forwards_open || self.broadcast_open {
-                let panel = if self.forwards_open {
+            Some(tool @ (WorkspaceTab::Broadcast(_) | WorkspaceTab::Forwards(_))) => {
+                let forwarding = matches!(tool, WorkspaceTab::Forwards(_));
+                let panel = if forwarding {
                     self.render_forwards(cx)
                 } else {
                     self.render_broadcast(window, cx)
                 };
-                crate::ui::fade_in(
+                body = body.child(crate::ui::fade_in(
                     div()
                         .id("workspace-tool")
                         .key_context("WorkspaceTool")
@@ -175,26 +165,25 @@ impl Render for Workspace {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
+                        .min_w_0()
                         .on_action(cx.listener(
                             |workspace, _: &DismissWorkspaceTool, window, cx| {
-                                if workspace.forwards_open {
-                                    workspace.toggle_forwards(window, cx);
-                                } else if workspace.broadcast_open {
-                                    workspace.toggle_broadcast(window, cx);
-                                }
+                                // Esc closes the tool tab and returns to the tab it came from.
+                                workspace.close_tab(workspace.active, window, cx);
                             },
                         ))
                         .child(panel),
-                    if self.forwards_open {
+                    if forwarding {
                         "forwards-enter"
                     } else {
                         "broadcast-enter"
                     },
                     cx,
-                )
-            } else {
-                body.into_any_element()
-            });
+                ));
+            }
+            None => {}
+        }
+        root = root.relative().child(body);
         if self.profiles_open {
             root = root.child(self.profile_modal(cx));
         }
