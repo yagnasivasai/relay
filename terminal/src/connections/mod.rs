@@ -82,6 +82,7 @@ pub(crate) fn load_default_folder_visibility(path: &std::path::Path) -> bool {
 }
 
 mod dialog;
+pub(crate) use dialog::{ConnectionDividerDrag, DIVIDER, settings_sidebar_divider};
 mod rows;
 
 impl Workspace {
@@ -125,9 +126,15 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_connections_visible(cx) && !self.profiles_open {
+            self.profiles_focus.focus(window, cx);
+            return;
+        }
         if !self.profiles_open {
             self.remember_focus(window, cx);
+            self.connection_details_open = false;
         }
+        self.connection_selection_task = None;
         self.profiles_open = !self.profiles_open;
         self.clear_import_notice();
         if self.profiles_open {
@@ -143,7 +150,9 @@ impl Workspace {
                     && !mods.platform
                 {
                     let _ = workspace.update(cx, |workspace, cx| {
-                        if workspace.profiles_open {
+                        if workspace.profiles_open
+                            && workspace.profiles_focus.contains_focused(window, cx)
+                        {
                             workspace.step_profile_focus(mods.shift, window, cx);
                             cx.stop_propagation();
                         }
@@ -197,7 +206,8 @@ impl Workspace {
                     Ok(None) => return,
                     Err(error) => format!("Could not import SSH logins: {error:#}"),
                 };
-                if workspace.profiles_open && workspace.import_generation == generation {
+                if (workspace.profiles_open || workspace.settings_connections_visible(cx))
+                    && workspace.import_generation == generation {
                     workspace.import_notice = Some(message.into());
                     let delay = cx.background_executor().timer(Duration::from_secs(8));
                     workspace._import_notice_timer = Some(cx.spawn(async move |view, cx| {

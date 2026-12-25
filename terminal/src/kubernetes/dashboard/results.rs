@@ -307,8 +307,8 @@ impl Workspace {
             .children(run.rows.chunks(columns).enumerate().map(|(row, contexts)| {
                 workspace_smoke::track_kubernetes_grid_row(div(), cx, row)
                     .flex()
-                    .flex_none()
-                    .h(px(238.))
+                    .flex_1()
+                    .min_h(px(238.))
                     .gap_2()
                     .children(contexts.iter().enumerate().map(|(column, context)| {
                         let expanded = context.compare_output_expanded;

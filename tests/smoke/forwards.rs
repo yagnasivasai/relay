@@ -82,9 +82,8 @@ pub(crate) async fn verify(
         }
         anyhow::ensure!(Instant::now() < deadline, "SSH fixture did not connect");
     };
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         cx.set_global(Probe::default());
-        workspace.update(cx, |view, cx| view.toggle_forwards(window, cx));
     })?;
     for kubernetes in [false, true] {
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
@@ -92,8 +91,8 @@ pub(crate) async fn verify(
             .port();
         cx.update(|window, cx| {
             workspace.update(cx, |view, cx| {
-                let manager = view.forwards.as_mut().unwrap();
-                manager.kubernetes = kubernetes;
+                view.toggle_forwards(kubernetes, window, cx);
+                let manager = view.forward_manager_mut(kubernetes).unwrap();
                 manager.ssh = Some(ssh);
                 for (input, value) in [
                     (&manager.local, port.to_string()),
@@ -128,7 +127,17 @@ pub(crate) async fn verify(
         };
         crate::workspace_smoke::painted(cx).await?;
         click(cx, ButtonKind::Start)?;
-        let id = wait(workspace, cx, false).await?;
+        let id = wait(workspace, cx, kubernetes, false).await?;
+        anyhow::ensure!(
+            cx.update(|window, cx| {
+                let manager = workspace.read(cx).forward_manager(kubernetes).unwrap();
+                manager.local.read(cx).value().is_empty()
+                    && manager.local.focus_handle(cx).is_focused(window)
+                    && manager.remote.read(cx).value() == "8080"
+                    && manager.context.read(cx).value() == "forward-fixture"
+            })?,
+            "Starting a forward did not clear and refocus only the local port"
+        );
         let connect = cx.background_executor().spawn(async move {
             let mut wire = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
             wire.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -141,7 +150,7 @@ pub(crate) async fn verify(
         connect.await?;
         crate::workspace_smoke::painted(cx).await?;
         click(cx, ButtonKind::Stop(id))?;
-        wait(workspace, cx, true).await?;
+        wait(workspace, cx, kubernetes, true).await?;
         anyhow::ensure!(
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(),
             "Stopped listener still accepted connections"
@@ -156,7 +165,15 @@ pub(crate) async fn verify(
     }
     cx.update(|window, cx| {
         workspace.update(cx, |view, cx| {
-            view.toggle_forwards(window, cx);
+            for kube in [true, false] {
+                if let Some(index) = view
+                    .tabs
+                    .iter()
+                    .position(|tab| matches!(tab, WorkspaceTab::Forwards(_, kind) if *kind == kube))
+                {
+                    view.close_tab(index, window, cx);
+                }
+            }
             let active = view.active;
             if active != initial {
                 view.close_tab(active, window, cx);
@@ -204,13 +221,14 @@ fn click(cx: &mut AsyncWindowContext, kind: ButtonKind) -> anyhow::Result<()> {
 async fn wait(
     workspace: &Entity<Workspace>,
     cx: &mut AsyncWindowContext,
+    kubernetes: bool,
     stopped: bool,
 ) -> anyhow::Result<usize> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         crate::workspace_smoke::painted(cx).await?;
         if let Some(id) = cx.update(|_, cx| {
-            let manager = workspace.read(cx).forwards.as_ref().unwrap();
+            let manager = workspace.read(cx).forward_manager(kubernetes).unwrap();
             if let Some(error) = &manager.error {
                 anyhow::bail!("{error}");
             }

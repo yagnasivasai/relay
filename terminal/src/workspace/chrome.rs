@@ -5,47 +5,6 @@ use crate::*;
 #[derive(Clone)]
 struct DraggedTab(EntityId, String);
 
-fn settings_switch(
-    id: &'static str,
-    label: &'static str,
-    checked: impl Fn(&App) -> bool + Copy + 'static,
-    change: impl Fn(bool, &mut App) -> gpui_kit::Result<()> + Copy + 'static,
-) -> PopupMenuItem {
-    let apply = move |enabled, window: &mut Window, cx: &mut App| {
-        if let Err(error) = change(enabled, cx) {
-            crate::ui::toast(
-                window,
-                cx,
-                gpui_component::notification::NotificationType::Error,
-                &format!("Could not change {label}: {error}"),
-            );
-        }
-        cx.refresh_windows();
-    };
-    PopupMenuItem::element(move |_, cx| {
-        div()
-            .flex()
-            .flex_1()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(label)
-            .child(
-                gpui_component::switch::Switch::new(id)
-                    .small()
-                    .tab_stop(false)
-                    .accessibility_label(label)
-                    .checked(checked(cx))
-                    .on_change(move |enabled, window, cx| {
-                        cx.stop_propagation();
-                        apply(*enabled, window, cx);
-                    }),
-            )
-    })
-    .accessibility_label(label)
-    .on_click(move |_, window, cx| apply(!checked(cx), window, cx))
-}
-
 #[derive(Default)]
 pub(crate) struct TabHover {
     target: Option<EntityId>,
@@ -165,9 +124,8 @@ impl Workspace {
         let spacing = cx.theme().spacing_tokens();
         use settings::tab_motion::TabMotionSettings;
 
-        let tab_animation =
-            TabMotionSettings::preview_effect(cx).unwrap_or_else(|| *cx.global::<TabAnimation>());
-        let tab_motion = TabMotionSettings::current(cx);
+        let tab_animation = *cx.global::<TabAnimation>();
+        let tab_motion = *cx.global::<TabMotionSettings>();
         let animate_tab = window.is_window_active() && TabAnimation::motion_allowed(cx);
         let animate_effect =
             window.is_window_active() && !cx.reduce_motion() && tab_animation != TabAnimation::Off;
@@ -450,23 +408,43 @@ impl Workspace {
                         .flex_none()
                         .gap_1()
                         .px_1()
-                        .child(div().relative().child(
-                            button(
-                                "new-tab",
-                                "New tab",
-                                Icon::default().path(appearance::NEW_TAB),
-                            )
-                            .tooltip_with_action("New tab", &NewTab, Some("Workspace"))
-                            .on_click(cx.listener(
-                                |workspace, _, window, cx| {
-                                    workspace.open_default_profile(None, window, cx);
-                                },
-                            )),
-                        ).when_some(ripple, |button, phase| {
-                            button.child(div().absolute().inset_0().flex().items_center().justify_center()
-                                .child(div().size(px(9. + 24. * phase)).flex_none().rounded_full().border_1()
-                                    .border_color(cx.theme().ring.opacity(0.8 * (1. - phase)))))
-                        }))
+                        .child(
+                            div()
+                                .relative()
+                                .child(
+                                    button(
+                                        "new-tab",
+                                        "New tab",
+                                        Icon::default().path(appearance::NEW_TAB),
+                                    )
+                                    .tooltip_with_action("New tab", &NewTab, Some("Workspace"))
+                                    .on_click(cx.listener(
+                                        |workspace, _, window, cx| {
+                                            workspace.open_default_profile(None, window, cx);
+                                        },
+                                    )),
+                                )
+                                .when_some(ripple, |button, phase| {
+                                    button.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .size(px(9. + 24. * phase))
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(
+                                                        cx.theme().ring.opacity(0.8 * (1. - phase)),
+                                                    ),
+                                            ),
+                                    )
+                                }),
+                        )
                         .child(self.quick_launch_menu(cx)),
                 )
                 .child(
@@ -491,220 +469,11 @@ impl Workspace {
                         .gap_1()
                         .px_1()
                         .child(
-                            button("profiles", "Settings", Icon::new(IconName::Settings))
-                                .dropdown_menu({
-                                    let workspace = cx.entity().downgrade();
-                                    move |menu, window, cx| {
-                                        let Some(view) = workspace.upgrade() else { return menu };
-                                        let state = view.read(cx);
-                                        let choices = state.launcher_profiles();
-                                        let selected = state.startup_profile_id.clone();
-                                        let connections = workspace.clone();
-                                        let startup = workspace.clone();
-                                        let menu = menu.item(PopupMenuItem::new("Connections").on_click(
-                                            move |_, window, cx| {
-                                                let _ = connections.update(cx, |workspace, cx| {
-                                                    workspace.toggle_profiles(window, cx)
-                                                });
-                                            },
-                                        ));
-                                        #[cfg(windows)]
-                                        let menu = menu.item(settings_switch(
-                                            "explorer-integration",
-                                            "Open with Relay in File Explorer",
-                                            |_| crate::settings::explorer::enabled().unwrap_or(false),
-                                            |enabled, _| Ok(crate::settings::explorer::set_enabled(enabled)?),
-                                        ));
-                                        menu.item(PopupMenuItem::new("SSH broadcast")
-                                            .on_click({
-                                                let workspace = workspace.clone();
-                                                move |_, window, cx| {
-                                                    let _ = workspace.update(cx, |workspace, cx| workspace.toggle_broadcast(window, cx));
-                                                }
-                                            }))
-                                        .item(PopupMenuItem::new("Port forwards")
-                                            .on_click({
-                                                let workspace = workspace.clone();
-                                                move |_, window, cx| {
-                                                    let _ = workspace.update(cx, |workspace, cx| workspace.toggle_forwards(window, cx));
-                                                }
-                                            }))
-                                        .item(PopupMenuItem::new("Open session logs").on_click({
-                                            let workspace = workspace.clone();
-                                            move |_, _, cx| {
-                                                let result = session_log::directory().and_then(|path| {
-                                                    std::fs::create_dir_all(&path)?;
-                                                    std::process::Command::new("explorer.exe").arg(path).spawn()?;
-                                                    Ok(())
-                                                });
-                                                if let Err(error) = result {
-                                                    let _ = workspace.update(cx, |workspace, cx| {
-                                                        workspace.config_status = Some(format!("Could not open session logs: {error}").into());
-                                                        cx.notify();
-                                                    });
-                                                }
-                                            }
-                                        }))
-                                        .item(settings_switch(
-                                            "record-new-sessions",
-                                            "Record new sessions",
-                                            |_| session_log::enabled().unwrap_or(false),
-                                            |enabled, _| session_log::set_enabled(enabled),
-                                        ))
-                                        .item(settings_switch(
-                                            "reduce-motion",
-                                            "Reduce motion",
-                                            |cx| cx.reduce_motion(),
-                                            |enabled, cx| {
-                                                let directory = storage::directory()?;
-                                                std::fs::create_dir_all(&directory)?;
-                                                write_json(&directory.join(crate::preferences::MOTION_PREFERENCE), &enabled)?;
-                                                cx.set_reduce_motion(enabled);
-                                                Ok(())
-                                            },
-                                        ))
-                                        .item(PopupMenuItem::new("Animation settings…").on_click(|_, window, cx| {
-                                            settings::tab_motion::open(window, cx);
-                                        }))
-                                        .submenu("Terminal theme", window, cx, |mut menu, _, cx| {
-                                            use appearance::TerminalTheme;
-                                            let selected = *cx.global::<TerminalTheme>();
-                                            for theme in TerminalTheme::ALL {
-                                                menu = menu.item(
-                                                    PopupMenuItem::new(theme.label())
-                                                        .checked(theme == selected)
-                                                        .on_click(move |_, _, cx| {
-                                                            let saved = storage::directory()
-                                                                .map_err(Into::into)
-                                                                .and_then(|directory| {
-                                                                    std::fs::create_dir_all(&directory)?;
-                                                                    write_json(&directory.join("terminal-theme.json"), &theme)
-                                                                });
-                                                            if let Err(error) = saved {
-                                                                eprintln!("Could not save terminal theme: {error}");
-                                                            }
-                                                            appearance::apply_theme(theme, cx);
-                                                        }),
-                                                );
-                                            }
-                                            menu
-                                        })
-                                        .submenu("Terminal font", window, cx, |mut menu, _, cx| {
-                                            use terminal_font::{TerminalFont, TerminalTypography};
-                                            let current = TerminalTypography::current(cx);
-                                            for choice in TerminalFont::ALL {
-                                                menu = menu.item(
-                                                    PopupMenuItem::new(choice.family())
-                                                        .checked(choice == current.choice)
-                                                        .on_click(move |_, _, cx| {
-                                                            let result = TerminalTypography::measure(
-                                                                choice, TerminalTypography::current(cx).font_size, cx,
-                                                            )
-                                                                .and_then(|typography| {
-                                                                    let directory = storage::directory()?;
-                                                                    std::fs::create_dir_all(&directory)?;
-                                                                    write_json(&directory.join("terminal-font.json"), &choice)?;
-                                                                    cx.set_global(typography);
-                                                                    Ok(())
-                                                                });
-                                                            if let Err(error) = result {
-                                                                eprintln!("Could not change terminal font: {error}");
-                                                            }
-                                                        }),
-                                                );
-                                            }
-                                            menu
-                                        })
-                                        .submenu("Terminal font size", window, cx, |menu, _, cx| {
-                                            use terminal_font::{
-                                                DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE,
-                                                TerminalTypography, set_font_size,
-                                            };
-                                            let current = TerminalTypography::current(cx).font_size;
-                                            let larger = (current + 1).min(MAX_FONT_SIZE);
-                                            let smaller = (current - 1).max(MIN_FONT_SIZE);
-                                            menu.item(
-                                                PopupMenuItem::new(format!("Increase to {larger} px"))
-                                                    .disabled(larger == current)
-                                                    .on_click(move |_, _, cx| set_font_size(larger, cx)),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new(format!("Decrease to {smaller} px"))
-                                                    .disabled(smaller == current)
-                                                    .on_click(move |_, _, cx| set_font_size(smaller, cx)),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new("Reset to 14 px")
-                                                    .disabled(current == DEFAULT_FONT_SIZE)
-                                                    .on_click(|_, _, cx| set_font_size(DEFAULT_FONT_SIZE, cx)),
-                                            )
-                                        })
-                                        .submenu("Terminal spacing", window, cx, |mut menu, _, cx| {
-                                            let current = terminal_font::TerminalTypography::current(cx).layout;
-                                            for (label, line_spacing) in [("Default line height", 0), ("Airy line height", 4), ("Extra line height", 8)] {
-                                                menu = menu.item(PopupMenuItem::new(label)
-                                                    .checked(line_spacing == current.line_spacing)
-                                                    .on_click(move |_, _, cx| terminal_font::TerminalLayout { line_spacing, ..current }.apply(cx)));
-                                            }
-                                            for (label, padding) in [("Default padding", 0), ("Medium padding", 4), ("Wide padding", 8)] {
-                                                menu = menu.item(PopupMenuItem::new(label)
-                                                    .checked(padding == current.padding)
-                                                    .on_click(move |_, _, cx| terminal_font::TerminalLayout { padding, ..current }.apply(cx)));
-                                            }
-                                            menu
-                                        })
-                                        .submenu(
-                                            "Default profile",
-                                            window,
-                                            cx,
-                                            move |mut menu, _, _| {
-                                                let reset = startup.clone();
-                                                menu = menu
-                                                    .item(
-                                                        PopupMenuItem::new(
-                                                            "Use configured default",
-                                                        )
-                                                        .checked(selected.is_none())
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ = reset.update(
-                                                                cx,
-                                                                |workspace, cx| {
-                                                                    workspace.set_startup_profile(
-                                                                        None, window, cx,
-                                                                    )
-                                                                },
-                                                            );
-                                                        }),
-                                                    )
-                                                    .separator();
-                                                for (_, profile) in &choices {
-                                                    let id = profile.id.clone();
-                                                    let selected = selected.as_deref() == Some(&id);
-                                                    let target = startup.clone();
-                                                    menu = menu.item(
-                                                        PopupMenuItem::new(profile.name.clone())
-                                                            .icon(appearance::profile_icon(&profile.transport))
-                                                            .checked(selected)
-                                                            .on_click(move |_, window, cx| {
-                                                                let _ = target.update(
-                                                                    cx,
-                                                                    |workspace, cx| {
-                                                                        workspace
-                                                                            .set_startup_profile(
-                                                                                Some(id.clone()),
-                                                                                window,
-                                                                                cx,
-                                                                            )
-                                                                    },
-                                                                );
-                                                            }),
-                                                    );
-                                                }
-                                                menu.scrollable(true)
-                                            },
-                                        )
-                                    }
+                            button("profiles", "Settings", Icon::new(IconName::Settings)).on_click(
+                                cx.listener(|workspace, _, window, cx| {
+                                    workspace.open_settings(window, cx)
                                 }),
+                            ),
                         )
                         .child(
                             button(
@@ -715,7 +484,11 @@ impl Workspace {
                             .tooltip_with_action("Split right", &SplitRight, Some("Workspace"))
                             .on_click(cx.listener(
                                 |workspace, _, window, cx| {
-                                    workspace.open_default_profile(Some(Placement::Right), window, cx);
+                                    workspace.open_default_profile(
+                                        Some(Placement::Right),
+                                        window,
+                                        cx,
+                                    );
                                 },
                             )),
                         )
@@ -723,7 +496,11 @@ impl Workspace {
                             button("split-down", "Split down", Icon::new(IconName::PanelBottom))
                                 .tooltip_with_action("Split down", &SplitDown, Some("Workspace"))
                                 .on_click(cx.listener(|workspace, _, window, cx| {
-                                    workspace.open_default_profile(Some(Placement::Bottom), window, cx);
+                                    workspace.open_default_profile(
+                                        Some(Placement::Bottom),
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         ),
                 ),

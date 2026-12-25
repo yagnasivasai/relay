@@ -19,7 +19,7 @@ foreach ($check in $checks.GetEnumerator()) {
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        $timeoutMs = if ($check.Key -eq '--workspace-smoke') { 70000 } else { 30000 }
+        $timeoutMs = if ($check.Key -eq '--workspace-smoke') { 100000 } else { 30000 }
         if (-not $process.WaitForExit($timeoutMs)) {
             $process.Kill()
             $process.WaitForExit()

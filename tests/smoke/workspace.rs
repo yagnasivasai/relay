@@ -1072,17 +1072,27 @@ async fn check_panel_keyboard(
         cx.update(|window, _| terminal_focus.is_focused(window))?,
         "Escape did not return focus from visible terminal output"
     );
-    for forwarding in [true, false] {
+    for forwarding in [Some(false), Some(true), None] {
+        let tab_count = cx.update(|_, cx| workspace.read(cx).tabs.len())?;
         cx.update(|window, cx| {
             workspace.update(cx, |view, cx| {
-                if forwarding {
-                    view.toggle_forwards(window, cx);
+                if let Some(kube) = forwarding {
+                    view.toggle_forwards(kube, window, cx);
                 } else {
                     view.toggle_broadcast(window, cx);
                 }
             })
         })?;
         painted(cx).await?;
+        anyhow::ensure!(
+            cx.update(|_, cx| {
+                let view = workspace.read(cx);
+                view.tabs.len() == tab_count + 1
+                    && view.tabs[view.active].is_tool()
+                    && view.snapshot(cx).tabs.len() == tab_count
+            })?,
+            "Workspace tool did not open as a transient tab"
+        );
         let panel_focus = cx
             .update(|window, cx| window.focused(cx))?
             .ok_or_else(|| anyhow::anyhow!("Workspace tool did not receive focus"))?;
@@ -1100,11 +1110,27 @@ async fn check_panel_keyboard(
         anyhow::ensure!(
             cx.update(|window, cx| {
                 let view = workspace.read(cx);
-                !view.broadcast_open && !view.forwards_open && terminal_focus.is_focused(window)
+                !view.tabs[view.active].is_tool() && terminal_focus.is_focused(window)
             })?,
             "Escape did not close the workspace tool and restore terminal focus"
         );
     }
+    cx.update(|window, cx| {
+        workspace.update(cx, |view, cx| {
+            view.toggle_forwards(false, window, cx);
+            view.toggle_forwards(true, window, cx);
+            anyhow::ensure!(
+                view.tabs
+                    .iter()
+                    .any(|tab| matches!(tab, WorkspaceTab::Forwards(_, false)))
+                    && matches!(view.tabs[view.active], WorkspaceTab::Forwards(_, true)),
+                "The forwarding tools did not open in separate workspace tabs"
+            );
+            view.toggle_forwards(true, window, cx);
+            view.toggle_forwards(false, window, cx);
+            Ok::<_, anyhow::Error>(())
+        })
+    })??;
     println!(
         "GPUI keyboard walkthrough passed for launcher, terminal readout, forwarding and broadcast"
     );

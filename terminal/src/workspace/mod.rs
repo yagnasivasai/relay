@@ -4,9 +4,9 @@ use crate::*;
 
 pub(crate) struct Workspace {
     pub(crate) broadcast: Option<broadcast::Broadcast>,
-    pub(crate) broadcast_open: bool,
     pub(crate) forwards: Option<forwards::Manager>,
-    pub(crate) forwards_open: bool,
+    pub(crate) kube_forwards: Option<forwards::Manager>,
+    pub(crate) tool_returns: HashMap<EntityId, EntityId>,
     pub(crate) kubectl_executable: String,
     pub(crate) kubeconfig_files: Vec<String>,
     pub(crate) kubeconfig: Option<String>,
@@ -53,6 +53,15 @@ pub(crate) struct Workspace {
     pub(crate) _import_notice_timer: Option<Task<()>>,
     pub(crate) logins_writable: bool,
     pub(crate) profiles_open: bool,
+    pub(crate) connection_drawer_width: Option<Pixels>,
+    pub(crate) connection_list_width: Pixels,
+    pub(crate) settings_sidebar_width: Pixels,
+    pub(crate) settings_sidebar_width_path: Option<std::path::PathBuf>,
+    pub(crate) connection_search: Entity<InputState>,
+    pub(crate) selected_connection: Option<(bool, String)>,
+    pub(crate) connection_details_open: bool,
+    pub(crate) connection_selection_task: Option<Task<()>>,
+    pub(crate) hidden_connection_folders_open: bool,
     pub(crate) hide_empty_default_folder: bool,
     pub(crate) default_folder_visibility_path: Option<PathBuf>,
     pub(crate) collapsed_connection_folders: HashSet<String>,
@@ -86,34 +95,35 @@ impl Render for Workspace {
                 .size_full()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
+                .on_drag_move(cx.listener(
+                    |view, event: &DragMoveEvent<connections::ConnectionDividerDrag>, _, cx| {
+                        let drag = event.drag(cx);
+                        drag.resize(view, event.event.position.x - drag.start_x.get());
+                        cx.notify();
+                    },
+                ))
+                .on_drop(
+                    cx.listener(|view, drag: &connections::ConnectionDividerDrag, _, _| {
+                        drag.save_width(view);
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                     this.open_default_profile(None, window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &FocusWorkspaceLauncher, window, cx| {
-                    if !this.profiles_open {
-                        this.remember_focus(window, cx);
-                        this.launcher_focus.focus(window, cx);
-                    }
+                    this.remember_focus(window, cx);
+                    this.launcher_focus.focus(window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &FocusWorkspaceContent, window, cx| {
-                    if this.profiles_open {
-                        return;
-                    }
-                    if this.forwards_open {
-                        this.focus_forward_controls(window, cx);
-                    } else if this.broadcast_open {
-                        this.focus_broadcast_controls(window, cx);
-                    } else {
-                        this.focus_active(window, cx);
-                    }
+                    this.focus_active(window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &NextWorkspaceTab, window, cx| {
-                    if !this.profiles_open && this.tabs.len() > 1 {
+                    if this.tabs.len() > 1 {
                         this.select_tab((this.active + 1) % this.tabs.len(), window, cx);
                     }
                 }))
                 .on_action(cx.listener(|this, _: &PreviousWorkspaceTab, window, cx| {
-                    if !this.profiles_open && this.tabs.len() > 1 {
+                    if this.tabs.len() > 1 {
                         this.select_tab(
                             (this.active + this.tabs.len() - 1) % this.tabs.len(),
                             window,
@@ -148,6 +158,7 @@ impl Render for Workspace {
             .flex()
             .size_full()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .overflow_hidden();
         match self.tabs.get(self.active) {
@@ -157,17 +168,16 @@ impl Render for Workspace {
             Some(WorkspaceTab::Kubernetes(_)) => {
                 body = body.child(self.kubernetes_picker(window, cx));
             }
-            None => {}
-        }
-        root = root
-            .relative()
-            .child(if self.forwards_open || self.broadcast_open {
-                let panel = if self.forwards_open {
-                    self.render_forwards(cx)
-                } else {
-                    self.render_broadcast(window, cx)
+            Some(WorkspaceTab::Settings(tab)) => {
+                body = body.child(self.render_settings(tab, window, cx));
+            }
+            Some(tool @ (WorkspaceTab::Broadcast(_) | WorkspaceTab::Forwards(..))) => {
+                let forwarding = matches!(tool, WorkspaceTab::Forwards(..));
+                let panel = match tool {
+                    WorkspaceTab::Forwards(_, kube) => self.render_forwards(*kube, cx),
+                    _ => self.render_broadcast(window, cx),
                 };
-                crate::ui::fade_in(
+                body = body.child(crate::ui::fade_in(
                     div()
                         .id("workspace-tool")
                         .key_context("WorkspaceTool")
@@ -175,29 +185,36 @@ impl Render for Workspace {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
+                        .min_w_0()
                         .on_action(cx.listener(
                             |workspace, _: &DismissWorkspaceTool, window, cx| {
-                                if workspace.forwards_open {
-                                    workspace.toggle_forwards(window, cx);
-                                } else if workspace.broadcast_open {
-                                    workspace.toggle_broadcast(window, cx);
-                                }
+                                // Esc closes the tool tab and returns to the tab it came from.
+                                workspace.close_tab(workspace.active, window, cx);
                             },
                         ))
                         .child(panel),
-                    if self.forwards_open {
+                    if forwarding {
                         "forwards-enter"
                     } else {
                         "broadcast-enter"
                     },
                     cx,
-                )
-            } else {
-                body.into_any_element()
-            });
-        if self.profiles_open {
-            root = root.child(self.profile_modal(cx));
+                ));
+            }
+            None => {}
         }
+        root = root.relative().child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(body)
+                .when(
+                    self.profiles_open && !self.settings_connections_visible(cx),
+                    |row| row.child(self.connection_drawer(window, cx)),
+                ),
+        );
         root
     }
 }

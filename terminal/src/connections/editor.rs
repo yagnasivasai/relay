@@ -227,6 +227,7 @@ impl Workspace {
             .original_id()
             .and_then(|id| self.saved_logins.folder_for(id))
             .map(str::to_owned);
+        self.connection_selection_task = None;
         self.login_editor = Some(editor);
         self.login_status = None;
         window.on_next_frame(move |window, cx| focus.focus(window, cx));
@@ -274,6 +275,88 @@ impl Workspace {
 }
 
 impl Workspace {
+    fn saved_jump_picker(&self, editor: &LoginEditor, cx: &mut Context<Self>) -> Div {
+        let selected = editor.fields[6].read(cx).value().trim().to_string();
+        let mut logins = vec![(
+            String::new(),
+            String::from("None (direct, or manual jump host below)"),
+        )];
+        for profile in self
+            .saved_logins
+            .profiles
+            .iter()
+            .chain(&self.profiles.profiles)
+        {
+            if let Transport::Ssh(ssh) = &profile.transport
+                && editor.original_id() != Some(profile.id.as_str())
+                && !logins.iter().any(|(id, _)| id == &profile.id)
+            {
+                logins.push((
+                    profile.id.clone(),
+                    format!("{}  ({}@{})", profile.name, ssh.user, ssh.host),
+                ));
+            }
+        }
+        let label = if selected.is_empty() {
+            logins[0].1.clone()
+        } else {
+            selected
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(|id| {
+                    logins
+                        .iter()
+                        .find(|(known, _)| known == id)
+                        .map_or_else(|| format!("Unknown login ({id})"), |(_, name)| name.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(" → ")
+        };
+        let current = selected;
+        let target = cx.entity().downgrade();
+        let fields = (
+            editor.fields[6].clone(),
+            editor.jump_fields.clone(),
+            editor.jump_password.clone(),
+        );
+        div().flex().flex_col().gap_1().child(
+            Button::new("ssh-jump-saved-login")
+                .small()
+                .icon(Icon::new(IconName::ChevronDown))
+                .label(label)
+                .accessibility_label("Jump through a saved login")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (id, name) in &logins {
+                        let (id, target, fields) = (id.clone(), target.clone(), fields.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(id == current)
+                                .on_click(move |_, window, cx| {
+                                    let (ids, manual, password) = &fields;
+                                    ids.update(cx, |field, cx| {
+                                        field.set_value(id.clone(), window, cx)
+                                    });
+                                    if !id.is_empty() {
+                                        // A saved login replaces the manual jump host.
+                                        for (field, value) in manual.iter().zip(["", "", "22"]) {
+                                            field.update(cx, |field, cx| {
+                                                field.set_value(value, window, cx)
+                                            });
+                                        }
+                                        password.update(cx, |field, cx| {
+                                            field.set_value("", window, cx)
+                                        });
+                                    }
+                                    let _ = target.update(cx, |_, cx| cx.notify());
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        )
+    }
+
     pub(super) fn login_form(
         &self,
         editor: &LoginEditor,
@@ -311,6 +394,7 @@ impl Workspace {
                     })),
             );
             if editor.advanced {
+                drawer = drawer.child(self.saved_jump_picker(editor, cx));
                 drawer = drawer
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Jump host (optional)"))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground)
@@ -416,7 +500,7 @@ impl Workspace {
             .gap_2()
             .px_3()
             .py_2()
-            .border_t_1()
+            .border_b_1()
             .border_color(cx.theme().border)
             .when_some(self.login_status.clone(), |footer, message| {
                 footer.child(
@@ -469,7 +553,9 @@ impl Workspace {
                             return;
                         }
                         match editor.save(&mut view.saved_logins, cx) {
-                            Ok(()) => {
+                            Ok(id) => {
+                                view.selected_connection = Some((true, id));
+                                view.connection_details_open = false;
                                 let status = if editor.ec2 || editor.iam {
                                     "EC2 login saved"
                                 } else {

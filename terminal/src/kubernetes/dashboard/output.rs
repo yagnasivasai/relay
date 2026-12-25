@@ -2,6 +2,8 @@
 
 use crate::*;
 
+const MAX_OUTPUT_ROWS: usize = 5000;
+
 impl Workspace {
     pub(super) fn open_kubernetes_log(run: &KubernetesRun, index: usize) -> Button {
         let path = run.log_path(index);
@@ -97,6 +99,8 @@ impl Workspace {
         let expanded = row.output_expanded(compare);
         let mut content = div()
             .id("kube-result-content")
+            .flex()
+            .flex_col()
             .min_h_0()
             .flex_1()
             .overflow_y_scroll();
@@ -222,37 +226,55 @@ impl Workspace {
                             ),
                         );
                     if expanded {
+                        let fill = checks.len() == 1
+                            && pods.is_none()
+                            && run.complete(row)
+                            && !check.output.is_empty();
                         let output = (!check.output.is_empty()).then(|| {
                             window.use_keyed_state(
-                                format!("kube-output-{:?}-{}-{}", run.started, index, check.index),
+                                format!(
+                                    "kube-output-{:?}-{}-{}-{fill}",
+                                    run.started, index, check.index
+                                ),
                                 cx,
                                 |window, cx| {
-                                    TextareaState::new(window, cx)
-                                        .auto_grow(1, 24)
-                                        .soft_wrap(false)
-                                        .default_value(check.output.clone())
+                                    let state = TextareaState::new(window, cx);
+                                    let state = if fill {
+                                        state
+                                    } else {
+                                        state.auto_grow(1, MAX_OUTPUT_ROWS)
+                                    };
+                                    state.soft_wrap(false).default_value(check.output.clone())
                                 },
                             )
                         });
-                        summary = summary.child(
-                            div()
-                                .bg(cx.theme().muted)
-                                .p_1()
-                                .rounded_md()
-                                .text_xs()
-                                .font_family("Cascadia Mono")
-                                .child(div().text_color(muted).child(check.command.clone()))
-                                .children(output.as_ref().map(|output| {
-                                    Textarea::new(output)
-                                        .readonly(true)
-                                        .appearance(false)
-                                        .w_full()
-                                        .min_w_0()
-                                        .font_family("Cascadia Mono")
-                                        .text_xs()
-                                        .aria_label("Kubernetes command output")
-                                })),
-                        );
+                        summary = summary
+                            .when(fill, |summary| summary.flex_1().min_h_0())
+                            .child(
+                                div()
+                                    .bg(cx.theme().muted)
+                                    .p_1()
+                                    .rounded_md()
+                                    .text_xs()
+                                    .font_family("Cascadia Mono")
+                                    .when(fill, |panel| panel.flex().flex_col().flex_1().min_h_0())
+                                    .child(div().text_color(muted).child(check.command.clone()))
+                                    .children(output.as_ref().map(|output| {
+                                        let text = Textarea::new(output)
+                                            .readonly(true)
+                                            .appearance(false)
+                                            .w_full()
+                                            .min_w_0()
+                                            .font_family("Cascadia Mono")
+                                            .text_xs()
+                                            .aria_label("Kubernetes command output");
+                                        if fill {
+                                            div().flex_1().min_h_0().child(text.h_full())
+                                        } else {
+                                            div().child(text)
+                                        }
+                                    })),
+                            );
                     }
                     content = content.child(summary);
                 }

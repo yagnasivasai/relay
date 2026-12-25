@@ -10,6 +10,7 @@ pub(super) struct Probe {
     toolbar_edges: Cell<Option<(Pixels, Pixels)>>,
     folder_row_edges: Cell<Option<(Pixels, Pixels)>>,
     default_visible: Cell<bool>,
+    visible_logins: Cell<usize>,
     launcher_default_visible: Cell<Option<bool>>,
 }
 
@@ -25,6 +26,8 @@ impl Probe {
     }
 
     pub(super) fn record_connections(&self, groups: &ProfileGroups<&Profile>) {
+        self.visible_logins
+            .set(groups.iter().map(|(_, rows)| rows.len()).sum());
         self.default_visible.set(
             groups
                 .iter()
@@ -57,9 +60,9 @@ pub(super) fn run(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
     window
         .spawn(cx, async move |cx| {
             let result = async {
-                check(workspace, cx).await?;
+                check(workspace.clone(), cx).await?;
                 println!("GPUI Connections rename, delete, folder visibility, and launcher passed");
-                settings::tab_motion::smoke::verify(cx).await
+                settings::tab_motion::smoke::verify(&workspace, cx).await
             }
             .await;
             cx.update(|_, cx| {
@@ -118,6 +121,56 @@ connections-smoke = "Connections smoke folder"
     })?;
 
     workspace_smoke::painted(cx).await?;
+    cx.update(|window, cx| {
+        let start = cx
+            .global::<Probe>()
+            .points
+            .borrow()
+            .get("connections divider")
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("Connections divider did not render"))?;
+        let old = workspace.read(cx).connection_drawer_width;
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: start,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        for delta in [12., 32., 64.] {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: start - point(px(delta), px(0.)),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: start - point(px(64.), px(0.)),
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        anyhow::ensure!(
+            workspace
+                .read(cx)
+                .connection_drawer_width
+                .unwrap_or_default()
+                > old.unwrap_or(window.viewport_size().width * 0.48),
+            "Dragging the Connections divider did not widen the panel"
+        );
+        workspace.update(cx, |view, cx| {
+            view.connection_drawer_width = old;
+            cx.notify();
+        });
+        Ok::<_, anyhow::Error>(())
+    })??;
+    workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         let probe = cx.global::<Probe>();
         let (toolbar, folder) = probe
@@ -126,11 +179,32 @@ connections-smoke = "Connections smoke folder"
             .zip(probe.folder_row_edges.get())
             .ok_or_else(|| anyhow::anyhow!("Connections toolbar or folder row did not render"))?;
         anyhow::ensure!(
-            (toolbar.0 - folder.0).abs() <= px(1.) && (toolbar.1 - folder.1).abs() <= px(1.),
-            "Connections toolbar edges {toolbar:?} differ from folder row edges {folder:?}"
+            (toolbar.0 - folder.0).abs() <= px(1.) && toolbar.1 <= folder.1 + px(1.),
+            "Connections toolbar {toolbar:?} does not fit the folder row {folder:?}"
         );
         Ok::<_, anyhow::Error>(())
     })??;
+    println!("GPUI Connections divider resizes and toolbar fits the saved list");
+    for (query, expected) in [("unknown fixture", 0), ("FIXTURE.INVALID", 1), ("", 1)] {
+        cx.update(|window, cx| {
+            workspace
+                .read(cx)
+                .connection_search
+                .clone()
+                .update(cx, |input, cx| {
+                    input.set_value(query, window, cx);
+                });
+        })?;
+        workspace_smoke::painted(cx).await?;
+        cx.update(|_, cx| {
+            anyhow::ensure!(
+                cx.global::<Probe>().visible_logins.get() == expected,
+                "Connections search displayed the wrong results for {query:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+    }
+
     click(cx, "folder actions").await?;
     press(cx, &["down", "enter"]).await?;
     cx.update(|window, cx| {

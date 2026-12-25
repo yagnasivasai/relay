@@ -24,13 +24,13 @@ pub(crate) struct Broadcast {
     notice: Option<&'static str>,
 }
 
-impl Workspace {
-    pub(crate) fn focus_broadcast_controls(&self, window: &mut Window, cx: &mut App) {
-        if let Some(panel) = &self.broadcast {
-            panel.command.focus_handle(cx).focus(window, cx);
-        }
+impl Broadcast {
+    pub(crate) fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.command.focus_handle(cx)
     }
+}
 
+impl Workspace {
     pub(crate) fn ssh_targets(&self, cx: &App) -> Vec<Target> {
         let mut targets = Vec::new();
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -62,12 +62,19 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.broadcast_open = !self.broadcast_open;
-        if self.broadcast_open {
-            self.close_active_health(cx);
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, WorkspaceTab::Broadcast(_)))
+        {
+            if index == self.active {
+                self.close_tab(index, window, cx);
+            } else {
+                self.select_tab(index, window, cx);
+            }
+            return;
         }
-        self.forwards_open = false;
-        if self.broadcast_open {
+        {
             self.broadcast.get_or_insert_with(|| {
                 let command = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("SSH command, then press Enter")
@@ -79,7 +86,13 @@ impl Workspace {
                         InputEvent::PressEnter {
                             secondary: false,
                             shift: false,
-                        } if workspace.broadcast_open => workspace.submit_broadcast(window, cx),
+                        } if matches!(
+                            workspace.tabs.get(workspace.active),
+                            Some(WorkspaceTab::Broadcast(_))
+                        ) =>
+                        {
+                            workspace.submit_broadcast(window, cx)
+                        }
                         InputEvent::Change => cx.notify(),
                         _ => {}
                     },
@@ -94,11 +107,11 @@ impl Workspace {
                     notice: None,
                 }
             });
-            self.focus_broadcast_controls(window, cx);
-        } else {
-            self.select_tab(self.active, window, cx);
         }
-        cx.notify();
+        if let Some(panel) = &self.broadcast {
+            let id = panel.command.entity_id();
+            self.open_tool_tab(WorkspaceTab::Broadcast(id), window, cx);
+        }
     }
 
     fn submit_broadcast(&mut self, window: &mut Window, cx: &mut Context<Self>) {

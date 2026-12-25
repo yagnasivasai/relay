@@ -18,6 +18,8 @@ impl Workspace {
         &self,
         profile: &Profile,
         managed: bool,
+        selected: bool,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let profile = profile.clone();
@@ -27,7 +29,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .rounded_md()
-            .bg(cx.theme().secondary)
+            .when(selected, |row| row.bg(cx.theme().secondary))
             .child(
                 Button::new(SharedString::from(format!("connect-{}", profile.id)))
                     .ghost()
@@ -39,11 +41,54 @@ impl Workspace {
                         appearance::profile_icon(&profile.transport),
                         profile.name.clone(),
                     ))
-                    .tooltip("Open in a new tab")
-                    .on_click(cx.listener(move |workspace, _, window, cx| {
-                        workspace.toggle_profiles(window, cx);
-                        workspace.open_selected_profile(open.clone(), managed, None, window, cx);
-                    })),
+                    .disabled(self.login_editor.is_some())
+                    .on_click(
+                        cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                            workspace.connection_selection_task = None;
+                            if event.click_count() == 2 {
+                                if workspace.profiles_open {
+                                    workspace.toggle_profiles(window, cx);
+                                }
+                                workspace.open_selected_profile(
+                                    open.clone(),
+                                    managed,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                                return;
+                            }
+                            workspace.selected_connection = Some((managed, open.id.clone()));
+                            if narrow && !event.is_keyboard() {
+                                // Keep the row under the pointer for the second click.
+                                let active =
+                                    workspace.tabs.get(workspace.active).map(WorkspaceTab::id);
+                                // SAFETY: GetDoubleClickTime takes no arguments and reads a system setting.
+                                let delay = unsafe {
+                                    windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime(
+                                    )
+                                };
+                                let timer = cx
+                                    .background_executor()
+                                    .timer(Duration::from_millis(u64::from(delay)));
+                                workspace.connection_selection_task =
+                                    Some(cx.spawn(async move |view, cx| {
+                                        timer.await;
+                                        let _ = view.update(cx, |view, cx| {
+                                            if view.tabs.get(view.active).map(WorkspaceTab::id)
+                                                == active
+                                            {
+                                                view.connection_details_open = true;
+                                                cx.notify();
+                                            }
+                                        });
+                                    }));
+                            } else {
+                                workspace.connection_details_open = true;
+                            }
+                            cx.notify();
+                        }),
+                    ),
             );
 
         if let Transport::Ssh(ssh) = &profile.transport {

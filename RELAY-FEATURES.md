@@ -4,12 +4,14 @@ Relay is a native Windows terminal for local shells, remote connections, and Kub
 
 ## Tabs and panes
 
+Use **Search settings** in the Settings tab to find an option by name or keyword. Click a result or press **Enter** to jump to the first match. **Connections** shows saved logins and their editor in the workspace. Drag the divider to resize the saved list or the Connections panel opened beside the terminal. On a narrow panel, the editor takes the place of the list until you save or cancel.
+
 - Click **+** to open the default profile. Use **▼** to browse **Local shells**, your **Default** and custom connection folders, and **Kubernetes**. **Open tabs** lets you switch between tabs, and you can drag tabs to reorder them.
 - Click the pane you want to split, then use **Split right** or **Split down** beside the gear. Use the corresponding submenu under **▼** to choose the new pane’s profile.
 - For a 2×2 grid, split right once. Click the left pane and split down, then click the right pane and split down.
 - Click **×** in the pane’s status bar to close it. Closing the last pane closes its tab. If the session exits or fails to start, use **Reconnect** to open a fresh session with the same profile.
-- Under **Settings > Default profile**, choose the shell or saved connection for new tabs and splits. **Use configured default** switches back to Command Prompt. A saved workspace takes precedence at startup.
-- Open **Settings > Animation settings…** to preview **Fast line**, **Wave**, **Fire**, or **Lightning** and adjust their shared **Size** and **Speed**. **Apply** saves the effect and both slider values together. **Cancel** discards the preview.
+- Under **Settings > Terminal > Default profile**, choose the shell or saved connection for new tabs and splits. **Use configured default** switches back to Command Prompt. A saved workspace takes precedence at startup.
+- Open **Settings > Appearance > Active tab animation** to preview **Fast line**, **Wave**, **Fire**, or **Lightning** and adjust their shared **Size** and **Speed**. **Apply** saves the effect and both slider values together. **Cancel** discards the preview.
 - When tab animations are enabled, opening a tab ripples around **+**, a successful SSH reconnect pulses the tab border, and reordered tabs slide into place. **Off** and **Reduce motion** make tab interactions instant.
 
 ### Save and restore a workspace
@@ -48,8 +50,8 @@ Double-click a word or filename to select it, or drag to select a range. Scroll 
 
 ## Themes, fonts, and colors
 
-- **Settings > Terminal theme** offers Dracula Default, GitHub Dark, Gruvbox Light, Miasma Default, and Tomorrow Default. The chosen theme updates the window bars and panes that use the default palette.
-- **Settings > Terminal font** offers Cascadia Mono, JetBrains Mono, Hack, and Iosevka Fixed. **Terminal font size** changes text size across open panes. The reset size is 14 px. See [bundled font licenses](LICENSE-FONTS).
+- **Settings > Appearance > Theme** offers Dracula Default, GitHub Dark, Gruvbox Light, Miasma Default, and Tomorrow Default. The chosen theme updates the window bars and panes that use the default palette.
+- **Settings > Terminal > Font** offers Cascadia Mono, JetBrains Mono, Hack, and Iosevka Fixed. **Font size** changes text size across open panes. The reset size is 14 px. See [bundled font licenses](LICENSE-FONTS).
 - A profile’s `color_scheme` overrides that pane’s palette. Terminal programs supply ANSI color codes. For example, GNU `ls -l --color=auto` shows file-type colors and permission strings.
 
 ## SSH and EC2 connections
@@ -84,7 +86,7 @@ Click **Health** in a connected Linux SSH pane. The status bar shows health metr
 
 ## Port forwarding
 
-Open **Settings → Port forwards**. Choose **SSH tunnel** and select a connected session, then enter a remote host, local port, and destination port. For **Kubernetes**, enter a context and resource such as `service/api`, the namespace if needed, and both ports. Relay uses the configured kubectl and kubeconfig. Click **Start** and wait for **Active** before using the displayed loopback address. Click **Stop** to release the listener, or leave the manager to keep a forward running while you work.
+Open **Settings → SSH tunnels** and select a connected session, then enter a remote host, local port, and destination port. In **Settings → Kubernetes port forwarding**, choose a **Context**, **Namespace**, and **Service** using the configured kubectl and kubeconfig. You can also type a resource such as `pod/example` or `service/api`. Selecting a service fills its first TCP service port. If it has multiple TCP ports, use **Service ports** to choose one. Enter your local port, click **Start**, and wait for **Active**. To forward another service in the same namespace, choose it from the **Service** menu and use a different local port. Click **Stop** to release a listener.
 
 SSH forwards use the selected connection and stop when that connection ends. Kubernetes forwards stop when their kubectl process exits. Both bind only to `127.0.0.1` and are recreated manually after restarting Relay.
 
@@ -117,13 +119,13 @@ Open **Resources** in the Kubernetes toolbar. Select one or more contexts and ch
 
 ### Follow pod logs across contexts
 
-Check one or more contexts in the Kubernetes sidebar and click **Live logs**. Enter a namespace if needed, then click **Find pods**. Filter by context, pod name, or container and click **Follow** beside each container you want to compare. Up to six streams appear side by side. Click **Stop** to stop one stream and keep its visible output, then **Remove** to free the slot. **Close logs** stops all streams.
+Check one or more contexts in the Kubernetes sidebar and click **Live logs**. Enter a namespace if needed, then click **Find pods**. Filter by context, pod name, or container and choose a container from the **Pods** menu to follow it. Up to six streams appear side by side. Click **Stop** to stop one stream and keep its visible output, then **Remove** to free the slot. **Close logs** stops all streams.
 
 Relay starts with the last 100 lines from each container and retains up to 64 KiB per stream in memory. The log viewer uses read-only `kubectl logs` requests and does not write a separate session transcript.
 
 ## Session transcripts
 
-Use **Settings > Open session logs** to find the `git`, `powershell`, `ssh`, and `kubernetes` folders under `%LOCALAPPDATA%\Relay\session-logs`. These folders are created as new sessions are recorded. Tabs, splits, and reconnects get separate files. Transcripts include echoed commands and visible output, so any sensitive values printed on screen can appear in the file.
+Use **Settings > Session logs > Open session logs** to find the `git`, `powershell`, `ssh`, and `kubernetes` folders under `%LOCALAPPDATA%\Relay\session-logs`. These folders are created as new sessions are recorded. Tabs, splits, and reconnects get separate files. Transcripts include echoed commands and visible output, so any sensitive values printed on screen can appear in the file.
 
 ## Concurrency and measurement
 

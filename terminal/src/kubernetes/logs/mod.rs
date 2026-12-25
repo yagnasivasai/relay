@@ -290,6 +290,25 @@ impl Workspace {
             .take(PICKER_LIMIT + 1)
             .collect();
         let border = cx.theme().border;
+        // Containers for the Pods drop-down. A container that is already followed, or any
+        // container once the stream limit is reached, is shown but cannot be chosen again.
+        let menu_items: Vec<(Pod, String, bool)> = matching
+            .iter()
+            .take(PICKER_LIMIT)
+            .map(|(pod, label)| {
+                let pod = (*pod).clone();
+                let disabled = logs.streams.len() >= MAX_STREAMS
+                    || logs.streams.iter().any(|stream| stream.pod == pod);
+                (pod, label.clone(), disabled)
+            })
+            .collect();
+        let more_pods = matching.len() > PICKER_LIMIT;
+        let pods_label = if more_pods {
+            format!("Pods ({PICKER_LIMIT}+)")
+        } else {
+            format!("Pods ({})", menu_items.len())
+        };
+        let workspace = cx.entity().downgrade();
         div()
             .flex()
             .flex_col()
@@ -330,6 +349,35 @@ impl Workspace {
                         ),
                     )
                     .child(
+                        Button::new("log-pod-menu")
+                            .small()
+                            .icon(Icon::new(IconName::ChevronDown))
+                            .label(pods_label)
+                            .accessibility_label("Choose a container to follow")
+                            .disabled(menu_items.is_empty())
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for (pod, label, disabled) in &menu_items {
+                                    let (pod, workspace) = (pod.clone(), workspace.clone());
+                                    menu = menu.item(
+                                        PopupMenuItem::new(label.clone())
+                                            .disabled(*disabled)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = workspace.update(cx, |view, cx| {
+                                                    view.start_pod_log(pod.clone(), window, cx)
+                                                });
+                                            }),
+                                    );
+                                }
+                                if more_pods {
+                                    menu = menu.item(
+                                        PopupMenuItem::new("Filter to find more pods.")
+                                            .disabled(true),
+                                    );
+                                }
+                                menu.min_w(px(520.)).max_h(px(420.)).scrollable(true)
+                            }),
+                    )
+                    .child(
                         Button::new("close-live-pod-logs")
                             .small()
                             .ghost()
@@ -349,48 +397,6 @@ impl Workspace {
             }))
             .child(
                 div()
-                    .id("log-pod-picker")
-                    .max_h(px(155.))
-                    .overflow_y_scroll()
-                    .when(matching.is_empty(), |list| {
-                        list.child(if targets.is_empty() {
-                            "Select contexts to find pods."
-                        } else if logs.load.is_some() {
-                            "Loading pods..."
-                        } else {
-                            "No matching pods. Check your selection or click Find pods."
-                        })
-                    })
-                    .children(matching.iter().take(PICKER_LIMIT).enumerate().map(
-                        |(index, (pod, label))| {
-                            let pod = (*pod).clone();
-                            let disabled = logs.streams.len() >= MAX_STREAMS
-                                || logs.streams.iter().any(|stream| stream.pod == pod);
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_1()
-                                .px_1()
-                                .child(div().min_w_0().truncate().text_xs().child(label.clone()))
-                                .child(
-                                    Button::new(("follow-pod", index))
-                                        .small()
-                                        .ghost()
-                                        .label("Follow")
-                                        .disabled(disabled)
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.start_pod_log(pod.clone(), window, cx)
-                                        })),
-                                )
-                        },
-                    ))
-                    .when(matching.len() > PICKER_LIMIT, |list| {
-                        list.child(div().text_xs().child("Filter to find more pods."))
-                    }),
-            )
-            .child(
-                div()
                     .id("live-log-columns")
                     .flex()
                     .flex_1()
@@ -398,11 +404,9 @@ impl Workspace {
                     .overflow_hidden()
                     .gap_1()
                     .when(logs.streams.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .text_sm()
-                                .child("Select Follow beside a container to open its log stream."),
-                        )
+                        row.child(div().text_sm().child(
+                            "Choose a container from the Pods menu to follow its log stream.",
+                        ))
                     })
                     .children(logs.streams.iter().map(|stream| {
                         let id = stream.id;

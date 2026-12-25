@@ -8,10 +8,10 @@ impl Workspace {
         mut drawer: Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let workspace = cx.entity().downgrade();
         drawer = drawer.child(
             connections_smoke::track(div(), "add connection", 1, cx)
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_1()
@@ -25,44 +25,7 @@ impl Workspace {
                             workspace.edit_connection_folder(None, window, cx);
                         })),
                 )
-                .child(
-                    Button::new("add-connection")
-                        .small()
-                        .primary()
-                        .icon(Icon::default().path(appearance::NEW_TAB))
-                        .label("Add connection")
-                        .disabled(!self.logins_writable)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (label, ec2) in [("Add SSH login", false), ("Add EC2 login", true)]
-                            {
-                                let target = workspace.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(label)
-                                        .icon(appearance::ssh_icon(ec2))
-                                        .on_click(move |_, window, cx| {
-                                            let _ = target.update(cx, |workspace, cx| {
-                                                let editor = if ec2 {
-                                                    LoginEditor::new_ec2(window, cx)
-                                                } else {
-                                                    LoginEditor::new(None, window, cx)
-                                                };
-                                                workspace.edit_login(editor, window, cx);
-                                            });
-                                        }),
-                                );
-                            }
-                            menu = menu.separator();
-                            let target = workspace.clone();
-                            menu = menu.item(PopupMenuItem::new("Import OpenSSH config").on_click(
-                                move |_, window, cx| {
-                                    let _ = target.update(cx, |workspace, cx| {
-                                        workspace.import_openssh_config(window, cx);
-                                    });
-                                },
-                            ));
-                            menu
-                        }),
-                ),
+                .child(self.add_connection_button("add-connection", cx)),
         );
         if let Some(editor) = &self.connection_folder_input {
             drawer = drawer.child(
@@ -143,11 +106,50 @@ impl Workspace {
         drawer
     }
 
-    pub(super) fn connection_directory(
+    pub(super) fn add_connection_button(
         &self,
-        mut drawer: Stateful<Div>,
+        id: &'static str,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> impl IntoElement + use<> {
+        let workspace = cx.entity().downgrade();
+        Button::new(id)
+            .small()
+            .primary()
+            .icon(Icon::default().path(appearance::NEW_TAB))
+            .label("Add connection")
+            .disabled(!self.logins_writable)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (label, ec2) in [("Add SSH login", false), ("Add EC2 login", true)] {
+                    let target = workspace.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(appearance::ssh_icon(ec2))
+                            .on_click(move |_, window, cx| {
+                                let _ = target.update(cx, |workspace, cx| {
+                                    let editor = if ec2 {
+                                        LoginEditor::new_ec2(window, cx)
+                                    } else {
+                                        LoginEditor::new(None, window, cx)
+                                    };
+                                    workspace.edit_login(editor, window, cx);
+                                });
+                            }),
+                    );
+                }
+                menu = menu.separator();
+                let target = workspace.clone();
+                menu = menu.item(PopupMenuItem::new("Import OpenSSH config").on_click(
+                    move |_, window, cx| {
+                        let _ = target.update(cx, |workspace, cx| {
+                            workspace.import_openssh_config(window, cx);
+                        });
+                    },
+                ));
+                menu
+            })
+    }
+
+    pub(super) fn connection_groups(&self) -> ProfileGroups<&Profile> {
         let connections = self
             .profiles
             .profiles
@@ -160,11 +162,31 @@ impl Workspace {
                     .iter()
                     .map(|profile| (true, profile)),
             );
-        let connections = grouped_profiles(
+        grouped_profiles(
             connections,
             &self.saved_logins,
             self.hide_empty_default_folder,
-        );
+        )
+    }
+
+    pub(super) fn connection_directory(
+        &self,
+        mut drawer: Stateful<Div>,
+        mut connections: ProfileGroups<&Profile>,
+        selected: Option<(bool, &str)>,
+        query: &str,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let searching = !query.is_empty();
+        if searching {
+            for (folder, rows) in &mut connections {
+                if !folder.to_lowercase().contains(query) {
+                    rows.retain(|(_, profile)| connection_matches(profile, query));
+                }
+            }
+            connections.retain(|(_, rows)| !rows.is_empty());
+        }
         if let Some(probe) = cx.try_global::<connections_smoke::Probe>() {
             probe.record_connections(&connections);
         }
@@ -174,7 +196,11 @@ impl Workspace {
                     .py_1()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No saved connections"),
+                    .child(if searching {
+                        "No matching connections"
+                    } else {
+                        "No saved connections"
+                    }),
             );
         }
         let hidden = self
@@ -191,7 +217,7 @@ impl Workspace {
             .filter(|hidden| !connections.iter().any(|(name, _)| name == hidden))
             .collect::<Vec<_>>();
         for (folder, rows) in connections {
-            let collapsed = self.collapsed_connection_folders.contains(&folder);
+            let collapsed = !searching && self.collapsed_connection_folders.contains(&folder);
             let custom = self.saved_logins.folders.contains(&folder);
             let builtin = folder == ProfileFolder::Default.label();
             let toggle = folder.clone();
@@ -284,41 +310,50 @@ impl Workspace {
                         }),
                     )
                 });
-            let section =
+            let section = div().flex().flex_col().gap_1().child(header).when(
+                !collapsed && !rows.is_empty(),
+                |section| {
+                    section.child(div().flex().flex_col().px_2().gap_1().children(
+                        rows.into_iter().map(|(managed, profile)| {
+                            self.connection_row(
+                                profile,
+                                managed,
+                                selected == Some((managed, profile.id.as_str())),
+                                narrow,
+                                cx,
+                            )
+                        }),
+                    ))
+                },
+            );
+            drawer = drawer.child(section);
+        }
+        if !searching && !hidden.is_empty() {
+            drawer = drawer.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(header)
-                    .when(!collapsed, |section| {
+                    .child(
+                        Button::new("hidden-connection-folders")
+                            .ghost()
+                            .small()
+                            .label(format!("Hidden folders ({})", hidden.len()))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.hidden_connection_folders_open =
+                                    !view.hidden_connection_folders_open;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.hidden_connection_folders_open, |section| {
                         section.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .px_2()
-                                .gap_1()
-                                .when(rows.is_empty(), |body| {
-                                    body.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("No saved connections"),
-                                    )
-                                })
-                                .children(rows.into_iter().map(|(managed, profile)| {
-                                    self.connection_row(profile, managed, cx)
-                                })),
+                            div().flex().gap_1().flex_wrap().children(
+                                hidden
+                                    .into_iter()
+                                    .map(|folder| self.connection_folder_eye(&folder, true, cx)),
+                            ),
                         )
-                    });
-            drawer = drawer.child(section);
-        }
-        if !hidden.is_empty() {
-            drawer = drawer.child(
-                div().flex().items_center().gap_1().flex_wrap().children(
-                    hidden
-                        .into_iter()
-                        .map(|folder| self.connection_folder_eye(&folder, true, cx)),
-                ),
+                    }),
             );
         }
         if self.layout_path.is_some() {
@@ -333,4 +368,16 @@ impl Workspace {
         }
         drawer
     }
+}
+
+fn connection_matches(profile: &Profile, query: &str) -> bool {
+    profile.name.to_lowercase().contains(query)
+        || match &profile.transport {
+            Transport::Ssh(ssh) => {
+                ssh.host.to_lowercase().contains(query) || ssh.user.to_lowercase().contains(query)
+            }
+            Transport::Telnet { host, .. } => host.to_lowercase().contains(query),
+            Transport::Serial { port, .. } => port.to_lowercase().contains(query),
+            Transport::Local { .. } => false,
+        }
 }

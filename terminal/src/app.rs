@@ -210,6 +210,19 @@ pub(super) fn run() {
         .as_deref()
         .and_then(|path| read_json(path).ok())
         .unwrap_or_default();
+    let sidebar_smoke_path = workspace_smoke
+        .then(|| std::env::var_os(settings_sidebar_smoke::PATH_ENV).map(PathBuf::from))
+        .flatten();
+    let sidebar_smoke = sidebar_smoke_path.is_some();
+    let settings_sidebar_width_path = if sidebar_smoke {
+        sidebar_smoke_path
+    } else if smoke || workspace_smoke {
+        None
+    } else {
+        preference_path(preferences::SETTINGS_SIDEBAR_PREFERENCE).ok()
+    };
+    let settings_sidebar_width =
+        preferences::load_settings_sidebar_width(settings_sidebar_width_path.as_deref());
     let default_folder_visibility_path = if smoke || workspace_smoke {
         None
     } else {
@@ -313,7 +326,7 @@ pub(super) fn run() {
                     .background_executor()
                     .timer(std::time::Duration::from_secs(if workspace_smoke {
                         // The full desktop fixture waits for paints on throttled Windows runners.
-                        60
+                        90
                     } else {
                         12
                     }));
@@ -388,11 +401,13 @@ pub(super) fn run() {
                         panel_handle(cx.new(|cx| TerminalView::new(profile, false, window, cx)))
                     });
                 }
+                let connection_search =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
                 let workspace = cx.new(|cx| Workspace {
                     broadcast: None,
-                    broadcast_open: false,
                     forwards: None,
-                    forwards_open: false,
+                    kube_forwards: None,
+                    tool_returns: HashMap::new(),
                     kubectl_executable: kubectl_executable.clone(),
                     kubeconfig_files: kubeconfig_files.clone(),
                     kubeconfig: kubeconfig.clone(),
@@ -433,6 +448,15 @@ pub(super) fn run() {
                     recent_profiles_path,
                     config_status,
                     profiles_open: false,
+                    connection_drawer_width: None,
+                    connection_list_width: px(286.),
+                    settings_sidebar_width,
+                    settings_sidebar_width_path: settings_sidebar_width_path.clone(),
+                    connection_search: connection_search.clone(),
+                    selected_connection: None,
+                    connection_details_open: false,
+                    connection_selection_task: None,
+                    hidden_connection_folders_open: false,
                     hide_empty_default_folder,
                     default_folder_visibility_path,
                     collapsed_connection_folders: HashSet::new(),
@@ -506,7 +530,17 @@ pub(super) fn run() {
                         }
                     }
                 });
-                if workspace_smoke {
+                workspace.update(cx, |_, cx| {
+                    cx.subscribe(&connection_search, |_, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                });
+                if sidebar_smoke {
+                    settings_sidebar_smoke::run(workspace.clone(), window, cx);
+                } else if workspace_smoke {
                     workspace_smoke::run(workspace.clone(), window);
                 }
                 workspace

@@ -39,8 +39,6 @@ impl Workspace {
                 self.tabs.get(self.active),
                 Some(WorkspaceTab::Kubernetes(_))
             )
-            || self.broadcast_open
-            || self.forwards_open
             || self.profiles_open
             || self.kube_logs.is_some()
             || self.kubernetes_load.is_some()
