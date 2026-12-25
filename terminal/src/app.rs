@@ -388,6 +388,8 @@ pub(super) fn run() {
                         panel_handle(cx.new(|cx| TerminalView::new(profile, false, window, cx)))
                     });
                 }
+                let connection_search =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
                 let workspace = cx.new(|cx| Workspace {
                     broadcast: None,
                     forwards: None,
@@ -434,6 +436,10 @@ pub(super) fn run() {
                     profiles_open: false,
                     connection_drawer_width: None,
                     connection_list_width: px(286.),
+                    connection_search: connection_search.clone(),
+                    selected_connection: None,
+                    connection_details_open: false,
+                    hidden_connection_folders_open: false,
                     hide_empty_default_folder,
                     default_folder_visibility_path,
                     collapsed_connection_folders: HashSet::new(),
@@ -506,6 +512,14 @@ pub(super) fn run() {
                             workspace.open(profile, Some(Placement::Right), window, cx);
                         }
                     }
+                });
+                workspace.update(cx, |_, cx| {
+                    cx.subscribe(&connection_search, |_, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    })
+                    .detach();
                 });
                 if workspace_smoke {
                     workspace_smoke::run(workspace.clone(), window);

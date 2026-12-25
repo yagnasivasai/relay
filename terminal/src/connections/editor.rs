@@ -552,7 +552,9 @@ impl Workspace {
                             return;
                         }
                         match editor.save(&mut view.saved_logins, cx) {
-                            Ok(()) => {
+                            Ok(id) => {
+                                view.selected_connection = Some((true, id));
+                                view.connection_details_open = false;
                                 let status = if editor.ec2 || editor.iam {
                                     "EC2 login saved"
                                 } else {

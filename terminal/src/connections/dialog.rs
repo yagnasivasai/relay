@@ -130,8 +130,25 @@ impl Workspace {
                     ),
             );
         }
+        let groups = self.connection_groups();
+        let entries = || {
+            groups.iter().flat_map(|(folder, rows)| {
+                rows.iter()
+                    .map(move |&(managed, profile)| (folder.as_str(), managed, profile))
+            })
+        };
+        let explicit = self.selected_connection.as_ref().and_then(|(managed, id)| {
+            entries().find(|(_, candidate, profile)| candidate == managed && profile.id == *id)
+        });
+        let selection = explicit.or_else(|| {
+            entries().find(|(folder, _, _)| !self.collapsed_connection_folders.contains(*folder))
+        });
+        let selected = selection.map(|(_, managed, profile)| (managed, profile.id.as_str()));
+        let details =
+            selection.map(|(folder, managed, profile)| (folder.to_owned(), managed, profile));
+        let narrow_details = self.connection_details_open && explicit.is_some();
         let mut columns = div().flex().flex_1().min_w_0().min_h_0();
-        if side_by_side || editor.is_none() {
+        if side_by_side || (editor.is_none() && !narrow_details) {
             let mut list = div()
                 .id("saved-connections-list")
                 .min_h_0()
@@ -152,13 +169,24 @@ impl Workspace {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Saved connections"),
                 );
+            list = list.child(
+                Input::new(&self.connection_search)
+                    .small()
+                    .aria_label("Search connections"),
+            );
             list = self.connection_management(list, cx);
             if editor.is_none()
                 && let Some(status) = &self.login_status
             {
                 list = list.child(div().text_sm().child(status.clone()));
             }
-            columns = columns.child(self.connection_directory(list, cx));
+            let query = self
+                .connection_search
+                .read(cx)
+                .value()
+                .trim()
+                .to_lowercase();
+            columns = columns.child(self.connection_directory(list, groups, selected, &query, cx));
             if side_by_side {
                 columns = columns.child(divider(
                     ConnectionDividerDrag {
@@ -215,18 +243,172 @@ impl Workspace {
                     .child(actions)
                     .child(form.child(fields)),
             );
-        } else if side_by_side {
-            columns = columns.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .p_5()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Add a connection or choose Edit from a saved connection’s menu."),
-            );
+        } else if side_by_side || narrow_details {
+            columns = columns.child(self.connection_details(details, !side_by_side, cx));
         }
         panel.child(columns)
+    }
+
+    fn connection_details(
+        &self,
+        details: Option<(String, bool, &Profile)>,
+        show_back: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let body = div()
+            .id("connection-details")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4();
+        let Some((folder, managed, profile)) = details else {
+            return body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .h_full()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("Select or add a connection"),
+                    )
+                    .child(self.add_connection_button("add-connection-empty", cx)),
+            );
+        };
+        let open = profile.clone();
+        let edit = profile.clone();
+        let fields = match &profile.transport {
+            Transport::Ssh(ssh) => vec![
+                ("Host", ssh.host.clone()),
+                ("Username", ssh.user.clone()),
+                ("Port", ssh.port.to_string()),
+            ],
+            Transport::Telnet { host, port } => {
+                vec![("Host", host.clone()), ("Port", port.to_string())]
+            }
+            Transport::Serial { port, baud_rate } => {
+                vec![("Port", port.clone()), ("Baud rate", baud_rate.to_string())]
+            }
+            Transport::Local { .. } => Vec::new(),
+        };
+        body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .max_w(px(600.))
+                .when(show_back, |body| {
+                    body.child(
+                        Button::new("back-to-connection-list")
+                            .small()
+                            .ghost()
+                            .label("Back to connections")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.connection_details_open = false;
+                                let focus = view.connection_search.focus_handle(cx);
+                                window.on_next_frame(move |window, cx| focus.focus(window, cx));
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .gap_1()
+                                .child(div().text_sm().text_color(muted).child(folder))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(appearance::profile_icon(&profile.transport))
+                                        .child(
+                                            div().min_w_0().truncate().child(profile.name.clone()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .when(managed, |actions| {
+                                    actions.child(
+                                        Button::new("edit-selected-connection")
+                                            .small()
+                                            .outline()
+                                            .label("Edit")
+                                            .disabled(!self.logins_writable)
+                                            .on_click(cx.listener(move |view, _, window, cx| {
+                                                view.edit_login(
+                                                    LoginEditor::new(
+                                                        Some(edit.clone()),
+                                                        window,
+                                                        cx,
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    Button::new("open-selected-connection")
+                                        .small()
+                                        .primary()
+                                        .label("Connect")
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            if view.profiles_open {
+                                                view.toggle_profiles(window, cx);
+                                            }
+                                            view.open_selected_profile(
+                                                open.clone(),
+                                                managed,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        ),
+                )
+                .child(div().flex().flex_col().children(fields.into_iter().map(
+                    |(label, value)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(border)
+                            .child(
+                                div()
+                                    .w(px(94.))
+                                    .flex_none()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(label),
+                            )
+                            .child(div().min_w_0().flex_1().child(value))
+                    },
+                ))),
+        )
     }
 
     pub(crate) fn connection_drawer(&self, window: &Window, cx: &mut Context<Self>) -> Div {

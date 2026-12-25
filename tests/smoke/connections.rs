@@ -10,6 +10,7 @@ pub(super) struct Probe {
     toolbar_edges: Cell<Option<(Pixels, Pixels)>>,
     folder_row_edges: Cell<Option<(Pixels, Pixels)>>,
     default_visible: Cell<bool>,
+    visible_logins: Cell<usize>,
     launcher_default_visible: Cell<Option<bool>>,
 }
 
@@ -25,6 +26,8 @@ impl Probe {
     }
 
     pub(super) fn record_connections(&self, groups: &ProfileGroups<&Profile>) {
+        self.visible_logins
+            .set(groups.iter().map(|(_, rows)| rows.len()).sum());
         self.default_visible.set(
             groups
                 .iter()
@@ -182,6 +185,26 @@ connections-smoke = "Connections smoke folder"
         Ok::<_, anyhow::Error>(())
     })??;
     println!("GPUI Connections divider resizes and toolbar fits the saved list");
+    for (query, expected) in [("unknown fixture", 0), ("FIXTURE.INVALID", 1), ("", 1)] {
+        cx.update(|window, cx| {
+            workspace
+                .read(cx)
+                .connection_search
+                .clone()
+                .update(cx, |input, cx| {
+                    input.set_value(query, window, cx);
+                });
+        })?;
+        workspace_smoke::painted(cx).await?;
+        cx.update(|_, cx| {
+            anyhow::ensure!(
+                cx.global::<Probe>().visible_logins.get() == expected,
+                "Connections search displayed the wrong results for {query:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+    }
+
     click(cx, "folder actions").await?;
     press(cx, &["down", "enter"]).await?;
     cx.update(|window, cx| {

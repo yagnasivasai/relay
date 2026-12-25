@@ -13,15 +13,19 @@ enum Category {
     Appearance,
     Terminal,
     Connections,
+    Broadcast,
+    Forwards,
     SessionLogs,
     Windows,
 }
 
 impl Category {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Terminal,
         Self::Connections,
+        Self::Broadcast,
+        Self::Forwards,
         Self::SessionLogs,
         Self::Windows,
     ];
@@ -31,6 +35,8 @@ impl Category {
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
             Self::Connections => "Connections",
+            Self::Broadcast => "SSH broadcast",
+            Self::Forwards => "Port forwards",
             Self::SessionLogs => "Session logs",
             Self::Windows => "Windows integration",
         }
@@ -69,9 +75,9 @@ const OPTIONS: &[(Category, &str, &str)] = &[
         "Saved connections",
         "ssh ec2 login add edit jump host folder import",
     ),
-    (Category::Connections, "SSH broadcast", "send command"),
+    (Category::Broadcast, "SSH broadcast", "send command"),
     (
-        Category::Connections,
+        Category::Forwards,
         "Port forwards",
         "tunnel kubernetes service local port",
     ),
@@ -221,6 +227,24 @@ fn choices<T: Clone + PartialEq + 'static>(
 }
 
 impl Workspace {
+    fn select_settings_entry(
+        &mut self,
+        tab: &Entity<SettingsTab>,
+        category: Category,
+        jump: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = tab.read(cx).search.clone();
+        search.update(cx, |input, cx| input.set_value("", window, cx));
+        match category {
+            Category::Broadcast => self.toggle_broadcast(window, cx),
+            Category::Forwards => self.toggle_forwards(window, cx),
+            _ => tab.update(cx, |state, _| state.navigate(category, jump)),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn settings_connections_visible(&self, cx: &App) -> bool {
         matches!(self.tabs.get(self.active), Some(WorkspaceTab::Settings(tab))
             if tab.read(cx).category == Category::Connections && tab.read(cx).search.read(cx).value().trim().is_empty())
@@ -246,7 +270,7 @@ impl Workspace {
             scroll: ScrollHandle::new(),
         });
         let target = tab.downgrade();
-        cx.subscribe_in(&search, window, move |_, search, event, window, cx| {
+        cx.subscribe_in(&search, window, move |view, search, event, window, cx| {
             if let InputEvent::PressEnter {
                 secondary: false,
                 shift: false,
@@ -255,9 +279,9 @@ impl Workspace {
                 let query = search.read(cx).value().trim().to_lowercase();
                 if !query.is_empty()
                     && let Some((category, label)) = matching_options(&query).next()
+                    && let Some(tab) = target.upgrade()
                 {
-                    let _ = target.update(cx, |tab, _| tab.navigate(category, Some(label)));
-                    search.update(cx, |input, cx| input.set_value("", window, cx));
+                    view.select_settings_entry(&tab, category, Some(label), window, cx);
                 }
             }
             cx.notify();
@@ -303,10 +327,9 @@ impl Workspace {
                         .map(|item| (item, item.label().into()))
                         .collect(),
                     move |item, window, cx| {
-                        let search = tab.read(cx).search.clone();
-                        search.update(cx, |input, cx| input.set_value("", window, cx));
-                        tab.update(cx, |state, _| state.navigate(item, None));
-                        let _ = workspace.update(cx, |_, cx| cx.notify());
+                        let _ = workspace.update(cx, |view, cx| {
+                            view.select_settings_entry(&tab, item, None, window, cx);
+                        });
                     },
                 ))
         } else {
@@ -345,11 +368,8 @@ impl Workspace {
                                 .child(item.label()),
                         )
                         .when(item == category, |button| button.bg(cx.theme().secondary))
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            let search = tab.read(cx).search.clone();
-                            search.update(cx, |input, cx| input.set_value("", window, cx));
-                            tab.update(cx, |state, _| state.navigate(item, None));
-                            cx.notify();
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.select_settings_entry(&tab, item, None, window, cx);
                         }))
                 }))
         };
@@ -410,59 +430,27 @@ impl Workspace {
                     ))
             }
             Category::Terminal => self.terminal_settings(tab, cx),
-            Category::Connections => div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .flex_none()
-                        .child(option(
-                            "SSH broadcast",
-                            Button::new("settings-broadcast")
-                                .outline()
-                                .label("SSH broadcast")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.toggle_broadcast(window, cx)
-                                }))
-                                .into_any_element(),
-                            cx,
-                        ))
-                        .child(option(
-                            "Port forwards",
-                            Button::new("settings-forwards")
-                                .outline()
-                                .label("Port forwards")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.toggle_forwards(window, cx)
-                                }))
-                                .into_any_element(),
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .mt_3()
-                        .border_1()
-                        .rounded_md()
-                        .border_color(if tab.read(cx).jump == Some("Saved connections") {
-                            cx.theme().ring
-                        } else {
-                            border
-                        })
-                        .child(self.connection_panel(
-                            window.viewport_size().width - navigation_width - px(34.),
-                            cx,
-                        )),
-                ),
+            Category::Connections => div().flex().flex_col().flex_1().min_h_0().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .border_1()
+                    .rounded_md()
+                    .border_color(if tab.read(cx).jump == Some("Saved connections") {
+                        cx.theme().ring
+                    } else {
+                        border
+                    })
+                    .child(self.connection_panel(
+                        window.viewport_size().width - navigation_width - px(34.),
+                        cx,
+                    )),
+            ),
+            Category::Broadcast | Category::Forwards => {
+                unreachable!("Tools open in workspace tabs")
+            }
             Category::SessionLogs => div()
                 .flex()
                 .flex_col()
@@ -538,17 +526,22 @@ impl Workspace {
                         })
                         .children(results.into_iter().map(|(category, label)| {
                             let tab = tab.clone();
-                            let search = search.clone();
                             Button::new(label)
                                 .ghost()
                                 .w_full()
-                                .label(format!("{} / {label}", category.label()))
-                                .on_click(cx.listener(move |_, _, window, cx| {
-                                    tab.update(cx, |state, _| {
-                                        state.navigate(category, Some(label))
-                                    });
-                                    search.update(cx, |input, cx| input.set_value("", window, cx));
-                                    cx.notify();
+                                .label(if category.label() == label {
+                                    label.to_owned()
+                                } else {
+                                    format!("{} / {label}", category.label())
+                                })
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.select_settings_entry(
+                                        &tab,
+                                        category,
+                                        Some(label),
+                                        window,
+                                        cx,
+                                    );
                                 }))
                         }))
                         .into_any_element()

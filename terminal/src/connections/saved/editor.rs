@@ -318,7 +318,7 @@ impl LoginEditor {
         Ok(profile)
     }
 
-    pub fn save(&self, saved: &mut SavedLogins, cx: &App) -> Result<()> {
+    pub fn save(&self, saved: &mut SavedLogins, cx: &App) -> Result<String> {
         use crate::terminal_core::ssh::SavedPassword;
         use zeroize::Zeroizing;
 
@@ -358,6 +358,7 @@ impl LoginEditor {
             credentials.push((store, jump_secret, previous));
         }
 
+        let id = profile.id.clone();
         let mut written = 0;
         let result = (|| {
             for (store, secret, _) in &credentials {
@@ -376,6 +377,6 @@ impl LoginEditor {
             }
             return Err(error);
         }
-        Ok(())
+        Ok(id)
     }
 }

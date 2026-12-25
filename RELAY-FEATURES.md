@@ -76,7 +76,7 @@ Use a verified fingerprint or a trusted OpenSSH `known_hosts` file when availabl
 
 ### Broadcast a command to SSH sessions
 
-Open the SSH sessions you want to use, then choose **Settings → Connections → SSH broadcast**. Check the sessions you want to target, enter one command, and press **Enter** to send it to the checked sessions. Each selected pane gets a result column with its exit status and selectable output. Scroll horizontally to see more columns.
+Open the SSH sessions you want to use, then choose **Settings → SSH broadcast**. Check the sessions you want to target, enter one command, and press **Enter** to send it to the checked sessions. Each selected pane gets a result column with its exit status and selectable output. Scroll horizontally to see more columns.
 
 Relay runs each command in a separate, non-interactive SSH channel using the remote account's default shell. The command has no access to the pane's current working directory or variables set in its interactive shell. A run can target up to 16 panes, with up to four commands running concurrently. Each command has a 30-second execution timeout and a 32 KiB capture limit per output stream. Results arrive as each command finishes.
 
@@ -86,7 +86,7 @@ Click **Health** in a connected Linux SSH pane. The status bar shows health metr
 
 ## Port forwarding
 
-Open **Settings → Connections → Port forwards**. Choose **SSH tunnel** and select a connected session, then enter a remote host, local port, and destination port. For **Kubernetes**, choose a **Context**, **Namespace**, and **Service** using the configured kubectl and kubeconfig. You can also type a resource such as `pod/example` or `service/api`. Selecting a service fills its first TCP service port. If it has multiple TCP ports, use **Service ports** to choose one. Enter your local port, click **Start**, and wait for **Active**. To forward another service in the same namespace, choose it from the **Service** menu and use a different local port. Click **Stop** to release a listener.
+Open **Settings → Port forwards**. Choose **SSH tunnel** and select a connected session, then enter a remote host, local port, and destination port. For **Kubernetes**, choose a **Context**, **Namespace**, and **Service** using the configured kubectl and kubeconfig. You can also type a resource such as `pod/example` or `service/api`. Selecting a service fills its first TCP service port. If it has multiple TCP ports, use **Service ports** to choose one. Enter your local port, click **Start**, and wait for **Active**. To forward another service in the same namespace, choose it from the **Service** menu and use a different local port. Click **Stop** to release a listener.
 
 SSH forwards use the selected connection and stop when that connection ends. Kubernetes forwards stop when their kubectl process exits. Both bind only to `127.0.0.1` and are recreated manually after restarting Relay.
 

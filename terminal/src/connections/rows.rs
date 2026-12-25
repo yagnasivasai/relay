@@ -18,16 +18,17 @@ impl Workspace {
         &self,
         profile: &Profile,
         managed: bool,
+        selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let profile = profile.clone();
-        let open = profile.clone();
+        let id = profile.id.clone();
         let mut row = connections_smoke::track(div(), "connection actions", 1, cx)
             .flex()
             .items_center()
             .gap_1()
             .rounded_md()
-            .bg(cx.theme().secondary)
+            .when(selected, |row| row.bg(cx.theme().secondary))
             .child(
                 Button::new(SharedString::from(format!("connect-{}", profile.id)))
                     .ghost()
@@ -39,12 +40,11 @@ impl Workspace {
                         appearance::profile_icon(&profile.transport),
                         profile.name.clone(),
                     ))
-                    .tooltip("Open in a new tab")
-                    .on_click(cx.listener(move |workspace, _, window, cx| {
-                        if workspace.profiles_open {
-                            workspace.toggle_profiles(window, cx);
-                        }
-                        workspace.open_selected_profile(open.clone(), managed, None, window, cx);
+                    .disabled(self.login_editor.is_some())
+                    .on_click(cx.listener(move |workspace, _, _, cx| {
+                        workspace.selected_connection = Some((managed, id.clone()));
+                        workspace.connection_details_open = true;
+                        cx.notify();
                     })),
             );
 
