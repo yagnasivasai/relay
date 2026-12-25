@@ -1,4 +1,10 @@
-use super::*;
+use gpui_kit::TaskExt;
+
+use super::{
+    App, AsyncWindowContext, Cell, Div, Entity, Global, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Window, Workspace, point, px,
+    workspace_smoke,
+};
 
 pub(super) const PATH_ENV: &str = "RELAY_SETTINGS_SIDEBAR_SMOKE_PATH";
 const EXPECTED_ENV: &str = "RELAY_SETTINGS_SIDEBAR_SMOKE_EXPECTED";
@@ -104,6 +110,9 @@ async fn check(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
 #[test]
 #[ignore = "requires the built Windows release and an interactive desktop"]
 fn windows_settings_sidebar_width_survives_restart() -> anyhow::Result<()> {
+    use crate::preferences;
+    use std::path::PathBuf;
+
     let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../target/release/relay.exe")
         .canonicalize()?;
