@@ -393,6 +393,7 @@ pub(super) fn run() {
                 let workspace = cx.new(|cx| Workspace {
                     broadcast: None,
                     forwards: None,
+                    kube_forwards: None,
                     tool_returns: HashMap::new(),
                     kubectl_executable: kubectl_executable.clone(),
                     kubeconfig_files: kubeconfig_files.clone(),
@@ -439,6 +440,7 @@ pub(super) fn run() {
                     connection_search: connection_search.clone(),
                     selected_connection: None,
                     connection_details_open: false,
+                    connection_selection_task: None,
                     hidden_connection_folders_open: false,
                     hide_empty_default_folder,
                     default_folder_visibility_path,

@@ -86,7 +86,7 @@ Click **Health** in a connected Linux SSH pane. The status bar shows health metr
 
 ## Port forwarding
 
-Open **Settings → Port forwards**. Choose **SSH tunnel** and select a connected session, then enter a remote host, local port, and destination port. For **Kubernetes**, choose a **Context**, **Namespace**, and **Service** using the configured kubectl and kubeconfig. You can also type a resource such as `pod/example` or `service/api`. Selecting a service fills its first TCP service port. If it has multiple TCP ports, use **Service ports** to choose one. Enter your local port, click **Start**, and wait for **Active**. To forward another service in the same namespace, choose it from the **Service** menu and use a different local port. Click **Stop** to release a listener.
+Open **Settings → SSH tunnels** and select a connected session, then enter a remote host, local port, and destination port. In **Settings → Kubernetes port forwarding**, choose a **Context**, **Namespace**, and **Service** using the configured kubectl and kubeconfig. You can also type a resource such as `pod/example` or `service/api`. Selecting a service fills its first TCP service port. If it has multiple TCP ports, use **Service ports** to choose one. Enter your local port, click **Start**, and wait for **Active**. To forward another service in the same namespace, choose it from the **Service** menu and use a different local port. Click **Stop** to release a listener.
 
 SSH forwards use the selected connection and stop when that connection ends. Kubernetes forwards stop when their kubectl process exits. Both bind only to `127.0.0.1` and are recreated manually after restarting Relay.
 

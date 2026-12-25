@@ -5,6 +5,7 @@ use crate::*;
 pub(crate) struct Workspace {
     pub(crate) broadcast: Option<broadcast::Broadcast>,
     pub(crate) forwards: Option<forwards::Manager>,
+    pub(crate) kube_forwards: Option<forwards::Manager>,
     pub(crate) tool_returns: HashMap<EntityId, EntityId>,
     pub(crate) kubectl_executable: String,
     pub(crate) kubeconfig_files: Vec<String>,
@@ -57,6 +58,7 @@ pub(crate) struct Workspace {
     pub(crate) connection_search: Entity<InputState>,
     pub(crate) selected_connection: Option<(bool, String)>,
     pub(crate) connection_details_open: bool,
+    pub(crate) connection_selection_task: Option<Task<()>>,
     pub(crate) hidden_connection_folders_open: bool,
     pub(crate) hide_empty_default_folder: bool,
     pub(crate) default_folder_visibility_path: Option<PathBuf>,
@@ -162,12 +164,11 @@ impl Render for Workspace {
             Some(WorkspaceTab::Settings(tab)) => {
                 body = body.child(self.render_settings(tab, window, cx));
             }
-            Some(tool @ (WorkspaceTab::Broadcast(_) | WorkspaceTab::Forwards(_))) => {
-                let forwarding = matches!(tool, WorkspaceTab::Forwards(_));
-                let panel = if forwarding {
-                    self.render_forwards(cx)
-                } else {
-                    self.render_broadcast(window, cx)
+            Some(tool @ (WorkspaceTab::Broadcast(_) | WorkspaceTab::Forwards(..))) => {
+                let forwarding = matches!(tool, WorkspaceTab::Forwards(..));
+                let panel = match tool {
+                    WorkspaceTab::Forwards(_, kube) => self.render_forwards(*kube, cx),
+                    _ => self.render_broadcast(window, cx),
                 };
                 body = body.child(crate::ui::fade_in(
                     div()

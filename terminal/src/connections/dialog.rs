@@ -186,7 +186,14 @@ impl Workspace {
                 .value()
                 .trim()
                 .to_lowercase();
-            columns = columns.child(self.connection_directory(list, groups, selected, &query, cx));
+            columns = columns.child(self.connection_directory(
+                list,
+                groups,
+                selected,
+                &query,
+                !side_by_side,
+                cx,
+            ));
             if side_by_side {
                 columns = columns.child(divider(
                     ConnectionDividerDrag {

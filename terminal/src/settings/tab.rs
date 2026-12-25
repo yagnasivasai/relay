@@ -14,18 +14,20 @@ enum Category {
     Terminal,
     Connections,
     Broadcast,
-    Forwards,
+    SshTunnels,
+    KubernetesForwards,
     SessionLogs,
     Windows,
 }
 
 impl Category {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Terminal,
         Self::Connections,
         Self::Broadcast,
-        Self::Forwards,
+        Self::SshTunnels,
+        Self::KubernetesForwards,
         Self::SessionLogs,
         Self::Windows,
     ];
@@ -36,7 +38,8 @@ impl Category {
             Self::Terminal => "Terminal",
             Self::Connections => "Connections",
             Self::Broadcast => "SSH broadcast",
-            Self::Forwards => "Port forwards",
+            Self::SshTunnels => forwards::title(false),
+            Self::KubernetesForwards => forwards::title(true),
             Self::SessionLogs => "Session logs",
             Self::Windows => "Windows integration",
         }
@@ -77,9 +80,14 @@ const OPTIONS: &[(Category, &str, &str)] = &[
     ),
     (Category::Broadcast, "SSH broadcast", "send command"),
     (
-        Category::Forwards,
-        "Port forwards",
-        "tunnel kubernetes service local port",
+        Category::SshTunnels,
+        "SSH tunnels",
+        "port forwards remote host local port",
+    ),
+    (
+        Category::KubernetesForwards,
+        "Kubernetes port forwarding",
+        "port forwards service local port",
     ),
     (
         Category::SessionLogs,
@@ -239,7 +247,8 @@ impl Workspace {
         search.update(cx, |input, cx| input.set_value("", window, cx));
         match category {
             Category::Broadcast => self.toggle_broadcast(window, cx),
-            Category::Forwards => self.toggle_forwards(window, cx),
+            Category::SshTunnels => self.toggle_forwards(false, window, cx),
+            Category::KubernetesForwards => self.toggle_forwards(true, window, cx),
             _ => tab.update(cx, |state, _| state.navigate(category, jump)),
         }
         cx.notify();
@@ -305,8 +314,8 @@ impl Workspace {
         let scroll = state.scroll.clone();
         let option =
             |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
-        let narrow = window.viewport_size().width < px(680.);
-        let navigation_width = if narrow { px(0.) } else { px(216.) };
+        let narrow = window.viewport_size().width < px(720.);
+        let navigation_width = if narrow { px(0.) } else { px(256.) };
         let search_box = || Input::new(&search).small().aria_label("Search settings");
         let border = cx.theme().border;
         let nav = if narrow {
@@ -448,7 +457,7 @@ impl Workspace {
                         cx,
                     )),
             ),
-            Category::Broadcast | Category::Forwards => {
+            Category::Broadcast | Category::SshTunnels | Category::KubernetesForwards => {
                 unreachable!("Tools open in workspace tabs")
             }
             Category::SessionLogs => div()

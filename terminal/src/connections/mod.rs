@@ -134,6 +134,7 @@ impl Workspace {
             self.remember_focus(window, cx);
             self.connection_details_open = false;
         }
+        self.connection_selection_task = None;
         self.profiles_open = !self.profiles_open;
         self.clear_import_notice();
         if self.profiles_open {

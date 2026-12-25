@@ -227,6 +227,7 @@ impl Workspace {
             .original_id()
             .and_then(|id| self.saved_logins.folder_for(id))
             .map(str::to_owned);
+        self.connection_selection_task = None;
         self.login_editor = Some(editor);
         self.login_status = None;
         window.on_next_frame(move |window, cx| focus.focus(window, cx));

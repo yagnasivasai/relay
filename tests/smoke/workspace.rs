@@ -1072,12 +1072,12 @@ async fn check_panel_keyboard(
         cx.update(|window, _| terminal_focus.is_focused(window))?,
         "Escape did not return focus from visible terminal output"
     );
-    for forwarding in [true, false] {
+    for forwarding in [Some(false), Some(true), None] {
         let tab_count = cx.update(|_, cx| workspace.read(cx).tabs.len())?;
         cx.update(|window, cx| {
             workspace.update(cx, |view, cx| {
-                if forwarding {
-                    view.toggle_forwards(window, cx);
+                if let Some(kube) = forwarding {
+                    view.toggle_forwards(kube, window, cx);
                 } else {
                     view.toggle_broadcast(window, cx);
                 }
@@ -1115,6 +1115,22 @@ async fn check_panel_keyboard(
             "Escape did not close the workspace tool and restore terminal focus"
         );
     }
+    cx.update(|window, cx| {
+        workspace.update(cx, |view, cx| {
+            view.toggle_forwards(false, window, cx);
+            view.toggle_forwards(true, window, cx);
+            anyhow::ensure!(
+                view.tabs
+                    .iter()
+                    .any(|tab| matches!(tab, WorkspaceTab::Forwards(_, false)))
+                    && matches!(view.tabs[view.active], WorkspaceTab::Forwards(_, true)),
+                "The forwarding tools did not open in separate workspace tabs"
+            );
+            view.toggle_forwards(true, window, cx);
+            view.toggle_forwards(false, window, cx);
+            Ok::<_, anyhow::Error>(())
+        })
+    })??;
     println!(
         "GPUI keyboard walkthrough passed for launcher, terminal readout, forwarding and broadcast"
     );

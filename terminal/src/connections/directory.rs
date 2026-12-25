@@ -175,6 +175,7 @@ impl Workspace {
         mut connections: ProfileGroups<&Profile>,
         selected: Option<(bool, &str)>,
         query: &str,
+        narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let searching = !query.is_empty();
@@ -335,6 +336,7 @@ impl Workspace {
                                         profile,
                                         managed,
                                         selected == Some((managed, profile.id.as_str())),
+                                        narrow,
                                         cx,
                                     )
                                 })),

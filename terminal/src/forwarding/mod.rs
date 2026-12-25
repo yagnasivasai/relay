@@ -67,14 +67,43 @@ impl Manager {
     }
 }
 
+pub(super) fn title(kube: bool) -> &'static str {
+    if kube {
+        "Kubernetes port forwarding"
+    } else {
+        "SSH tunnels"
+    }
+}
+
 impl Workspace {
+    pub(super) fn forward_manager(&self, kube: bool) -> Option<&Manager> {
+        if kube {
+            self.kube_forwards.as_ref()
+        } else {
+            self.forwards.as_ref()
+        }
+    }
+
+    fn forward_manager_mut(&mut self, kube: bool) -> Option<&mut Manager> {
+        if kube {
+            self.kube_forwards.as_mut()
+        } else {
+            self.forwards.as_mut()
+        }
+    }
+
     /// Opens Port forwards in its own tab, switches to it if it is already open, and closes it
     /// when it is the tab you are on.
-    pub(super) fn toggle_forwards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_forwards(
+        &mut self,
+        kube: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(index) = self
             .tabs
             .iter()
-            .position(|tab| matches!(tab, WorkspaceTab::Forwards(_)))
+            .position(|tab| matches!(tab, WorkspaceTab::Forwards(_, kind) if *kind == kube))
         {
             if index == self.active {
                 self.close_tab(index, window, cx);
@@ -83,12 +112,20 @@ impl Workspace {
             }
             return;
         }
-        if self.forwards.is_none() {
+        if kube && self.kubernetes_contexts.is_none() && self.kubernetes_load.is_none() {
+            self.load_kubernetes_contexts(cx);
+        }
+        let slot = if kube {
+            &mut self.kube_forwards
+        } else {
+            &mut self.forwards
+        };
+        if slot.is_none() {
             let input = |label, window: &mut Window, cx: &mut Context<Self>| {
                 cx.new(|cx| InputState::new(window, cx).placeholder(label))
             };
-            self.forwards = Some(Manager {
-                kubernetes: false,
+            *slot = Some(Manager {
+                kubernetes: kube,
                 ssh: None,
                 context: input("Kubernetes context", window, cx),
                 namespace: input("Namespace (default)", window, cx),
@@ -101,16 +138,15 @@ impl Workspace {
                 picker: Default::default(),
             });
         }
-        if let Some(manager) = &self.forwards {
+        if let Some(manager) = slot {
             let id = manager.destination.entity_id();
-            self.open_tool_tab(WorkspaceTab::Forwards(id), window, cx);
+            self.open_tool_tab(WorkspaceTab::Forwards(id, kube), window, cx);
         }
     }
 
-    fn forward_spec(&self, cx: &App) -> anyhow::Result<(u16, String, Destination)> {
+    fn forward_spec(&self, kube: bool, cx: &App) -> anyhow::Result<(u16, String, Destination)> {
         let manager = self
-            .forwards
-            .as_ref()
+            .forward_manager(kube)
             .context("Open the forwarding manager")?;
         let local = parse_port(&manager.local.read(cx).value()).context("Local port")?;
         let port = parse_port(&manager.remote.read(cx).value()).context("Destination port")?;
@@ -160,9 +196,26 @@ impl Workspace {
         }
     }
 
-    fn start_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = self.forward_spec(cx);
-        let Some(manager) = &mut self.forwards else {
+    fn start_forward(&mut self, kube: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = self
+            .forward_spec(kube, cx)
+            .and_then(|(port, title, destination)| {
+                let active = [self.forwards.as_ref(), self.kube_forwards.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|manager| &manager.rows)
+                    .filter(|row| row.stop.is_some());
+                anyhow::ensure!(
+                    !active.clone().any(|row| row.port == port),
+                    "Local port {port} is already managed by Relay"
+                );
+                anyhow::ensure!(
+                    active.count() < LIMIT,
+                    "Stop a forward before starting another (limit {LIMIT})"
+                );
+                Ok((port, title, destination))
+            });
+        let Some(manager) = self.forward_manager_mut(kube) else {
             return;
         };
         let (port, title, destination) = match spec {
@@ -173,22 +226,6 @@ impl Workspace {
                 return;
             }
         };
-        if manager
-            .rows
-            .iter()
-            .any(|r| r.port == port && r.stop.is_some())
-        {
-            manager.error = Some(format!("Local port {port} is already managed by Relay"));
-            cx.notify();
-            return;
-        }
-        if manager.rows.iter().filter(|row| row.stop.is_some()).count() >= LIMIT {
-            manager.error = Some(format!(
-                "Stop a forward before starting another (limit {LIMIT})"
-            ));
-            cx.notify();
-            return;
-        }
         if manager.rows.len() >= 32
             && let Some(position) = manager.rows.iter().position(|row| row.stop.is_none())
         {
@@ -239,9 +276,9 @@ impl Workspace {
                         workspace.update(cx, |view, cx| {
                             let visible = matches!(
                                 view.tabs.get(view.active),
-                                Some(WorkspaceTab::Forwards(_))
+                                Some(WorkspaceTab::Forwards(_, kind)) if *kind == kube
                             );
-                            if let Some(manager) = &mut view.forwards
+                            if let Some(manager) = view.forward_manager_mut(kube)
                                 && let Some(row) = manager.rows.iter_mut().find(|row| row.id == id)
                             {
                                 if matches!(status, Status::Stopped | Status::Failed(_)) {
@@ -294,10 +331,9 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn render_forwards(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_forwards(&self, kube: bool, cx: &mut Context<Self>) -> AnyElement {
         let manager = self
-            .forwards
-            .as_ref()
+            .forward_manager(kube)
             .expect("Forward manager initialized on open");
         let ssh_targets = if manager.kubernetes {
             Vec::new()
@@ -321,43 +357,17 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Port forwards"),
-                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title(kube)))
                     .child(
                         Button::new("close-forwards")
                             .small()
                             .ghost()
                             .label("Back to terminal")
-                            .on_click(cx.listener(|workspace, _, window, cx| {
-                                workspace.toggle_forwards(window, cx)
+                            .on_click(cx.listener(move |workspace, _, window, cx| {
+                                workspace.toggle_forwards(kube, window, cx)
                             })),
                     ),
             )
-            .child(div().flex().gap_1().children(
-                [(false, "SSH tunnel"), (true, "Kubernetes")].map(|(kube, label)| {
-                    Button::new(label)
-                        .small()
-                        .ghost()
-                        .label(label)
-                        .when(manager.kubernetes == kube, |button| button.primary())
-                        .on_click(cx.listener(move |workspace, _, _, cx| {
-                            if let Some(manager) = &mut workspace.forwards {
-                                manager.kubernetes = kube;
-                                manager.error = None;
-                                if kube
-                                    && workspace.kubernetes_contexts.is_none()
-                                    && workspace.kubernetes_load.is_none()
-                                {
-                                    workspace.load_kubernetes_contexts(cx);
-                                }
-                                cx.notify();
-                            }
-                        }))
-                }),
-            ))
             .child(
                 div()
                     .flex()
@@ -383,7 +393,7 @@ impl Workspace {
                                                     move |_, _, cx| {
                                                         let _ = workspace.update(cx, |view, cx| {
                                                             if let Some(manager) =
-                                                                &mut view.forwards
+                                                                view.forward_manager_mut(kube)
                                                             {
                                                                 manager.ssh = Some(id);
                                                                 cx.notify();
@@ -423,8 +433,8 @@ impl Workspace {
                                 .small()
                                 .primary()
                                 .label("Start")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.start_forward(window, cx)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.start_forward(kube, window, cx)
                                 })),
                         ),
                     ),
@@ -488,7 +498,7 @@ impl Workspace {
                                         .disabled(matches!(row.status, Status::Stopping))
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             if let Some(row) =
-                                                view.forwards.as_mut().and_then(|m| {
+                                                view.forward_manager_mut(kube).and_then(|m| {
                                                     m.rows.iter_mut().find(|r| r.id == id)
                                                 })
                                                 && let Some(stop) = &row.stop

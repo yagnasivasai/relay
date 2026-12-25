@@ -8,7 +8,7 @@ pub(crate) enum WorkspaceTab {
     /// SSH broadcast, identified by its command input.
     Broadcast(EntityId),
     /// Port forwards, identified by its destination input.
-    Forwards(EntityId),
+    Forwards(EntityId, bool),
     Settings(Entity<settings::tab::SettingsTab>),
 }
 
@@ -16,7 +16,7 @@ impl WorkspaceTab {
     pub(crate) fn id(&self) -> EntityId {
         match self {
             Self::Terminal(tab) => tab.dock.entity_id(),
-            Self::Kubernetes(id) | Self::Broadcast(id) | Self::Forwards(id) => *id,
+            Self::Kubernetes(id) | Self::Broadcast(id) | Self::Forwards(id, _) => *id,
             Self::Settings(tab) => tab.entity_id(),
         }
     }
@@ -26,7 +26,7 @@ impl WorkspaceTab {
             Self::Terminal(tab) => &tab.profile.name,
             Self::Kubernetes(_) => "Kubernetes",
             Self::Broadcast(_) => "SSH broadcast",
-            Self::Forwards(_) => "Port forwards",
+            Self::Forwards(_, kube) => forwards::title(*kube),
             Self::Settings(_) => "Settings",
         }
     }
@@ -42,7 +42,7 @@ impl WorkspaceTab {
     pub(crate) fn is_tool(&self) -> bool {
         matches!(
             self,
-            Self::Broadcast(_) | Self::Forwards(_) | Self::Settings(_)
+            Self::Broadcast(_) | Self::Forwards(..) | Self::Settings(_)
         )
     }
 }
@@ -200,7 +200,7 @@ impl Workspace {
                     dock: None,
                 }),
                 WorkspaceTab::Broadcast(_)
-                | WorkspaceTab::Forwards(_)
+                | WorkspaceTab::Forwards(..)
                 | WorkspaceTab::Settings(_) => None,
             })
             .collect();
@@ -286,9 +286,8 @@ impl Workspace {
             Some(WorkspaceTab::Broadcast(_)) => {
                 self.broadcast.as_ref().map(|panel| panel.focus_handle(cx))
             }
-            Some(WorkspaceTab::Forwards(_)) => self
-                .forwards
-                .as_ref()
+            Some(WorkspaceTab::Forwards(_, kube)) => self
+                .forward_manager(*kube)
                 .map(|manager| manager.focus_handle(cx)),
             Some(WorkspaceTab::Terminal(tab)) => tab.last_focus.clone().or_else(|| {
                 terminal_target(tab.dock.read(cx), window, cx, None).map(|(_, _, focus)| focus)

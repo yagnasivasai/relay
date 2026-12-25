@@ -136,7 +136,7 @@ impl Workspace {
 
     fn load_forward_choices(&mut self, services: bool, cx: &mut Context<Self>) {
         let Some(scope) = self
-            .forwards
+            .kube_forwards
             .as_ref()
             .and_then(|m| self.forward_scope(m, services, cx))
         else {
@@ -150,7 +150,7 @@ impl Workspace {
         let task = cx.spawn(async move |view, cx| {
             let result = job.await;
             let _ = view.update(cx, |view, cx| {
-                if let Some(manager) = &mut view.forwards {
+                if let Some(manager) = &mut view.kube_forwards {
                     let choices = manager.picker.choices(services);
                     if choices.scope.as_ref() == Some(&request) {
                         choices.result = Some(result);
@@ -160,7 +160,12 @@ impl Workspace {
                 }
             });
         });
-        *self.forwards.as_mut().unwrap().picker.choices(services) = Choices {
+        *self
+            .kube_forwards
+            .as_mut()
+            .unwrap()
+            .picker
+            .choices(services) = Choices {
             scope: Some(scope),
             task: Some(task),
             result: None,
@@ -352,7 +357,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let port = self
-            .forwards
+            .kube_forwards
             .as_ref()
             .filter(|_| field == Field::Service)
             .and_then(|manager| {
@@ -360,7 +365,7 @@ impl Workspace {
                     .first()
                     .copied()
             });
-        let Some(manager) = &mut self.forwards else {
+        let Some(manager) = &mut self.kube_forwards else {
             return;
         };
         if field == Field::Context && manager.context.read(cx).value().trim() != name {
