@@ -46,8 +46,6 @@ struct KubernetesCompareProbe {
     settings: Cell<Option<Point<Pixels>>>,
     grid_rows: RefCell<Vec<Bounds<Pixels>>>,
     grid_columns: RefCell<HashMap<usize, usize>>,
-    context_output: Cell<Option<Point<Pixels>>>,
-    output_eye: Cell<Option<Point<Pixels>>>,
     command_submissions: Cell<usize>,
     run_bar: Cell<bool>,
 }
@@ -83,17 +81,6 @@ pub(super) fn track_kubernetes_grid_row(element: Div, cx: &App, row: usize) -> D
     })
 }
 
-pub(super) fn track_kubernetes_output_toggle(element: Div, cx: &App, index: usize) -> Div {
-    if index != 0 || !cx.has_global::<KubernetesCompareProbe>() {
-        return element;
-    }
-    element.on_children_prepainted(|bounds, _, cx| {
-        cx.global::<KubernetesCompareProbe>()
-            .context_output
-            .set(bounds.first().map(Bounds::center));
-    })
-}
-
 impl Global for KubernetesCompareProbe {}
 
 pub(super) fn track_kubernetes_settings(element: Div, cx: &App) -> Div {
@@ -103,9 +90,6 @@ pub(super) fn track_kubernetes_settings(element: Div, cx: &App) -> Div {
     element.on_children_prepainted(|bounds, _, cx| {
         let probe = cx.global::<KubernetesCompareProbe>();
         probe.settings.set(bounds.last().map(Bounds::center));
-        probe
-            .output_eye
-            .set((bounds.len() == 3).then(|| bounds[1].center()));
     })
 }
 
@@ -363,8 +347,6 @@ fn run_workspace(test_workspace: Entity<Workspace>, window: &mut Window) {
                                                         state: kubernetes::Status::Failed,
                                                     }]),
                                                 }]),
-                                                single_output_expanded: true,
-                                                compare_output_expanded: false,
                                             }).into(),
                                         });
                                         cx.notify();
@@ -473,7 +455,7 @@ fn check_kubernetes_compare(workspace: Entity<Workspace>, window: &mut Window, c
         .spawn(cx, async move |cx| {
             match verify_kubernetes_comparison(&workspace, cx).await {
                 Ok(()) => cx.update(|window, cx| {
-                    println!("GPUI Kubernetes checked a 2×2 grid, six side-by-side contexts, resizing, and horizontal collapse");
+                    println!("GPUI Kubernetes checked a 2×2 grid, six side-by-side contexts, resizing, and always-visible output");
                     check_fast_line(workspace, window, cx);
                 }),
                 Err(error) => cx.update(|_, cx| {
@@ -529,72 +511,20 @@ async fn verify_kubernetes_comparison(
         );
         Ok::<_, anyhow::Error>(())
     })??;
-    for expanded in [false, true] {
-        cx.update(|window, cx| {
-            let eye = cx
-                .global::<KubernetesCompareProbe>()
-                .output_eye
-                .get()
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Single context output eye missing beside settings")
-                })?;
-            click_kubernetes_control(eye, window, cx);
-            Ok::<_, anyhow::Error>(())
-        })??;
-        painted(cx).await?;
-        cx.update(|_, cx| {
-            let run = workspace.read(cx).kubernetes_run.as_ref().unwrap();
-            anyhow::ensure!(
-                run.rows
-                    .iter()
-                    .enumerate()
-                    .all(
-                        |(i, row)| row.single_output_expanded == (i != run.active || expanded)
-                            && !row.compare_output_expanded
-                    ),
-                "Single context eye must toggle only the active output"
-            );
-            Ok::<_, anyhow::Error>(())
-        })??;
-    }
     choose_kubernetes_setting(cx, &["down", "down", "enter"]).await?;
-    painted(cx).await?;
-    cx.update(|window, cx| {
-        let view = workspace.read(cx);
-        let columns = view.kubernetes_column_bounds.borrow();
-        anyhow::ensure!(
-            view.kubernetes_run.as_ref().unwrap().rows.iter().all(|row| {
-                row.single_output_expanded && !row.compare_output_expanded
-            }),
-            "Side by side should begin with all four outputs collapsed independently of the single-context view"
-        );
-        anyhow::ensure!(
-            columns.len() == 4
-                && columns.iter().all(|column| (column.size.width - COLLAPSED_KUBERNETES_COLUMN_WIDTH).abs() <= px(1.)
-                    && column.size.height > px(0.))
-                && columns
-                    .windows(2)
-                    .all(|pair| pair[1].left() >= pair[0].right() - px(1.)),
-            "Expected four adjacent context boxes, got {columns:?}"
-        );
-        let position = cx.global::<KubernetesCompareProbe>().context_output.get()
-            .ok_or_else(|| anyhow::anyhow!("Context output chevron did not render"))?;
-        drop(columns);
-        click_kubernetes_control(position, window, cx);
-        Ok::<_, anyhow::Error>(())
-    })??;
     painted(cx).await?;
     cx.update(|_, cx| {
         let view = workspace.read(cx);
         let columns = view.kubernetes_column_bounds.borrow();
-        let first = columns[0];
         anyhow::ensure!(
-            first.size.width > COLLAPSED_KUBERNETES_COLUMN_WIDTH
-                && columns[1..].iter().all(|column| (column.size.width
-                    - COLLAPSED_KUBERNETES_COLUMN_WIDTH)
-                    .abs()
-                    <= px(1.)),
-            "Opening the first context did not widen just its card: expanded={}, bounds={columns:?}", view.kubernetes_run.as_ref().unwrap().rows[0].compare_output_expanded
+            columns.len() == 4
+                && columns
+                    .iter()
+                    .all(|column| column.size.width >= MIN_KUBERNETES_COLUMN_WIDTH - px(1.))
+                && columns
+                    .windows(2)
+                    .all(|pair| pair[1].left() >= pair[0].right() - px(1.)),
+            "Expected four visible adjacent output columns, got {columns:?}"
         );
         Ok::<_, anyhow::Error>(())
     })??;
@@ -636,71 +566,10 @@ async fn verify_kubernetes_comparison(
                 && (columns[0].size.width - before_drag).abs() <= px(1.),
             "Automatic width reset failed: before_drag={before_drag:?}, columns={columns:?}, stored={:?}",view.kubernetes_column_widths
         );
-        drop(columns);
-        let position = cx
-            .global::<KubernetesCompareProbe>()
-            .context_output
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("Context output chevron did not render"))?;
-        click_kubernetes_control(position, window, cx);
         Ok::<_, anyhow::Error>(())
     })??;
-    let expanded = |cx: &App| {
-        workspace
-            .read(cx)
-            .kubernetes_run
-            .as_ref()
-            .unwrap()
-            .rows
-            .iter()
-            .map(|row| row.compare_output_expanded)
-            .collect::<Vec<_>>()
-    };
-    for expected in [[false; 4], [true; 4]] {
-        if expected[0] {
-            painted(cx).await?;
-            choose_kubernetes_setting(cx, &["down", "down", "down", "down", "enter"]).await?;
-            painted(cx).await?;
-            let before = cx.update(|window, cx| {
-                let columns = workspace.read(cx).kubernetes_column_bounds.borrow().clone();
-                drag_first_column(columns[0], window, cx);
-                columns
-            })?;
-            painted(cx).await?;
-            cx.update(|_, cx| {
-                let columns = workspace.read(cx).kubernetes_column_bounds.borrow();
-                anyhow::ensure!(
-                    columns.len() == 4
-                        && columns[0].size.width >= before[0].size.width + px(40.)
-                        && columns[1..]
-                            .iter()
-                            .zip(&before[1..])
-                            .all(|(a, b)| (a.size.width - b.size.width).abs() <= px(1.)),
-                    "Resizing with all outputs open must preserve the other widths"
-                );
-                Ok::<_, anyhow::Error>(())
-            })??;
-        }
-        painted(cx).await?;
-        cx.update(|window, cx| {
-            anyhow::ensure!(
-                expanded(cx) == expected,
-                "Unexpected visibility for the four context outputs"
-            );
-            let position = cx
-                .global::<KubernetesCompareProbe>()
-                .output_eye
-                .get()
-                .ok_or_else(|| anyhow::anyhow!("All output button did not render"))?;
-            click_kubernetes_control(position, window, cx);
-            Ok::<_, anyhow::Error>(())
-        })??;
-    }
+    choose_kubernetes_setting(cx, &["down", "down", "down", "down", "enter"]).await?;
     painted(cx).await?;
-    anyhow::ensure!(
-        cx.update(|_, cx| expanded(cx))? == [false; 4],
-        "Hide all output did not collapse all four outputs"
-    );
     choose_kubernetes_setting(cx, &["down", "down", "down", "enter"]).await?;
     painted(cx).await?;
     let saved: KubernetesView = read_json(&path)?;
@@ -721,8 +590,6 @@ async fn verify_kubernetes_comparison(
                 .extend(["fixture-e", "fixture-f"].map(|context| KubernetesRunRow {
                     context: context.into(),
                     checks: None,
-                    single_output_expanded: false,
-                    compare_output_expanded: false,
                 }));
             cx.notify();
         });

@@ -236,24 +236,7 @@ impl Workspace {
                 let right_workspace = workspace.clone();
                 let down_profiles = profiles;
                 let down_workspace = workspace.clone();
-                let kubernetes_workspace = workspace.clone();
-                menu.submenu_with_icon(
-                    Some(Icon::default().path("icons/folder.svg")),
-                    "Kubernetes",
-                    window,
-                    cx,
-                    move |menu, _, _| {
-                        let workspace = kubernetes_workspace.clone();
-                        menu.item(PopupMenuItem::new("Open dashboard").on_click(
-                            move |_, window, cx| {
-                                let _ = workspace.update(cx, |workspace, cx| {
-                                    workspace.open_kubernetes(window, cx);
-                                });
-                            },
-                        ))
-                    },
-                )
-                .submenu("Split right", window, cx, move |menu, window, cx| {
+                menu.submenu("Split right", window, cx, move |menu, window, cx| {
                     Self::profile_folders(
                         menu,
                         &right_profiles,

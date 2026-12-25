@@ -34,8 +34,6 @@ impl Workspace {
             .map(|context| KubernetesRunRow {
                 context,
                 checks: None,
-                single_output_expanded: matches!(plan, kubernetes::RunPlan::Custom { .. }),
-                compare_output_expanded: false,
             })
             .collect();
         if let Some(previous) = self.kubernetes_run.take() {

@@ -2,8 +2,6 @@
 
 use crate::*;
 
-const MAX_OUTPUT_ROWS: usize = 5000;
-
 impl Workspace {
     pub(super) fn open_kubernetes_log(run: &KubernetesRun, index: usize) -> Button {
         let path = run.log_path(index);
@@ -32,71 +30,16 @@ impl Workspace {
             })
     }
 
-    pub(crate) fn kubernetes_output_toggle(
-        row: &KubernetesRunRow,
-        index: usize,
-        compare: bool,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        let expanded = row.output_expanded(compare);
-        let label = if expanded {
-            "Hide output"
-        } else {
-            "Show output"
-        };
-        Button::new("kube-raw-output")
-            .ghost()
-            .when(compare, |button| {
-                button
-                    .xsmall()
-                    .icon(Icon::new(if expanded {
-                        IconName::ChevronLeft
-                    } else {
-                        IconName::ChevronRight
-                    }))
-                    .tooltip(label)
-                    .accessibility_label(format!("{label} for {}", row.context))
-            })
-            .when(!compare, |button| {
-                button
-                    .small()
-                    .icon(Icon::default().path(if expanded {
-                        "icons/eye-off.svg"
-                    } else {
-                        "icons/eye.svg"
-                    }))
-                    .tooltip(label)
-                    .accessibility_label(label)
-            })
-            .on_click(cx.listener(move |workspace, _, _, cx| {
-                if let Some(row) = workspace
-                    .kubernetes_run
-                    .as_mut()
-                    .and_then(|run| run.rows.get_mut(index))
-                {
-                    let expanded = if compare {
-                        &mut row.compare_output_expanded
-                    } else {
-                        &mut row.single_output_expanded
-                    };
-                    *expanded = !*expanded;
-                    cx.notify();
-                }
-            }))
-    }
-
     pub(super) fn kubernetes_context_result(
         &self,
         run: &KubernetesRun,
         index: usize,
-        compare: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let row = &run.rows[index];
-        let expanded = row.output_expanded(compare);
         let mut content = div()
             .id("kube-result-content")
             .flex()
@@ -200,84 +143,62 @@ impl Workspace {
                     );
                 }
             }
-            if run.plan.check_count() > 1 || pods.is_none() || expanded {
-                for check in checks {
-                    let state = if check.failed {
-                        kubernetes::Status::Failed
-                    } else if check.issues {
-                        kubernetes::Status::Attention
-                    } else {
-                        kubernetes::Status::Ok
-                    };
-                    let mut summary = div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .text_sm()
-                        .border_b_1()
-                        .border_color(border)
-                        .child(
-                            div().flex().flex_wrap().gap_1().child(check.label).child(
-                                div()
-                                    .text_color(Self::kubernetes_status_color(state, cx))
-                                    .child(check.summary.clone()),
-                            ),
-                        );
-                    if expanded {
-                        let fill = checks.len() == 1
-                            && pods.is_none()
-                            && run.complete(row)
-                            && !check.output.is_empty();
-                        let output = (!check.output.is_empty()).then(|| {
-                            window.use_keyed_state(
-                                format!(
-                                    "kube-output-{:?}-{}-{}-{fill}",
-                                    run.started, index, check.index
-                                ),
-                                cx,
-                                |window, cx| {
-                                    let state = TextareaState::new(window, cx);
-                                    let state = if fill {
-                                        state
-                                    } else {
-                                        state.auto_grow(1, MAX_OUTPUT_ROWS)
-                                    };
-                                    state.soft_wrap(false).default_value(check.output.clone())
-                                },
-                            )
-                        });
-                        summary = summary
-                            .when(fill, |summary| summary.flex_1().min_h_0())
-                            .child(
-                                div()
-                                    .bg(cx.theme().muted)
-                                    .p_1()
-                                    .rounded_md()
-                                    .text_xs()
-                                    .font_family("Cascadia Mono")
-                                    .when(fill, |panel| panel.flex().flex_col().flex_1().min_h_0())
-                                    .child(div().text_color(muted).child(check.command.clone()))
-                                    .children(output.as_ref().map(|output| {
-                                        let text = Textarea::new(output)
-                                            .readonly(true)
-                                            .appearance(false)
-                                            .w_full()
-                                            .min_w_0()
-                                            .font_family("Cascadia Mono")
-                                            .text_xs()
-                                            .aria_label("Kubernetes command output");
-                                        if fill {
-                                            div().flex_1().min_h_0().child(text.h_full())
-                                        } else {
-                                            div().child(text)
-                                        }
-                                    })),
-                            );
-                    }
-                    content = content.child(summary);
-                }
+            for check in checks {
+                let state = if check.failed {
+                    kubernetes::Status::Failed
+                } else if check.issues {
+                    kubernetes::Status::Attention
+                } else {
+                    kubernetes::Status::Ok
+                };
+                let mut summary = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div().flex().flex_wrap().gap_1().child(check.label).child(
+                            div()
+                                .text_color(Self::kubernetes_status_color(state, cx))
+                                .child(check.summary.clone()),
+                        ),
+                    );
+                let output = (!check.output.is_empty()).then(|| {
+                    window.use_keyed_state(
+                        format!("kube-output-{:?}-{}-{}", run.started, index, check.index),
+                        cx,
+                        |window, cx| {
+                            TextareaState::new(window, cx)
+                                .auto_grow(1, 24)
+                                .soft_wrap(false)
+                                .default_value(check.output.clone())
+                        },
+                    )
+                });
+                summary = summary.child(
+                    div()
+                        .bg(cx.theme().muted)
+                        .p_1()
+                        .rounded_md()
+                        .text_xs()
+                        .font_family("Cascadia Mono")
+                        .child(div().text_color(muted).child(check.command.clone()))
+                        .children(output.as_ref().map(|output| {
+                            Textarea::new(output)
+                                .readonly(true)
+                                .appearance(false)
+                                .w_full()
+                                .min_w_0()
+                                .font_family("Cascadia Mono")
+                                .text_xs()
+                                .aria_label("Kubernetes command output")
+                        })),
+                );
+                content = content.child(summary);
             }
         }
         if !run.complete(row) {

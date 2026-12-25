@@ -51,11 +51,7 @@ impl Workspace {
                 let Some(run) = &workspace.kubernetes_run else {
                     return;
                 };
-                let Some(row) = run
-                    .rows
-                    .get(index)
-                    .filter(|row| row.compare_output_expanded)
-                else {
+                let Some(row) = run.rows.get(index) else {
                     return;
                 };
                 let bounds = workspace.kubernetes_column_bounds.borrow();
@@ -63,11 +59,9 @@ impl Workspace {
                     return;
                 };
                 for (item, rect) in run.rows.iter().zip(bounds.iter()) {
-                    if item.compare_output_expanded {
-                        workspace
-                            .kubernetes_column_widths
-                            .insert(item.context.clone(), rect.size.width);
-                    }
+                    workspace
+                        .kubernetes_column_widths
+                        .insert(item.context.clone(), rect.size.width);
                 }
                 workspace.kubernetes_column_widths.insert(
                     row.context.clone(),
@@ -153,7 +147,7 @@ impl Workspace {
         let compare = layout != KubernetesResultLayout::Single;
         let body = match layout {
             KubernetesResultLayout::Single => self
-                .kubernetes_context_result(run, run.active, false, window, cx)
+                .kubernetes_context_result(run, run.active, window, cx)
                 .into_any_element(),
             KubernetesResultLayout::SideBySide => {
                 let column_bounds = self.kubernetes_column_bounds.clone();
@@ -167,23 +161,18 @@ impl Workspace {
                     .min_w_0()
                     .min_h_0()
                     .children(run.rows.iter().enumerate().map(|(index, row)| {
-                        let expanded = row.compare_output_expanded;
-                        let can_resize = expanded && self.kubernetes_view.resize_columns;
+                        let can_resize = self.kubernetes_view.resize_columns;
                         div()
                             .relative()
                             .flex()
                             .min_h_0()
-                            .when(expanded, |column| {
-                                column.flex_1().min_w(MIN_KUBERNETES_COLUMN_WIDTH)
-                            })
-                            .when(!expanded, |column| {
-                                column.flex_none().w(COLLAPSED_KUBERNETES_COLUMN_WIDTH)
-                            })
+                            .flex_1()
+                            .min_w(MIN_KUBERNETES_COLUMN_WIDTH)
                             .when_some(
                                 self.kubernetes_column_widths
                                     .get(&row.context)
                                     .copied()
-                                    .filter(|_| expanded && self.kubernetes_view.resize_columns),
+                                    .filter(|_| self.kubernetes_view.resize_columns),
                                 |column, width| column.flex_none().w(width),
                             )
                             .border_r_1()
@@ -310,8 +299,7 @@ impl Workspace {
                     .flex_1()
                     .min_h(px(238.))
                     .gap_2()
-                    .children(contexts.iter().enumerate().map(|(column, context)| {
-                        let expanded = context.compare_output_expanded;
+                    .children(contexts.iter().enumerate().map(|(column, _)| {
                         div().flex().flex_1().min_w_0().child(
                             self.kubernetes_comparison_card(
                                 run,
@@ -319,10 +307,8 @@ impl Workspace {
                                 window,
                                 cx,
                             )
-                            .when(expanded, |card| card.flex_1().border_1())
-                            .when(!expanded, |card| {
-                                card.w(COLLAPSED_KUBERNETES_COLUMN_WIDTH).max_w_full()
-                            })
+                            .flex_1()
+                            .border_1()
                             .rounded_md()
                             .border_color(cx.theme().border),
                         )
@@ -341,8 +327,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let row = &run.rows[index];
         let color = Self::kubernetes_status_color(run.status(row), cx);
-        let expanded = row.compare_output_expanded;
-        let header = workspace_smoke::track_kubernetes_output_toggle(div(), cx, index)
+        let header = div()
             .flex()
             .items_center()
             .gap_1()
@@ -351,7 +336,6 @@ impl Workspace {
             .bg(cx.theme().muted)
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(Self::kubernetes_output_toggle(row, index, true, cx))
             .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
             .child(
                 div()
@@ -361,33 +345,8 @@ impl Workspace {
                     .truncate()
                     .child(row.context.clone()),
             )
-            .when(expanded, |header| {
-                header.child(Self::open_kubernetes_log(run, index))
-            });
-        let content = if expanded {
-            self.kubernetes_context_result(run, index, true, window, cx)
-        } else {
-            let summary = row
-                .checks
-                .as_ref()
-                .and_then(|checks| checks.first())
-                .map_or_else(
-                    || {
-                        SharedString::from(if run.running() {
-                            "Waiting for checks…"
-                        } else {
-                            "No completed checks"
-                        })
-                    },
-                    |check| check.summary.clone().into(),
-                );
-            div()
-                .p_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(div().truncate().child(summary))
-                .child(Self::open_kubernetes_log(run, index).xsmall())
-        };
+            .child(Self::open_kubernetes_log(run, index));
+        let content = self.kubernetes_context_result(run, index, window, cx);
         div()
             .id(("kube-context-column", index))
             .flex()

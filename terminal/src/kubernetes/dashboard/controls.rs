@@ -24,46 +24,6 @@ impl Workspace {
                         cx.listener(|workspace, _, _, cx| workspace.load_kubernetes_contexts(cx)),
                     ),
             )
-            .when_some(self.kubernetes_run.as_ref(), |controls, run| {
-                if run.rows.len() <= 1
-                    || self.kubernetes_view.layout == KubernetesResultLayout::Single
-                {
-                    return controls.children(
-                        run.rows
-                            .get(run.active)
-                            .filter(|row| {
-                                row.checks.as_ref().is_some_and(|checks| !checks.is_empty())
-                            })
-                            .map(|row| Self::kubernetes_output_toggle(row, run.active, false, cx)),
-                    );
-                }
-                let show = !run.rows.iter().any(|row| row.compare_output_expanded);
-                let label = if show {
-                    "Show all output"
-                } else {
-                    "Hide all output"
-                };
-                controls.child(
-                    Button::new("kube-toggle-all-output")
-                        .small()
-                        .ghost()
-                        .icon(Icon::default().path(if show {
-                            "icons/eye.svg"
-                        } else {
-                            "icons/eye-off.svg"
-                        }))
-                        .tooltip(label)
-                        .accessibility_label(label)
-                        .on_click(cx.listener(move |workspace, _, _, cx| {
-                            if let Some(run) = &mut workspace.kubernetes_run {
-                                for row in &mut run.rows {
-                                    row.compare_output_expanded = show;
-                                }
-                                cx.notify();
-                            }
-                        })),
-                )
-            })
             .child(
                 Button::new("kube-settings")
                     .small()

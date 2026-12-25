@@ -15,18 +15,20 @@ enum Category {
     Connections,
     Broadcast,
     SshTunnels,
+    KubernetesDashboard,
     KubernetesForwards,
     SessionLogs,
     Windows,
 }
 
 impl Category {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Appearance,
         Self::Terminal,
         Self::Connections,
         Self::Broadcast,
         Self::SshTunnels,
+        Self::KubernetesDashboard,
         Self::KubernetesForwards,
         Self::SessionLogs,
         Self::Windows,
@@ -39,6 +41,7 @@ impl Category {
             Self::Connections => "Connections",
             Self::Broadcast => "SSH broadcast",
             Self::SshTunnels => forwards::title(false),
+            Self::KubernetesDashboard => "Kubernetes dashboard",
             Self::KubernetesForwards => forwards::title(true),
             Self::SessionLogs => "Session logs",
             Self::Windows => "Windows integration",
@@ -83,6 +86,11 @@ const OPTIONS: &[(Category, &str, &str)] = &[
         Category::SshTunnels,
         "SSH tunnels",
         "port forwards remote host local port",
+    ),
+    (
+        Category::KubernetesDashboard,
+        "Kubernetes dashboard",
+        "open dashboard clusters kubectl",
     ),
     (
         Category::KubernetesForwards,
@@ -248,6 +256,7 @@ impl Workspace {
         match category {
             Category::Broadcast => self.toggle_broadcast(window, cx),
             Category::SshTunnels => self.toggle_forwards(false, window, cx),
+            Category::KubernetesDashboard => self.open_kubernetes(window, cx),
             Category::KubernetesForwards => self.toggle_forwards(true, window, cx),
             _ => tab.update(cx, |state, _| state.navigate(category, jump)),
         }
@@ -461,7 +470,10 @@ impl Workspace {
                     })
                     .child(self.connection_panel(content_width - px(34.), cx)),
             ),
-            Category::Broadcast | Category::SshTunnels | Category::KubernetesForwards => {
+            Category::Broadcast
+            | Category::SshTunnels
+            | Category::KubernetesDashboard
+            | Category::KubernetesForwards => {
                 unreachable!("Tools open in workspace tabs")
             }
             Category::SessionLogs => div()
