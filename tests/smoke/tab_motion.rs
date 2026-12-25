@@ -1,6 +1,9 @@
 use super::*;
 
-pub(crate) async fn verify(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+pub(crate) async fn verify(
+    workspace: &Entity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
     use appearance::TabAnimation;
 
     let directory = tempfile::tempdir()?;
@@ -11,6 +14,22 @@ pub(crate) async fn verify(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
         cx.set_reduce_motion(true);
         (previous, effect)
     })?;
+    let (tab, controls) = cx.update(|window, cx| {
+        workspace.update(cx, |view, cx| view.open_settings(window, cx));
+        let view = workspace.read(cx);
+        let WorkspaceTab::Settings(tab) = &view.tabs[view.active] else {
+            anyhow::bail!("Settings did not open as a tab");
+        };
+        anyhow::ensure!(
+            view.snapshot(cx).tabs.len() < view.tabs.len(),
+            "Settings appeared in the saved workspace"
+        );
+        let tab = tab.clone();
+        let controls = tab.read(cx).motion.clone();
+        controls.update(cx, |view, _| view.path = Some(path.clone()));
+        Ok::<_, anyhow::Error>((tab, controls))
+    })??;
+    settings::tab::smoke::verify_search(&tab, cx).await?;
     for (control, apply, effect, selection_keys) in [
         (
             "cancel tab animation",
@@ -25,7 +44,6 @@ pub(crate) async fn verify(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
             &["down", "down", "down", "down", "enter"][..],
         ),
     ] {
-        let controls = cx.update(|window, cx| open_dialog(path.clone(), window, cx))?;
         crate::workspace_smoke::painted(cx).await?;
         crate::connections_smoke::click(cx, "tab animation effect").await?;
         crate::connections_smoke::press(cx, selection_keys).await?;
@@ -37,7 +55,7 @@ pub(crate) async fn verify(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
         })?;
         crate::workspace_smoke::painted(cx).await?;
         let (preview, committed_effect) =
-            cx.update(|_, cx| (TabMotionSettings::current(cx), *cx.global::<TabAnimation>()))?;
+            cx.update(|_, cx| (controls.read(cx).settings(cx), *cx.global::<TabAnimation>()))?;
         anyhow::ensure!(
             preview.effect == Some(effect) && preview.size == 135 && preview.speed == 75,
             "tab animation preview did not update"
@@ -52,12 +70,8 @@ pub(crate) async fn verify(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
         );
         crate::connections_smoke::click(cx, control).await?;
         crate::workspace_smoke::painted(cx).await?;
-        anyhow::ensure!(
-            cx.update(|window, cx| !window.has_active_dialog(cx))?,
-            "tab animation settings dialog stayed open after {control}"
-        );
         let (current, committed_effect) =
-            cx.update(|_, cx| (TabMotionSettings::current(cx), *cx.global::<TabAnimation>()))?;
+            cx.update(|_, cx| (controls.read(cx).settings(cx), *cx.global::<TabAnimation>()))?;
         if apply {
             let saved: TabMotionSettings = read_json(&path)?;
             anyhow::ensure!(
@@ -80,6 +94,7 @@ pub(crate) async fn verify(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
         }
     }
     cx.update(|window, cx| {
+        workspace.update(cx, |view, cx| view.close_tab(view.active, window, cx));
         cx.set_global(previous_effect);
         cx.set_global(TabMotionSettings::default());
         cx.set_reduce_motion(previous_motion);

@@ -129,6 +129,16 @@ pub(crate) async fn verify(
         crate::workspace_smoke::painted(cx).await?;
         click(cx, ButtonKind::Start)?;
         let id = wait(workspace, cx, false).await?;
+        anyhow::ensure!(
+            cx.update(|window, cx| {
+                let manager = workspace.read(cx).forwards.as_ref().unwrap();
+                manager.local.read(cx).value().is_empty()
+                    && manager.local.focus_handle(cx).is_focused(window)
+                    && manager.remote.read(cx).value() == "8080"
+                    && manager.context.read(cx).value() == "forward-fixture"
+            })?,
+            "Starting a forward did not clear and refocus only the local port"
+        );
         let connect = cx.background_executor().spawn(async move {
             let mut wire = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
             wire.set_read_timeout(Some(Duration::from_secs(2)))?;

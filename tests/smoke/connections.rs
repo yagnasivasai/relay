@@ -57,9 +57,9 @@ pub(super) fn run(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Ap
     window
         .spawn(cx, async move |cx| {
             let result = async {
-                check(workspace, cx).await?;
+                check(workspace.clone(), cx).await?;
                 println!("GPUI Connections rename, delete, folder visibility, and launcher passed");
-                settings::tab_motion::smoke::verify(cx).await
+                settings::tab_motion::smoke::verify(&workspace, cx).await
             }
             .await;
             cx.update(|_, cx| {

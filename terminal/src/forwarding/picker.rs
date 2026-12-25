@@ -17,11 +17,17 @@ struct Scope {
     namespace: Option<String>,
 }
 
+#[derive(Clone)]
+struct Resource {
+    name: String,
+    ports: Vec<u16>,
+}
+
 #[derive(Default)]
 struct Choices {
     scope: Option<Scope>,
     task: Option<Task<()>>,
-    result: Option<anyhow::Result<Vec<String>>>,
+    result: Option<anyhow::Result<Vec<Resource>>>,
 }
 
 #[derive(Default)]
@@ -40,7 +46,7 @@ impl Picker {
     }
 }
 
-fn discover(scope: &Scope) -> anyhow::Result<Vec<String>> {
+fn discover(scope: &Scope) -> anyhow::Result<Vec<Resource>> {
     let mut command = kubernetes::command(&scope.executable, scope.kubeconfig.as_deref());
     command
         .arg(format!("--context={}", scope.context))
@@ -63,23 +69,45 @@ fn discover(scope: &Scope) -> anyhow::Result<Vec<String>> {
             .collect();
         anyhow::bail!("Could not list {resource}. {detail}");
     }
-    parse_names(&output)
+    parse_resources(&output)
 }
 
-fn parse_names(output: &[u8]) -> anyhow::Result<Vec<String>> {
+fn parse_resources(output: &[u8]) -> anyhow::Result<Vec<Resource>> {
     let response: serde_json::Value = serde_json::from_slice(output)?;
     let items = response["items"]
         .as_array()
         .context("Missing resource list")?;
-    let mut names = items
+    let mut resources = items
         .iter()
-        .filter_map(|item| item["metadata"]["name"].as_str())
-        .filter(|name| valid_name(name))
-        .map(str::to_owned)
+        .filter_map(|item| {
+            let name = item["metadata"]["name"]
+                .as_str()
+                .filter(|name| valid_name(name))?;
+            let mut ports = Vec::new();
+            if let Some(entries) = item["spec"]["ports"].as_array() {
+                for entry in entries {
+                    if entry
+                        .get("protocol")
+                        .is_none_or(|protocol| protocol == "TCP")
+                        && let Some(port) = entry["port"]
+                            .as_u64()
+                            .and_then(|port| u16::try_from(port).ok())
+                        && port != 0
+                        && !ports.contains(&port)
+                    {
+                        ports.push(port);
+                    }
+                }
+            }
+            Some(Resource {
+                name: name.to_owned(),
+                ports,
+            })
+        })
         .collect::<Vec<_>>();
-    names.sort_unstable();
-    names.dedup();
-    Ok(names)
+    resources.sort_by(|left, right| left.name.cmp(&right.name));
+    resources.dedup_by(|left, right| left.name == right.name);
+    Ok(resources)
 }
 
 impl Workspace {
@@ -158,7 +186,9 @@ impl Workspace {
             if choices.scope.is_some() && choices.scope == self.forward_scope(manager, services, cx)
             {
                 match &choices.result {
-                    Some(Ok(names)) => return Ok(names.clone()),
+                    Some(Ok(names)) => {
+                        return Ok(names.iter().map(|resource| resource.name.clone()).collect());
+                    }
                     Some(Err(error)) => return Err(error.to_string()),
                     None => return Err("Loading…".into()),
                 }
@@ -226,7 +256,7 @@ impl Workspace {
                 ))
                 .child(
                     div()
-                        .w(px(180.))
+                        .w(FIELD_WIDTH)
                         .child(Input::new(&manager.context).aria_label("Kubernetes context")),
                 )
                 .into_any_element(),
@@ -242,13 +272,76 @@ impl Workspace {
                 ))
                 .child(
                     div()
-                        .w(px(150.))
+                        .w(FIELD_WIDTH)
                         .child(Input::new(&manager.namespace).aria_label("Namespace")),
                 )
                 .into_any_element(),
             dropdown("forward-service-menu", "Service", services, Field::Service)
                 .into_any_element(),
         ]
+    }
+
+    fn forward_service_ports<'a>(&self, manager: &'a Manager, name: &str, cx: &App) -> &'a [u16] {
+        let choices = &manager.picker.services;
+        if choices.scope.is_none() || choices.scope != self.forward_scope(manager, true, cx) {
+            return &[];
+        }
+        choices
+            .result
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|resources| resources.iter().find(|resource| resource.name == name))
+            .map_or(&[], |resource| resource.ports.as_slice())
+    }
+
+    pub(super) fn forward_destination_port(&self, manager: &Manager, cx: &App) -> AnyElement {
+        let input = div()
+            .w(FIELD_WIDTH)
+            .child(Input::new(&manager.remote).aria_label("Destination port"));
+        let destination = manager.destination.read(cx).value();
+        let ports = destination
+            .trim()
+            .strip_prefix("service/")
+            .filter(|_| manager.kubernetes)
+            .map_or(&[][..], |name| {
+                self.forward_service_ports(manager, name, cx)
+            });
+        if ports.len() < 2 {
+            return input.into_any_element();
+        }
+        let remote = manager.remote.clone();
+        let selected = remote.read(cx).value();
+        let ports = ports.to_vec();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(input)
+            .child(
+                Button::new("forward-service-port")
+                    .small()
+                    .outline()
+                    .label("Service ports")
+                    .icon(Icon::new(IconName::ChevronDown))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for port in &ports {
+                            let port = port.to_string();
+                            let remote = remote.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(port.clone())
+                                    .checked(selected.as_str() == port)
+                                    .on_click(move |_, window, cx| {
+                                        remote.update(cx, |input, cx| {
+                                            input.set_value(port.clone(), window, cx)
+                                        });
+                                        cx.refresh_windows();
+                                    }),
+                            );
+                        }
+                        menu.scrollable(true)
+                    }),
+            )
+            .into_any_element()
     }
 
     fn choose_forward_resource(
@@ -258,6 +351,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let port = self
+            .forwards
+            .as_ref()
+            .filter(|_| field == Field::Service)
+            .and_then(|manager| {
+                self.forward_service_ports(manager, name, cx)
+                    .first()
+                    .copied()
+            });
         let Some(manager) = &mut self.forwards else {
             return;
         };
@@ -279,6 +381,13 @@ impl Workspace {
                 .destination
                 .update(cx, |input, cx| input.set_value("", window, cx));
         } else if field == Field::Service {
+            manager.remote.update(cx, |input, cx| {
+                input.set_value(
+                    port.map(|port| port.to_string()).unwrap_or_default(),
+                    window,
+                    cx,
+                );
+            });
             manager.destination.update(cx, |input, cx| {
                 input.set_value(format!("service/{name}"), window, cx)
             });

@@ -41,7 +41,9 @@ impl Workspace {
                     ))
                     .tooltip("Open in a new tab")
                     .on_click(cx.listener(move |workspace, _, window, cx| {
-                        workspace.toggle_profiles(window, cx);
+                        if workspace.profiles_open {
+                            workspace.toggle_profiles(window, cx);
+                        }
                         workspace.open_selected_profile(open.clone(), managed, None, window, cx);
                     })),
             );

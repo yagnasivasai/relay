@@ -1,0 +1,705 @@
+//! Settings navigation and preference controls in a workspace tab.
+
+use super::tab_motion::TabMotionSliders;
+use crate::*;
+use gpui_component::switch::Switch;
+
+#[path = "../../../tests/smoke/settings.rs"]
+pub(crate) mod smoke;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Category {
+    #[default]
+    Appearance,
+    Terminal,
+    Connections,
+    SessionLogs,
+    Windows,
+}
+
+impl Category {
+    const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Terminal,
+        Self::Connections,
+        Self::SessionLogs,
+        Self::Windows,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Terminal => "Terminal",
+            Self::Connections => "Connections",
+            Self::SessionLogs => "Session logs",
+            Self::Windows => "Windows integration",
+        }
+    }
+}
+
+pub(crate) struct SettingsTab {
+    category: Category,
+    pub(crate) focus: FocusHandle,
+    pub(crate) motion: Entity<TabMotionSliders>,
+    search: Entity<InputState>,
+    jump: Option<&'static str>,
+    pending_jump: Rc<Cell<bool>>,
+    scroll: ScrollHandle,
+}
+
+const OPTIONS: &[(Category, &str, &str)] = &[
+    (Category::Appearance, "Theme", "color palette dark light"),
+    (
+        Category::Appearance,
+        "Reduce motion",
+        "accessibility disable animations",
+    ),
+    (
+        Category::Appearance,
+        "Active tab animation",
+        "effect fast line wave fire lightning off size speed",
+    ),
+    (Category::Terminal, "Font", "typeface font family"),
+    (Category::Terminal, "Font size", "text zoom"),
+    (Category::Terminal, "Line spacing", "line height"),
+    (Category::Terminal, "Padding", "terminal spacing margins"),
+    (Category::Terminal, "Default profile", "startup shell"),
+    (
+        Category::Connections,
+        "Saved connections",
+        "ssh ec2 login add edit jump host folder import",
+    ),
+    (Category::Connections, "SSH broadcast", "send command"),
+    (
+        Category::Connections,
+        "Port forwards",
+        "tunnel kubernetes service local port",
+    ),
+    (
+        Category::SessionLogs,
+        "Record new sessions",
+        "transcript logging",
+    ),
+    (
+        Category::SessionLogs,
+        "Open session logs",
+        "files transcripts folder",
+    ),
+    (
+        Category::Windows,
+        "Open with Relay in File Explorer",
+        "context menu right click folders",
+    ),
+];
+
+fn matching_options(query: &str) -> impl Iterator<Item = (Category, &'static str)> + '_ {
+    OPTIONS
+        .iter()
+        .filter_map(move |&(category, label, keywords)| {
+            let text = format!("{} {label} {keywords}", category.label()).to_lowercase();
+            query
+                .split_whitespace()
+                .all(|word| text.contains(word))
+                .then_some((category, label))
+        })
+}
+
+impl SettingsTab {
+    fn navigate(&mut self, category: Category, jump: Option<&'static str>) {
+        self.category = category;
+        self.jump = jump;
+        self.pending_jump.set(jump.is_some());
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn option(&self, label: &str, element: impl IntoElement, cx: &App) -> Div {
+        let row = div().child(element);
+        if self.jump != Some(label) {
+            return row;
+        }
+        let scroll = self.scroll.clone();
+        let pending = self.pending_jump.clone();
+        row.rounded_md()
+            .border_1()
+            .border_color(cx.theme().ring)
+            .p_2()
+            .on_children_prepainted(move |children, window, cx| {
+                if !pending.replace(false) {
+                    return;
+                }
+                if let Some(target) = children.first() {
+                    let delta = target.bottom() - scroll.bounds().bottom();
+                    if delta > px(0.) {
+                        let scroll = scroll.clone();
+                        window.defer(cx, move |window, _| {
+                            scroll.set_offset(scroll.offset() - point(px(0.), delta + px(12.)));
+                            window.refresh();
+                        });
+                    }
+                }
+            })
+    }
+}
+
+fn save_preference(file: &str, value: &impl serde::Serialize) -> gpui_kit::Result<()> {
+    let directory = storage::directory()?;
+    std::fs::create_dir_all(&directory)?;
+    write_json(&directory.join(file), value)
+}
+
+fn report(result: gpui_kit::Result<()>, window: &mut Window, cx: &mut App) {
+    if let Err(error) = result {
+        crate::ui::toast(
+            window,
+            cx,
+            gpui_component::notification::NotificationType::Error,
+            &error.to_string(),
+        );
+    }
+    cx.refresh_windows();
+}
+
+fn toggle(
+    label: &'static str,
+    checked: bool,
+    change: impl Fn(bool, &mut App) -> gpui_kit::Result<()> + 'static,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(label)
+        .child(
+            Switch::new(label)
+                .checked(checked)
+                .accessibility_label(label)
+                .on_change(move |enabled, window, cx| {
+                    let result = change(*enabled, cx);
+                    report(result, window, cx);
+                }),
+        )
+}
+
+fn choices<T: Clone + PartialEq + 'static>(
+    label: &'static str,
+    selected: T,
+    title: impl Into<SharedString>,
+    options: Vec<(T, SharedString)>,
+    apply: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let apply = Rc::new(apply);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(label)
+        .child(
+            Button::new(label)
+                .outline()
+                .label(title)
+                .accessibility_label(label)
+                .icon(Icon::new(IconName::ChevronDown))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (value, name) in &options {
+                        let current = *value == selected;
+                        let value = value.clone();
+                        let apply = apply.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(name.clone()).checked(current).on_click(
+                                move |_, window, cx| {
+                                    apply(value.clone(), window, cx);
+                                    cx.refresh_windows();
+                                },
+                            ));
+                    }
+                    menu.scrollable(true)
+                }),
+        )
+}
+
+impl Workspace {
+    pub(crate) fn settings_connections_visible(&self, cx: &App) -> bool {
+        matches!(self.tabs.get(self.active), Some(WorkspaceTab::Settings(tab))
+            if tab.read(cx).category == Category::Connections && tab.read(cx).search.read(cx).value().trim().is_empty())
+    }
+
+    pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, WorkspaceTab::Settings(_)))
+        {
+            self.select_tab(index, window, cx);
+            return;
+        }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let tab = cx.new(|cx| SettingsTab {
+            search: search.clone(),
+            category: Category::default(),
+            focus: cx.focus_handle(),
+            motion: cx.new(TabMotionSliders::new),
+            jump: None,
+            pending_jump: Rc::new(Cell::new(false)),
+            scroll: ScrollHandle::new(),
+        });
+        let target = tab.downgrade();
+        cx.subscribe_in(&search, window, move |_, search, event, window, cx| {
+            if let InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            } = event
+            {
+                let query = search.read(cx).value().trim().to_lowercase();
+                if !query.is_empty()
+                    && let Some((category, label)) = matching_options(&query).next()
+                {
+                    let _ = target.update(cx, |tab, _| tab.navigate(category, Some(label)));
+                    search.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.open_tool_tab(WorkspaceTab::Settings(tab), window, cx);
+    }
+
+    pub(crate) fn render_settings(
+        &self,
+        tab: &Entity<SettingsTab>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let state = tab.read(cx);
+        let category = state.category;
+        let focus = state.focus.clone();
+        let motion = state.motion.clone();
+        let search = state.search.clone();
+        let query = search.read(cx).value().trim().to_lowercase();
+        let scroll = state.scroll.clone();
+        let option =
+            |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
+        let narrow = window.viewport_size().width < px(680.);
+        let border = cx.theme().border;
+        let nav = if narrow {
+            let workspace = cx.entity().downgrade();
+            let tab = tab.clone();
+            div()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(border)
+                .child(choices(
+                    "Category",
+                    category,
+                    category.label(),
+                    Category::ALL
+                        .into_iter()
+                        .map(|item| (item, item.label().into()))
+                        .collect(),
+                    move |item, window, cx| {
+                        let search = tab.read(cx).search.clone();
+                        search.update(cx, |input, cx| input.set_value("", window, cx));
+                        tab.update(cx, |state, _| state.navigate(item, None));
+                        let _ = workspace.update(cx, |_, cx| cx.notify());
+                    },
+                ))
+        } else {
+            div()
+                .w(px(208.))
+                .flex_none()
+                .border_r_1()
+                .border_color(border)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_3()
+                .child(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Settings"),
+                )
+                .children(Category::ALL.map(|item| {
+                    let tab = tab.clone();
+                    Button::new(("settings-category", item as usize))
+                        .ghost()
+                        .w_full()
+                        .label(item.label())
+                        .when(item == category, |button| button.primary())
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            let search = tab.read(cx).search.clone();
+                            search.update(cx, |input, cx| input.set_value("", window, cx));
+                            tab.update(cx, |state, _| state.navigate(item, None));
+                            cx.notify();
+                        }))
+                }))
+        };
+        let panel = match category {
+            Category::Appearance => {
+                use appearance::TerminalTheme;
+                let theme = *cx.global::<TerminalTheme>();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(option(
+                        "Theme",
+                        (choices(
+                            "Theme",
+                            theme,
+                            theme.label(),
+                            TerminalTheme::ALL
+                                .into_iter()
+                                .map(|item| (item, item.label().into()))
+                                .collect(),
+                            |theme, window, cx| {
+                                let result = save_preference("terminal-theme.json", &theme)
+                                    .map(|()| appearance::apply_theme(theme, cx));
+                                report(result, window, cx);
+                            },
+                        ))
+                        .into_any_element(),
+                        cx,
+                    ))
+                    .child(option(
+                        "Reduce motion",
+                        (toggle("Reduce motion", cx.reduce_motion(), |enabled, cx| {
+                            save_preference(preferences::MOTION_PREFERENCE, &enabled)?;
+                            cx.set_reduce_motion(enabled);
+                            Ok(())
+                        }))
+                        .into_any_element(),
+                        cx,
+                    ))
+                    .child(option(
+                        "Active tab animation",
+                        (div()
+                            .border_t_1()
+                            .border_color(border)
+                            .pt_4()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Active tab animation"),
+                            )
+                            .child(motion))
+                        .into_any_element(),
+                        cx,
+                    ))
+            }
+            Category::Terminal => self.terminal_settings(tab, cx),
+            Category::Connections => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .flex_none()
+                        .child(option(
+                            "SSH broadcast",
+                            Button::new("settings-broadcast")
+                                .outline()
+                                .label("SSH broadcast")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.toggle_broadcast(window, cx)
+                                }))
+                                .into_any_element(),
+                            cx,
+                        ))
+                        .child(option(
+                            "Port forwards",
+                            Button::new("settings-forwards")
+                                .outline()
+                                .label("Port forwards")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.toggle_forwards(window, cx)
+                                }))
+                                .into_any_element(),
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .mt_3()
+                        .border_1()
+                        .rounded_md()
+                        .border_color(if tab.read(cx).jump == Some("Saved connections") {
+                            cx.theme().ring
+                        } else {
+                            border
+                        })
+                        .child(self.connection_panel(window.viewport_size().width >= px(900.), cx)),
+                ),
+            Category::SessionLogs => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(option(
+                    "Record new sessions",
+                    (toggle(
+                        "Record new sessions",
+                        session_log::enabled().unwrap_or(false),
+                        |enabled, _| session_log::set_enabled(enabled),
+                    ))
+                    .into_any_element(),
+                    cx,
+                ))
+                .child(option(
+                    "Open session logs",
+                    (Button::new("settings-session-logs")
+                        .outline()
+                        .label("Open session logs")
+                        .on_click(|_, window, cx| {
+                            let result = session_log::directory().and_then(|path| {
+                                std::fs::create_dir_all(&path)?;
+                                std::process::Command::new("explorer.exe")
+                                    .arg(path)
+                                    .spawn()?;
+                                Ok(())
+                            });
+                            report(result.map_err(Into::into), window, cx);
+                        }))
+                    .into_any_element(),
+                    cx,
+                )),
+            Category::Windows => {
+                let panel = div();
+                #[cfg(windows)]
+                let panel = panel.child(option(
+                    "Open with Relay in File Explorer",
+                    toggle(
+                        "Open with Relay in File Explorer",
+                        super::explorer::enabled().unwrap_or(false),
+                        |enabled, _| Ok(super::explorer::set_enabled(enabled)?),
+                    )
+                    .into_any_element(),
+                    cx,
+                ));
+                panel
+            }
+        };
+        div()
+            .id("settings-tab")
+            .track_focus(&focus)
+            .tab_group()
+            .flex()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .when(narrow, |root| root.flex_col())
+            .child(nav)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(border)
+                            .child(Input::new(&search).aria_label("Search settings")),
+                    )
+                    .child(if !query.is_empty() {
+                        let results: Vec<_> = matching_options(&query).collect();
+                        div()
+                            .id("settings-search-results")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p_4()
+                            .when(results.is_empty(), |list| {
+                                list.child("No matching settings")
+                            })
+                            .children(results.into_iter().map(|(category, label)| {
+                                let tab = tab.clone();
+                                let search = search.clone();
+                                Button::new(label)
+                                    .ghost()
+                                    .w_full()
+                                    .label(format!("{} / {label}", category.label()))
+                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                        tab.update(cx, |state, _| {
+                                            state.navigate(category, Some(label))
+                                        });
+                                        search.update(cx, |input, cx| {
+                                            input.set_value("", window, cx)
+                                        });
+                                        cx.notify();
+                                    }))
+                            }))
+                            .into_any_element()
+                    } else {
+                        let connections = category == Category::Connections;
+                        div()
+                            .id("settings-content")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .when(!connections, |content| {
+                                content.overflow_y_scroll().track_scroll(&scroll)
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p_4()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_4()
+                                    .when(connections, |content| content.flex_1().min_h_0())
+                                    .when(!connections, |content| {
+                                        content.max_w(px(680.)).flex_none()
+                                    })
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(category.label()),
+                                    )
+                                    .child(panel),
+                            )
+                            .into_any_element()
+                    }),
+            )
+    }
+
+    fn terminal_settings(&self, tab: &Entity<SettingsTab>, cx: &mut Context<Self>) -> Div {
+        let option =
+            |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
+        use terminal_font::{TerminalFont, TerminalLayout, TerminalTypography};
+        let typography = TerminalTypography::current(cx);
+        let layout = typography.layout;
+        let startup = self.startup_profile_id.clone();
+        let title = self.default_launch_profile().name;
+        let mut profiles = vec![(None, "Use configured default".into())];
+        profiles.extend(
+            self.launcher_profiles()
+                .into_iter()
+                .map(|(_, profile)| (Some(profile.id), profile.name.into())),
+        );
+        let workspace = cx.entity().downgrade();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(option(
+                "Font",
+                (choices(
+                    "Font",
+                    typography.choice,
+                    typography.choice.family(),
+                    TerminalFont::ALL
+                        .into_iter()
+                        .map(|item| (item, item.family().into()))
+                        .collect(),
+                    |choice, window, cx| {
+                        let result = TerminalTypography::measure(
+                            choice,
+                            TerminalTypography::current(cx).font_size,
+                            cx,
+                        )
+                        .and_then(|typography| {
+                            save_preference("terminal-font.json", &choice)?;
+                            cx.set_global(typography);
+                            Ok(())
+                        });
+                        report(result, window, cx);
+                    },
+                ))
+                .into_any_element(),
+                cx,
+            ))
+            .child(option(
+                "Font size",
+                (choices(
+                    "Font size",
+                    typography.font_size,
+                    format!("{} px", typography.font_size),
+                    (terminal_font::MIN_FONT_SIZE..=terminal_font::MAX_FONT_SIZE)
+                        .map(|size| (size, format!("{size} px").into()))
+                        .collect(),
+                    |size, _, cx| terminal_font::set_font_size(size, cx),
+                ))
+                .into_any_element(),
+                cx,
+            ))
+            .child(option(
+                "Line spacing",
+                (choices(
+                    "Line spacing",
+                    layout.line_spacing,
+                    format!("{} px", layout.line_spacing),
+                    [0, 4, 8]
+                        .map(|size| (size, format!("{size} px").into()))
+                        .to_vec(),
+                    |line_spacing, _, cx| {
+                        TerminalLayout {
+                            line_spacing,
+                            ..TerminalTypography::current(cx).layout
+                        }
+                        .apply(cx)
+                    },
+                ))
+                .into_any_element(),
+                cx,
+            ))
+            .child(option(
+                "Padding",
+                (choices(
+                    "Padding",
+                    layout.padding,
+                    format!("{} px", layout.padding),
+                    [0, 4, 8]
+                        .map(|size| (size, format!("{size} px").into()))
+                        .to_vec(),
+                    |padding, _, cx| {
+                        TerminalLayout {
+                            padding,
+                            ..TerminalTypography::current(cx).layout
+                        }
+                        .apply(cx)
+                    },
+                ))
+                .into_any_element(),
+                cx,
+            ))
+            .child(option(
+                "Default profile",
+                (choices(
+                    "Default profile",
+                    startup,
+                    title,
+                    profiles,
+                    move |id, window, cx| {
+                        let _ = workspace
+                            .update(cx, |view, cx| view.set_startup_profile(id, window, cx));
+                    },
+                ))
+                .into_any_element(),
+                cx,
+            ))
+    }
+}

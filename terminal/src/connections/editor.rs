@@ -499,7 +499,7 @@ impl Workspace {
             .gap_2()
             .px_3()
             .py_2()
-            .border_t_1()
+            .border_b_1()
             .border_color(cx.theme().border)
             .when_some(self.login_status.clone(), |footer, message| {
                 footer.child(

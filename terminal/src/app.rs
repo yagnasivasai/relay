@@ -313,7 +313,7 @@ pub(super) fn run() {
                     .background_executor()
                     .timer(std::time::Duration::from_secs(if workspace_smoke {
                         // The full desktop fixture waits for paints on throttled Windows runners.
-                        60
+                        90
                     } else {
                         12
                     }));

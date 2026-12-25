@@ -2,10 +2,7 @@
 
 use crate::*;
 use appearance::TabAnimation;
-use gpui_component::{
-    dialog::{DialogAction, DialogClose, DialogFooter},
-    slider::{Slider, SliderState},
-};
+use gpui_component::slider::{Slider, SliderState};
 
 #[path = "../../../tests/smoke/tab_motion.rs"]
 pub(crate) mod smoke;
@@ -36,17 +33,7 @@ impl Default for TabMotionSettings {
 
 impl Global for TabMotionSettings {}
 
-struct TabMotionPreview(Option<TabMotionSettings>);
-
-impl Global for TabMotionPreview {}
-
 impl TabMotionSettings {
-    pub(crate) fn current(cx: &App) -> Self {
-        cx.try_global::<TabMotionPreview>()
-            .and_then(|preview| preview.0)
-            .unwrap_or_else(|| *cx.global::<Self>())
-    }
-
     pub(crate) fn load() -> gpui_kit::Result<Self> {
         let settings: Self = read_json(&preference_path(PREFERENCE)?)?;
         Ok(Self {
@@ -60,25 +47,22 @@ impl TabMotionSettings {
         f32::from(self.size) / 100.
     }
 
-    pub(crate) fn preview_effect(cx: &App) -> Option<TabAnimation> {
-        cx.try_global::<TabMotionPreview>()
-            .and_then(|preview| preview.0)
-            .and_then(|settings| settings.effect)
-    }
-
     pub(crate) fn duration(self, base_millis: u64) -> Duration {
         Duration::from_millis(base_millis * 100 / u64::from(self.speed))
     }
 }
 
-struct TabMotionSliders {
+pub(crate) struct TabMotionSliders {
+    path: Option<PathBuf>,
     effect: TabAnimation,
     size: Entity<SliderState>,
     speed: Entity<SliderState>,
 }
 
 impl TabMotionSliders {
-    fn new(settings: TabMotionSettings, effect: TabAnimation, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        let settings = *cx.global::<TabMotionSettings>();
+        let effect = *cx.global::<TabAnimation>();
         let size = cx.new(|_| {
             SliderState::new()
                 .min(f32::from(MIN))
@@ -93,19 +77,14 @@ impl TabMotionSliders {
                 .step(5.)
                 .default_value(f32::from(settings.speed))
         });
-        cx.observe(&size, |view, _, cx| view.preview(cx)).detach();
-        cx.observe(&speed, |view, _, cx| view.preview(cx)).detach();
+        cx.observe(&size, |_, _, cx| cx.notify()).detach();
+        cx.observe(&speed, |_, _, cx| cx.notify()).detach();
         Self {
+            path: None,
             effect,
             size,
             speed,
         }
-    }
-
-    fn preview(&self, cx: &mut Context<Self>) {
-        cx.set_global(TabMotionPreview(Some(self.settings(cx))));
-        cx.refresh_windows();
-        cx.notify();
     }
 
     fn settings(&self, cx: &App) -> TabMotionSettings {
@@ -118,7 +97,7 @@ impl TabMotionSliders {
 
     fn select_effect(&mut self, effect: TabAnimation, cx: &mut Context<Self>) {
         self.effect = effect;
-        self.preview(cx);
+        cx.notify();
     }
 }
 
@@ -146,6 +125,63 @@ impl Render for TabMotionSliders {
             .flex()
             .flex_col()
             .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        connections_smoke::track(div(), "cancel tab animation", 0, cx).child(
+                            Button::new("cancel-tab-motion")
+                                .label("Cancel")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    let settings = *cx.global::<TabMotionSettings>();
+                                    view.effect = *cx.global::<TabAnimation>();
+                                    view.size.update(cx, |state, cx| {
+                                        state.set_value(f32::from(settings.size), window, cx)
+                                    });
+                                    view.speed.update(cx, |state, cx| {
+                                        state.set_value(f32::from(settings.speed), window, cx)
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(
+                        connections_smoke::track(div(), "apply tab animation", 0, cx).child(
+                            Button::new("apply-tab-motion")
+                                .primary()
+                                .label("Apply")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    let settings = view.settings(cx);
+                                    let result = view
+                                        .path
+                                        .clone()
+                                        .map_or_else(|| preference_path(PREFERENCE), Ok)
+                                        .and_then(|path| {
+                                            if let Some(parent) = path.parent() {
+                                                std::fs::create_dir_all(parent)?;
+                                            }
+                                            write_json(&path, &settings)
+                                        });
+                                    if let Err(error) = result {
+                                        crate::ui::toast(
+                                            window,
+                                            cx,
+                                            gpui_component::notification::NotificationType::Error,
+                                            &format!(
+                                                "Could not save tab animation settings: {error}"
+                                            ),
+                                        );
+                                        return;
+                                    }
+                                    cx.set_global(settings);
+                                    cx.set_global(view.effect);
+                                    cx.refresh_windows();
+                                })),
+                        ),
+                    ),
+            )
             .child(
                 div().flex().flex_col().gap_2().child("Effect").child(
                     connections_smoke::track(div(), "tab animation effect", 0, cx).child(
@@ -208,76 +244,4 @@ impl Render for TabMotionSliders {
             .child(row("Size", settings.size, &self.size))
             .child(row("Speed", settings.speed, &self.speed))
     }
-}
-
-pub(crate) fn open(window: &mut Window, cx: &mut App) {
-    // Let the Settings menu close before moving focus into the dialog.
-    window.defer(cx, |window, cx| match preference_path(PREFERENCE) {
-        Ok(path) => {
-            open_dialog(path, window, cx);
-        }
-        Err(error) => crate::ui::toast(
-            window,
-            cx,
-            gpui_component::notification::NotificationType::Error,
-            &format!("Could not open tab animation settings: {error}"),
-        ),
-    });
-}
-
-fn open_dialog(path: PathBuf, window: &mut Window, cx: &mut App) -> Entity<TabMotionSliders> {
-    let settings = *cx.global::<TabMotionSettings>();
-    let effect = *cx.global::<TabAnimation>();
-    let controls = cx.new(|cx| TabMotionSliders::new(settings, effect, cx));
-    window.open_dialog(cx, {
-        let controls = controls.clone();
-        move |dialog, _, cx| {
-            let controls = controls.clone();
-            let path = path.clone();
-            dialog
-                .title("Animation settings")
-                .child(controls.clone())
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            connections_smoke::track(div(), "cancel tab animation", 0, cx)
-                                .child(DialogClose::new().trigger(|button| button.label("Cancel"))),
-                        )
-                        .child(
-                            connections_smoke::track(div(), "apply tab animation", 0, cx).child(
-                                DialogAction::new().child(
-                                    Button::new("apply-tab-motion").primary().label("Apply"),
-                                ),
-                            ),
-                        ),
-                )
-                .on_ok(move |_, window, cx| {
-                    let settings = controls.read(cx).settings(cx);
-                    let saved = path
-                        .parent()
-                        .map(std::fs::create_dir_all)
-                        .transpose()
-                        .map_err(Into::into)
-                        .and_then(|_| write_json(&path, &settings));
-                    if let Err(error) = saved {
-                        crate::ui::toast(
-                            window,
-                            cx,
-                            gpui_component::notification::NotificationType::Error,
-                            &format!("Could not save tab animation settings: {error}"),
-                        );
-                        return false;
-                    }
-                    cx.set_global(settings);
-                    cx.set_global(controls.read(cx).effect);
-                    window.refresh();
-                    true
-                })
-                .on_close(|_, window, cx| {
-                    cx.set_global(TabMotionPreview(None));
-                    window.refresh();
-                })
-        }
-    });
-    controls
 }

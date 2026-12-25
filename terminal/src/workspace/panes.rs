@@ -9,6 +9,7 @@ pub(crate) enum WorkspaceTab {
     Broadcast(EntityId),
     /// Port forwards, identified by its destination input.
     Forwards(EntityId),
+    Settings(Entity<settings::tab::SettingsTab>),
 }
 
 impl WorkspaceTab {
@@ -16,6 +17,7 @@ impl WorkspaceTab {
         match self {
             Self::Terminal(tab) => tab.dock.entity_id(),
             Self::Kubernetes(id) | Self::Broadcast(id) | Self::Forwards(id) => *id,
+            Self::Settings(tab) => tab.entity_id(),
         }
     }
 
@@ -25,19 +27,23 @@ impl WorkspaceTab {
             Self::Kubernetes(_) => "Kubernetes",
             Self::Broadcast(_) => "SSH broadcast",
             Self::Forwards(_) => "Port forwards",
+            Self::Settings(_) => "Settings",
         }
     }
 
     pub(crate) fn terminal(&self) -> Option<&TerminalTab> {
         match self {
             Self::Terminal(tab) => Some(tab),
-            Self::Kubernetes(_) | Self::Broadcast(_) | Self::Forwards(_) => None,
+            _ => None,
         }
     }
 
     /// Tool tabs hold live state in the workspace and are not saved in a layout.
     pub(crate) fn is_tool(&self) -> bool {
-        matches!(self, Self::Broadcast(_) | Self::Forwards(_))
+        matches!(
+            self,
+            Self::Broadcast(_) | Self::Forwards(_) | Self::Settings(_)
+        )
     }
 }
 
@@ -193,7 +199,9 @@ impl Workspace {
                     profile: KUBERNETES_TAB_PROFILE.into(),
                     dock: None,
                 }),
-                WorkspaceTab::Broadcast(_) | WorkspaceTab::Forwards(_) => None,
+                WorkspaceTab::Broadcast(_)
+                | WorkspaceTab::Forwards(_)
+                | WorkspaceTab::Settings(_) => None,
             })
             .collect();
         // Tool tabs are skipped, so count only the saved tabs before the active one.
@@ -274,6 +282,7 @@ impl Workspace {
     pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut App) {
         let focus = match self.tabs.get(self.active) {
             Some(WorkspaceTab::Kubernetes(_)) => Some(self.kubernetes_focus.clone()),
+            Some(WorkspaceTab::Settings(tab)) => Some(tab.read(cx).focus.clone()),
             Some(WorkspaceTab::Broadcast(_)) => {
                 self.broadcast.as_ref().map(|panel| panel.focus_handle(cx))
             }

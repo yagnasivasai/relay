@@ -20,6 +20,7 @@ use windows_sys::Win32::{
 mod picker;
 
 const LIMIT: usize = 8;
+const FIELD_WIDTH: Pixels = px(180.);
 
 pub(super) struct Manager {
     kubernetes: bool,
@@ -196,6 +197,7 @@ impl Workspace {
         manager.error = None;
         let id = manager.next_id;
         manager.next_id += 1;
+        let submitted_local = manager.local.read(cx).value();
         let (stop, controller) = mpsc::channel();
         let (updates, events) = async_channel::bounded(2);
         match thread::Builder::new()
@@ -235,10 +237,12 @@ impl Workspace {
                 if cx
                     .update(|window, cx| {
                         workspace.update(cx, |view, cx| {
-                            if let Some(row) = view
-                                .forwards
-                                .as_mut()
-                                .and_then(|m| m.rows.iter_mut().find(|r| r.id == id))
+                            let visible = matches!(
+                                view.tabs.get(view.active),
+                                Some(WorkspaceTab::Forwards(_))
+                            );
+                            if let Some(manager) = &mut view.forwards
+                                && let Some(row) = manager.rows.iter_mut().find(|row| row.id == id)
                             {
                                 if matches!(status, Status::Stopped | Status::Failed(_)) {
                                     row.stop = None;
@@ -258,7 +262,20 @@ impl Workspace {
                                         )),
                                         _ => None,
                                     };
+                                    let started = matches!(row.status, Status::Starting)
+                                        && matches!(status, Status::Active);
                                     row.status = status;
+                                    if started
+                                        && manager.next_id == id + 1
+                                        && manager.local.read(cx).value() == submitted_local
+                                    {
+                                        manager.local.update(cx, |input, cx| {
+                                            input.set_value("", window, cx);
+                                            if visible {
+                                                input.focus_handle(cx).focus(window, cx);
+                                            }
+                                        });
+                                    }
                                     if let Some((kind, message)) = toast {
                                         crate::ui::toast(window, cx, kind, &message);
                                     }
@@ -380,27 +397,26 @@ impl Workspace {
                                 }),
                         )
                     })
+                    .child(div().w(FIELD_WIDTH).child(
+                        Input::new(&manager.destination).aria_label(if manager.kubernetes {
+                            "Kubernetes resource (pod/name, service/name or deployment/name)"
+                        } else {
+                            "Remote host"
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
                     .child(
                         div()
-                            .w(px(200.))
-                            .child(Input::new(&manager.destination).aria_label(
-                            if manager.kubernetes {
-                                "Kubernetes resource (pod/name, service/name or deployment/name)"
-                            } else {
-                                "Remote host"
-                            },
-                        )),
-                    )
-                    .child(
-                        div()
-                            .w(px(100.))
+                            .w(FIELD_WIDTH)
                             .child(Input::new(&manager.local).aria_label("Local port")),
                     )
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .child(Input::new(&manager.remote).aria_label("Destination port")),
-                    )
+                    .child(self.forward_destination_port(manager, cx))
                     .child(
                         smoke::track_button(div(), smoke::ButtonKind::Start, cx).child(
                             Button::new("start-forward")

@@ -89,24 +89,19 @@ impl Render for Workspace {
                     this.open_default_profile(None, window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &FocusWorkspaceLauncher, window, cx| {
-                    if !this.profiles_open {
-                        this.remember_focus(window, cx);
-                        this.launcher_focus.focus(window, cx);
-                    }
+                    this.remember_focus(window, cx);
+                    this.launcher_focus.focus(window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &FocusWorkspaceContent, window, cx| {
-                    if this.profiles_open {
-                        return;
-                    }
                     this.focus_active(window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &NextWorkspaceTab, window, cx| {
-                    if !this.profiles_open && this.tabs.len() > 1 {
+                    if this.tabs.len() > 1 {
                         this.select_tab((this.active + 1) % this.tabs.len(), window, cx);
                     }
                 }))
                 .on_action(cx.listener(|this, _: &PreviousWorkspaceTab, window, cx| {
-                    if !this.profiles_open && this.tabs.len() > 1 {
+                    if this.tabs.len() > 1 {
                         this.select_tab(
                             (this.active + this.tabs.len() - 1) % this.tabs.len(),
                             window,
@@ -141,6 +136,7 @@ impl Render for Workspace {
             .flex()
             .size_full()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .overflow_hidden();
         match self.tabs.get(self.active) {
@@ -149,6 +145,9 @@ impl Render for Workspace {
             }
             Some(WorkspaceTab::Kubernetes(_)) => {
                 body = body.child(self.kubernetes_picker(window, cx));
+            }
+            Some(WorkspaceTab::Settings(tab)) => {
+                body = body.child(self.render_settings(tab, window, cx));
             }
             Some(tool @ (WorkspaceTab::Broadcast(_) | WorkspaceTab::Forwards(_))) => {
                 let forwarding = matches!(tool, WorkspaceTab::Forwards(_));
@@ -183,10 +182,18 @@ impl Render for Workspace {
             }
             None => {}
         }
-        root = root.relative().child(body);
-        if self.profiles_open {
-            root = root.child(self.profile_modal(cx));
-        }
+        root = root.relative().child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(body)
+                .when(
+                    self.profiles_open && !self.settings_connections_visible(cx),
+                    |row| row.child(self.connection_drawer(window, cx)),
+                ),
+        );
         root
     }
 }
