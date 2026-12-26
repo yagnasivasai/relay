@@ -599,26 +599,25 @@ impl TerminalView {
             .id("command-panel")
             .occlude()
             .absolute()
-            .top(px(6.))
-            .left(px(6.))
-            .right(px(6.))
+            .top(ui::space::SM)
+            .left(ui::space::SM)
+            .right(ui::space::SM)
             .max_h(relative(0.9))
             .overflow_y_scroll()
-            .p_1()
-            .rounded_md()
+            .p(ui::space::SM)
+            .rounded(ui::tokens::PANEL_RADIUS)
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground)
-            .text_sm()
+            .body_text()
             .shadow_lg()
             .child(
                 div()
                     .flex()
-                    .gap_1()
+                    .gap(ui::space::XS)
                     .items_center()
-                    .child(div().flex_1().min_w_0().child(Input::new(editor).small()))
+                    .child(div().flex_1().min_w_0().child(ui::input(editor)))
                     .child(
-                        Button::new("save-snippet")
-                            .small()
+                        ui::button("save-snippet")
                             .ghost()
                             .label(if saved { "Remove" } else { "Save" })
                             .tooltip("Snippets are saved in plain text. Never save secrets.")
@@ -632,8 +631,7 @@ impl TerminalView {
                             })),
                     )
                     .child(
-                        Button::new("insert-command")
-                            .small()
+                        ui::button("insert-command")
                             .primary()
                             .label("Insert")
                             .disabled(
@@ -650,7 +648,7 @@ impl TerminalView {
                             })),
                     )
                     .child(
-                        Button::new("close-commands")
+                        ui::button("close-commands")
                             .xsmall()
                             .ghost()
                             .icon(Icon::default().path("icons/close.svg"))
@@ -660,7 +658,7 @@ impl TerminalView {
                     ),
             )
             .when(variable && !named_parameters, |panel| {
-                panel.child(Input::new(value).small())
+                panel.child(ui::input(value))
             })
             .when(named_parameters, |panel| {
                 panel.child("Fill in named parameters in Settings → Command library.")
@@ -674,7 +672,7 @@ impl TerminalView {
             })
             .child(
                 div()
-                    .text_xs()
+                    .caption_text()
                     .text_color(cx.theme().muted_foreground)
                     .child(self.commands.message.clone().unwrap_or_else(|| {
                         "Tab completes / Esc closes · Plain text only, no secrets".into()
@@ -689,13 +687,13 @@ impl TerminalView {
                 .when(state.failed, |row| {
                     row.child(
                         div()
-                            .text_xs()
+                            .caption_text()
                             .text_color(cx.theme().danger)
                             .child("History storage unavailable"),
                     )
                 })
                 .child(
-                    Button::new("clear-command-history")
+                    ui::button("clear-command-history")
                         .xsmall()
                         .ghost()
                         .label("Clear history")
@@ -720,14 +718,14 @@ impl TerminalView {
                 div()
                     .id(("suggestion", index))
                     .flex()
-                    .gap_2()
-                    .px_1()
-                    .py_1()
+                    .gap(ui::space::SM)
+                    .px(ui::space::XS)
+                    .py(ui::space::XS)
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().muted))
                     .child(
                         div()
-                            .text_xs()
+                            .caption_text()
                             .text_color(cx.theme().muted_foreground)
                             .child(if is_saved { "Saved" } else { "Recent" }),
                     )

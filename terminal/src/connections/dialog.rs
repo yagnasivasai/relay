@@ -1,5 +1,6 @@
 //! Inline saved connection browser and editor.
 
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 pub(crate) const DIVIDER: Pixels = px(6.);
@@ -125,7 +126,6 @@ impl Workspace {
         available: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let spacing = cx.theme().spacing_tokens();
         let border = cx.theme().border;
         let editor = self.login_editor.as_ref();
         let max_list = available - MIN_EDITOR - DIVIDER;
@@ -154,15 +154,14 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .p_2()
+                    .gap(ui::space::SM)
+                    .p(ui::space::SM)
                     .border_b_1()
                     .border_color(border)
-                    .child(div().flex_1().text_sm().child(notice.clone()))
+                    .child(div().flex_1().body_text().child(notice.clone()))
                     .child(
-                        Button::new("dismiss-import-notice")
+                        ui::button("dismiss-import-notice")
                             .ghost()
-                            .small()
                             .label("Dismiss")
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.clear_import_notice();
@@ -200,12 +199,13 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .when(self.profiles_open, |list| {
-                    list.p(spacing.md).bg(cx.theme().secondary.opacity(0.28))
+                    list.p(ui::space::PANEL)
+                        .bg(cx.theme().secondary.opacity(0.28))
                 })
                 .when(!self.profiles_open && side_by_side, |list| {
-                    list.pr(spacing.md)
+                    list.pr(ui::space::PANEL)
                 })
-                .gap(spacing.sm)
+                .gap(ui::space::SM)
                 .when(side_by_side, |list| {
                     list.w(self.connection_list_width.clamp(MIN_LIST, max_list))
                         .flex_none()
@@ -220,16 +220,12 @@ impl Workspace {
                 })
                 .id("saved-connections-list")
                 .overflow_y_scroll();
-            list = list.child(
-                Input::new(&self.connection_search)
-                    .small()
-                    .aria_label("Search connections"),
-            );
+            list = list.child(ui::search(&self.connection_search, "Search connections"));
             list = self.connection_management(list, cx);
             if editor.is_none()
                 && let Some(status) = &self.login_status
             {
-                list = list.child(div().text_sm().child(status.clone()));
+                list = list.child(div().body_text().child(status.clone()));
             }
             let query = self
                 .connection_search
@@ -266,14 +262,14 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(spacing.md);
+                .p(ui::space::PANEL);
             let (fields, actions) = self.login_form(
                 editor,
                 div()
                     .id("connection-editor-fields")
                     .flex()
                     .flex_col()
-                    .gap(spacing.sm)
+                    .gap(ui::space::SM)
                     .w_full()
                     .max_w(px(560.)),
                 cx,
@@ -287,8 +283,8 @@ impl Workspace {
                     .min_h_0()
                     .child(
                         div()
-                            .px(spacing.md)
-                            .py(spacing.sm)
+                            .px(ui::space::PANEL)
+                            .py(ui::space::SM)
                             .border_b_1()
                             .border_color(border)
                             .font_weight(FontWeight::SEMIBOLD)
@@ -321,7 +317,7 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .p_4();
+            .p(ui::space::LG);
         let Some((folder, managed, profile)) = details else {
             return body.child(
                 div()
@@ -330,10 +326,10 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .h_full()
-                    .gap_3()
+                    .gap(ui::space::MD)
                     .child(
                         div()
-                            .text_sm()
+                            .body_text()
                             .text_color(muted)
                             .child("Select or add a connection"),
                     )
@@ -360,12 +356,11 @@ impl Workspace {
             div()
                 .flex()
                 .flex_col()
-                .gap_4()
+                .gap(ui::space::LG)
                 .max_w(px(600.))
                 .when(show_back, |body| {
                     body.child(
-                        Button::new("back-to-connection-list")
-                            .small()
+                        ui::button("back-to-connection-list")
                             .ghost()
                             .label("Back to connections")
                             .on_click(cx.listener(|view, _, window, cx| {
@@ -382,19 +377,19 @@ impl Workspace {
                         .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap(ui::space::SM)
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .min_w_0()
-                                .gap_1()
-                                .child(div().text_sm().text_color(muted).child(folder))
+                                .gap(ui::space::XS)
+                                .child(div().body_text().text_color(muted).child(folder))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_2()
+                                        .gap(ui::space::SM)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(appearance::profile_icon(&profile.transport))
                                         .child(
@@ -405,11 +400,10 @@ impl Workspace {
                         .child(
                             div()
                                 .flex()
-                                .gap_2()
+                                .gap(ui::space::SM)
                                 .when(managed, |actions| {
                                     actions.child(
-                                        Button::new("edit-selected-connection")
-                                            .small()
+                                        ui::button("edit-selected-connection")
                                             .outline()
                                             .label("Edit")
                                             .disabled(!self.logins_writable)
@@ -427,8 +421,7 @@ impl Workspace {
                                     )
                                 })
                                 .child(
-                                    Button::new("open-selected-connection")
-                                        .small()
+                                    ui::button("open-selected-connection")
                                         .primary()
                                         .label("Connect")
                                         .on_click(cx.listener(move |view, _, window, cx| {
@@ -451,15 +444,15 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .py_2()
+                            .gap(ui::space::SM)
+                            .py(ui::space::SM)
                             .border_t_1()
                             .border_color(border)
                             .child(
                                 div()
                                     .w(px(94.))
                                     .flex_none()
-                                    .text_sm()
+                                    .body_text()
                                     .text_color(muted)
                                     .child(label),
                             )
@@ -509,14 +502,13 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .px_3()
-                            .py_2()
+                            .px(ui::space::MD)
+                            .py(ui::space::SM)
                             .border_b_1()
                             .border_color(cx.theme().border)
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Connections"))
+                            .child(div().section_heading().child("Connections"))
                             .child(
-                                Button::new("close-profile-drawer")
-                                    .small()
+                                ui::button("close-profile-drawer")
                                     .ghost()
                                     .label("Close")
                                     .on_click(cx.listener(|view, _, window, cx| {

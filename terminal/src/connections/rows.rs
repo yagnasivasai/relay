@@ -9,7 +9,7 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .items_center()
-            .gap_1()
+            .gap(ui::space::XS)
             .child(icon.small().flex_shrink_0())
             .child(div().min_w_0().truncate().child(label))
     }
@@ -27,11 +27,11 @@ impl Workspace {
         let mut row = connections_smoke::track(div(), "connection actions", 1, cx)
             .flex()
             .items_center()
-            .gap_1()
-            .rounded_md()
+            .gap(ui::space::XS)
+            .rounded(ui::tokens::CONTROL_RADIUS)
             .when(selected, |row| row.bg(cx.theme().secondary))
             .child(
-                Button::new(SharedString::from(format!("connect-{}", profile.id)))
+                ui::button(SharedString::from(format!("connect-{}", profile.id)))
                     .ghost()
                     .small()
                     .flex_1()
@@ -97,7 +97,7 @@ impl Workspace {
             if managed || password || passphrase {
                 let workspace = cx.entity().downgrade();
                 row = row.child(
-                    Button::new(SharedString::from(format!(
+                    ui::button(SharedString::from(format!(
                         "connection-options-{}",
                         profile.id
                     )))
@@ -309,7 +309,7 @@ impl Workspace {
         };
         let name = SharedString::from(name.to_owned());
         let folder_name = name.clone();
-        let button = Button::new(SharedString::from(format!("empty-visibility-{name}")))
+        let button = ui::button(SharedString::from(format!("empty-visibility-{name}")))
             .xsmall()
             .ghost()
             .icon(Icon::default().path(if hidden {

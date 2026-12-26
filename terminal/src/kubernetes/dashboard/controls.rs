@@ -1,5 +1,6 @@
 //! Dashboard settings and result visibility controls.
 
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 impl Workspace {
@@ -17,14 +18,17 @@ impl Workspace {
         workspace_smoke::track_kubernetes_settings(div(), timing.as_deref(), cx)
             .flex()
             .items_center()
-            .gap_1()
+            .gap(ui::space::XS)
             .ml_auto()
-            .children(
-                timing.map(|label| div().text_xs().text_color(muted).flex_none().child(label)),
-            )
+            .children(timing.map(|label| {
+                div()
+                    .caption_text()
+                    .text_color(muted)
+                    .flex_none()
+                    .child(label)
+            }))
             .child(
-                Button::new("kube-settings")
-                    .small()
+                ui::button("kube-settings")
                     .ghost()
                     .icon(Icon::new(IconName::Settings))
                     .tooltip("Kubernetes settings")

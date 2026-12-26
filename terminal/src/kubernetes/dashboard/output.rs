@@ -1,6 +1,7 @@
 //! Kubernetes command output cards and session log actions.
 
 use crate::broadcast::plain_rows;
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 impl Workspace {
@@ -17,8 +18,7 @@ impl Workspace {
         } else {
             "Collapse cluster panel"
         };
-        Button::new(("kube-toggle-context-panel", index))
-            .small()
+        ui::button(("kube-toggle-context-panel", index))
             .ghost()
             .icon(Icon::new(if collapsed {
                 IconName::ChevronRight
@@ -37,8 +37,7 @@ impl Workspace {
 
     pub(super) fn open_kubernetes_log(run: &KubernetesRun, index: usize) -> Button {
         let path = run.log_path(index);
-        Button::new("open-kube-session-log")
-            .small()
+        ui::button("open-kube-session-log")
             .ghost()
             .label("Open session log")
             .tooltip(if path.is_some() {
@@ -78,40 +77,33 @@ impl Workspace {
             .min_h_0()
             .flex_1()
             .overflow_y_scroll();
-        let mut footer = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .text_xs();
+        let mut footer = ui::toolbar()
+            .px(ui::space::SM)
+            .py(ui::space::XS)
+            .caption_text();
         if let Some(checks) = row.checks.as_ref().filter(|checks| !checks.is_empty()) {
             let pods = checks.iter().find_map(|check| check.pods.as_deref());
             if let Some(pods) = pods {
                 let widths = [0.18, 0.32, 0.10, 0.22, 0.10, 0.08];
-                let line =
-                    |cells: [String; 6], status_color: Hsla| {
-                        div().flex().items_center().w_full().px_2().py_1().children(
-                            cells.into_iter().zip(widths).enumerate().map(
-                                |(index, (cell, width))| {
-                                    div()
-                                        .w(relative(width))
-                                        .min_w_0()
-                                        .flex_none()
-                                        .pr_1()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(if index == 3 {
-                                            status_color
-                                        } else {
-                                            cx.theme().foreground
-                                        })
-                                        .child(cell)
-                                },
-                            ),
-                        )
-                    };
+                let line = |cells: [String; 6], status_color: Hsla| {
+                    ui::table_row().children(cells.into_iter().zip(widths).enumerate().map(
+                        |(index, (cell, width))| {
+                            div()
+                                .w(relative(width))
+                                .min_w_0()
+                                .flex_none()
+                                .pr(ui::space::XS)
+                                .truncate()
+                                .caption_text()
+                                .text_color(if index == 3 {
+                                    status_color
+                                } else {
+                                    cx.theme().foreground
+                                })
+                                .child(cell)
+                        },
+                    ))
+                };
                 content = content.child(
                     line(
                         ["NAMESPACE", "NAME", "READY", "STATUS", "RESTARTS", "AGE"]
@@ -121,13 +113,7 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD),
                 );
                 if pods.is_empty() {
-                    content = content.child(
-                        div()
-                            .p_2()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("No pods returned."),
-                    );
+                    content = content.child(ui::empty_state(cx).child("No pods returned."));
                 }
                 for pod in pods {
                     content = content.child(plain_rows::track(
@@ -142,7 +128,7 @@ impl Workspace {
                             ],
                             Self::kubernetes_status_color(pod.state, cx),
                         )
-                        .font_family("Cascadia Mono"),
+                        .font_family(ui::tokens::CODE_FONT),
                         plain_rows::Part::PodRow,
                         cx,
                     ));
@@ -157,7 +143,7 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(ui::space::XS)
                             .text_color(muted)
                             .child(
                                 div()
@@ -180,16 +166,21 @@ impl Workspace {
                 let summary = div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .px_2()
-                    .py_2()
-                    .text_sm()
+                    .gap(ui::space::XS)
+                    .px(ui::space::SM)
+                    .py(ui::space::SM)
+                    .body_text()
                     .child(
-                        div().flex().flex_wrap().gap_1().child(check.label).child(
-                            div()
-                                .text_color(Self::kubernetes_status_color(state, cx))
-                                .child(check.summary.clone()),
-                        ),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(ui::space::XS)
+                            .child(check.label)
+                            .child(
+                                div()
+                                    .text_color(Self::kubernetes_status_color(state, cx))
+                                    .child(check.summary.clone()),
+                            ),
                     );
                 let output = (!check.output.is_empty()).then(|| {
                     window.use_keyed_state(
@@ -204,8 +195,8 @@ impl Workspace {
                     )
                 });
                 let command = div()
-                    .text_xs()
-                    .font_family("Cascadia Mono")
+                    .caption_text()
+                    .font_family(ui::tokens::CODE_FONT)
                     .child(div().text_color(muted).child(check.command.clone()))
                     .children(output.as_ref().map(|output| {
                         Textarea::new(output)
@@ -213,8 +204,8 @@ impl Workspace {
                             .appearance(false)
                             .w_full()
                             .min_w_0()
-                            .font_family("Cascadia Mono")
-                            .text_xs()
+                            .font_family(ui::tokens::CODE_FONT)
+                            .caption_text()
                             .aria_label("Kubernetes command output")
                     }));
                 let summary = summary.child(plain_rows::track(
@@ -230,7 +221,7 @@ impl Workspace {
             }
         }
         if !run.complete(row) {
-            content = content.child(div().p_2().text_sm().text_color(muted).child(
+            content = content.child(div().p(ui::space::SM).body_text().text_color(muted).child(
                 if run.running() {
                     "Waiting for remaining checks…"
                 } else {

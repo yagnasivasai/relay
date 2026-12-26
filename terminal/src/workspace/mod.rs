@@ -157,10 +157,10 @@ impl Render for Workspace {
                 }))
                 .child(self.title_bar(window, cx));
         if let Some(status) = &self.config_status {
-            root = root.child(div().px_2().child(status.clone()));
+            root = root.child(div().px(ui::space::SM).child(status.clone()));
         }
         if let Some(status) = &self.layout_status {
-            root = root.child(div().px_2().child(status.clone()));
+            root = root.child(div().px(ui::space::SM).child(status.clone()));
         }
         let mut body = div()
             .flex()

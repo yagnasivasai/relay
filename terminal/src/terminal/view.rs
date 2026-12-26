@@ -1,3 +1,5 @@
+use crate::ui;
+use crate::ui::RelayStyle as _;
 #[path = "commands.rs"]
 pub(crate) mod commands;
 use crate::appearance::{TabAnimation, TerminalTheme};
@@ -14,10 +16,9 @@ use crate::{
 };
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable,
-    button::{Button, ButtonVariants},
-    checkbox::Checkbox,
+    button::ButtonVariants,
     dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState},
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{InputEvent, InputState, Textarea, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -1134,14 +1135,14 @@ impl TerminalView {
             .id("terminal-statusbar")
             .flex()
             .items_center()
-            .gap_1()
+            .gap(ui::space::XS)
             .flex_none()
-            .h(px(24.))
-            .px_1()
+            .h(ui::tokens::COMPACT_HEIGHT)
+            .px(ui::space::XS)
             .border_t_1()
             .border_color(cx.theme().status_bar_border)
             .bg(cx.theme().status_bar)
-            .text_xs()
+            .caption_text()
             .text_color(cx.theme().muted_foreground)
             .child(crate::appearance::profile_icon(&self.profile.transport).size(px(12.)))
             .child(
@@ -1150,7 +1151,7 @@ impl TerminalView {
                     .items_center()
                     .flex_1()
                     .min_w_0()
-                    .gap_2()
+                    .gap(ui::space::SM)
                     .child(
                         div()
                             .id("terminal-status-connection")
@@ -1194,7 +1195,7 @@ impl TerminalView {
                 )
             })
             .child(
-                Button::new("production-guard")
+                ui::button("production-guard")
                     .ghost()
                     .xsmall()
                     .label(if self.production { "PROD" } else { "Guard" })
@@ -1209,7 +1210,7 @@ impl TerminalView {
                     })),
             )
             .child(
-                Button::new("command-tools")
+                ui::button("command-tools")
                     .ghost()
                     .xsmall()
                     .icon(Icon::default().path("icons/terminal.svg"))
@@ -1219,7 +1220,7 @@ impl TerminalView {
             )
             .when(self.ssh.is_some() && !self.disconnected, |bar| {
                 bar.child(
-                    Button::new("ssh-health")
+                    ui::button("ssh-health")
                         .ghost()
                         .xsmall()
                         .label(if self.health_task.is_some() {
@@ -1234,7 +1235,7 @@ impl TerminalView {
             .children(size)
             .child(div().flex_none().child("UTF-8"))
             .child(
-                Button::new("close-pane")
+                ui::button("close-pane")
                     .ghost()
                     .xsmall()
                     .flex_none()
@@ -1476,15 +1477,14 @@ impl Render for TerminalView {
                     .top(px(8.))
                     .right(px(12.))
                     .occlude()
-                    .rounded_md()
+                    .rounded(ui::tokens::CONTROL_RADIUS)
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(cx.theme().popover)
                     .shadow_sm()
                     .child(
-                        Button::new("floating-sftp-toggle")
+                        ui::button("floating-sftp-toggle")
                             .ghost()
-                            .small()
                             .icon(Icon::default().path(icon))
                             .tooltip_with_action(label, &ToggleSftp, Some("Terminal"))
                             .accessibility_label(label)
@@ -1508,8 +1508,8 @@ impl Render for TerminalView {
                     .flex()
                     .flex_col()
                     .min_h_0()
-                    .gap_1()
-                    .p_2()
+                    .gap(ui::space::XS)
+                    .p(ui::space::SM)
                     .on_action(cx.listener(|view, _: &DismissTerminalOutput, window, cx| {
                         view.dismiss_terminal_output(window, cx);
                     }))
@@ -1520,8 +1520,7 @@ impl Render for TerminalView {
                             .justify_between()
                             .child("Visible terminal output")
                             .child(
-                                Button::new("close-terminal-readout")
-                                    .small()
+                                ui::button("close-terminal-readout")
                                     .ghost()
                                     .label("Back to terminal")
                                     .on_click(cx.listener(|view, _, window, cx| {
@@ -1562,13 +1561,13 @@ impl Render for TerminalView {
                             .max_w_full()
                             .min_w_0()
                             .occlude()
-                            .rounded_lg()
+                            .rounded(ui::tokens::PANEL_RADIUS)
                             .border_1()
                             .border_color(cx.theme().sidebar_border)
                             .bg(cx.theme().sidebar)
-                            .p_1()
+                            .p(ui::space::XS)
                             .shadow_lg()
-                            .child(Input::new(&self.search).aria_label("Find in scrollback")),
+                            .child(ui::search(&self.search, "Find in scrollback")),
                     ),
             );
         }
@@ -1588,9 +1587,9 @@ impl Render for TerminalView {
                     .left(px(6.))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .px_1()
-                    .rounded_sm()
+                    .gap(ui::space::XS)
+                    .px(ui::space::XS)
+                    .rounded(ui::tokens::CONTROL_RADIUS)
                     .bg(cx.theme().popover)
                     .text_color(cx.theme().popover_foreground)
                     .when(connecting, |status| {
@@ -1611,8 +1610,8 @@ impl Render for TerminalView {
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p_2()
+                .gap(ui::space::XS)
+                .p(ui::space::PANEL)
                 .w_full()
                 .bg(cx.theme().popover)
                 .text_color(cx.theme().popover_foreground)
@@ -1624,11 +1623,11 @@ impl Render for TerminalView {
                 form = form.child(prompt.challenge.instructions.clone());
             }
             for (label, field) in prompt.challenge.prompts.iter().zip(&prompt.fields) {
-                form = form.child(label.prompt.clone()).child(Input::new(field));
+                form = form.child(label.prompt.clone()).child(ui::input(field));
             }
             if prompt.challenge.can_remember {
                 form = form.child(
-                    Checkbox::new("remember-ssh-password")
+                    ui::checkbox("remember-ssh-password")
                         .label("Save in Windows Credential Manager")
                         .checked(prompt.remember)
                         .on_click(cx.listener(|view, checked, _, cx| {
@@ -1643,8 +1642,8 @@ impl Render for TerminalView {
                 form.child(
                     div()
                         .flex()
-                        .gap_2()
-                        .child(Button::new("submit-ssh-auth").label("Continue").on_click(
+                        .gap(ui::space::SM)
+                        .child(ui::button("submit-ssh-auth").label("Continue").on_click(
                             cx.listener(|view, _, window, cx| {
                                 if let Some(prompt) = view.ssh_prompt.take() {
                                     let answers = prompt
@@ -1660,7 +1659,7 @@ impl Render for TerminalView {
                                 cx.notify();
                             }),
                         ))
-                        .child(Button::new("cancel-ssh-auth").label("Cancel").on_click(
+                        .child(ui::button("cancel-ssh-auth").label("Cancel").on_click(
                             cx.listener(|view, _, window, cx| {
                                 view.ssh_prompt = None;
                                 view.focus.focus(window, cx);
@@ -1672,8 +1671,8 @@ impl Render for TerminalView {
         }
         if self.disconnected {
             root = root.child(
-                div().p_1().child(
-                    Button::new("reconnect-session")
+                div().p(ui::space::XS).child(
+                    ui::button("reconnect-session")
                         .label("Reconnect")
                         .on_click(cx.listener(|view, _, window, cx| view.reconnect(window, cx))),
                 ),

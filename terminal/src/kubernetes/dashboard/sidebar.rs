@@ -1,5 +1,6 @@
 //! Context filtering, selection, and run history in the dashboard sidebar.
 
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 impl Workspace {
@@ -51,27 +52,13 @@ impl Workspace {
             .id("kube-sidebar-clusters")
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(ui::space::XS)
             .min_h_0()
             .flex_1()
             .overflow_y_scroll();
         match &self.kubernetes_contexts {
-            None => {
-                list = list.child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child("Reading kubeconfig…"),
-                )
-            }
-            Some(Err(error)) => {
-                list = list.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error.to_string()),
-                )
-            }
+            None => list = list.child(ui::empty_state(cx).child("Reading kubeconfig…")),
+            Some(Err(error)) => list = list.child(ui::error_text(cx).child(error.to_string())),
             Some(Ok(contexts)) => {
                 let statuses: HashMap<_, _> = self
                     .kubernetes_run
@@ -97,14 +84,16 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .rounded_md()
-                            .px_2()
-                            .py_1()
+                            .gap(ui::space::XS)
+                            .rounded(ui::tokens::CONTROL_RADIUS)
+                            .px(ui::space::SM)
+                            .min_h(ui::tokens::ROW_HEIGHT)
+                            .py(ui::space::XS)
+                            .hover(|style| style.bg(cx.theme().secondary_hover))
                             .when(selected, |row| row.bg(panel))
                             .child(
                                 div().flex_1().min_w_0().overflow_hidden().child(
-                                    Checkbox::new(("kube-select", index))
+                                    ui::checkbox(("kube-select", index))
                                         .label(context.clone())
                                         .checked(selected)
                                         .on_click(cx.listener(move |workspace, checked, _, cx| {
@@ -120,7 +109,7 @@ impl Workspace {
                                 ),
                             )
                             .child(
-                                Button::new(("kube-terminal", index))
+                                ui::button(("kube-terminal", index))
                                     .xsmall()
                                     .ghost()
                                     .label("Terminal")
@@ -139,7 +128,7 @@ impl Workspace {
                             )
                             .child(
                                 div()
-                                    .size(px(7.))
+                                    .size(ui::space::SM)
                                     .flex_none()
                                     .rounded_full()
                                     .bg(Self::kubernetes_status_color(status, cx)),
@@ -147,13 +136,11 @@ impl Workspace {
                     );
                 }
                 if shown.is_empty() {
-                    list = list.child(div().text_sm().text_color(muted).child(
-                        if contexts.is_empty() {
-                            "No Kubernetes contexts found."
-                        } else {
-                            "No matching clusters."
-                        },
-                    ));
+                    list = list.child(ui::empty_state(cx).child(if contexts.is_empty() {
+                        "No Kubernetes contexts found."
+                    } else {
+                        "No matching clusters."
+                    }));
                 }
             }
         }
@@ -168,24 +155,27 @@ impl Workspace {
             .flex_none()
             .w(width)
             .min_h_0()
-            .p_2()
-            .gap_2()
-            .children(self.kubernetes_filter.as_ref().map(|input| {
-                Input::new(input)
-                    .small()
-                    .prefix(Icon::new(IconName::Search))
-                    .cleanable(true)
-                    .aria_label("Filter clusters")
-            }))
+            .p(ui::space::SM)
+            .gap(ui::space::SM)
+            .children(
+                self.kubernetes_filter
+                    .as_ref()
+                    .map(|input| ui::search(input, "Filter clusters").cleanable(true)),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_1()
-                    .child(div().text_xs().text_color(muted).child(selection_label))
+                    .gap(ui::space::XS)
                     .child(
-                        Button::new("kube-select-all")
+                        div()
+                            .caption_text()
+                            .text_color(muted)
+                            .child(selection_label),
+                    )
+                    .child(
+                        ui::button("kube-select-all")
                             .xsmall()
                             .ghost()
                             .label(match (query.is_empty(), clear_shown) {
@@ -219,10 +209,9 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .pt_2()
+                    .pt(ui::space::SM)
                     .child(
-                        Button::new("add-kubeconfig")
-                            .small()
+                        ui::button("add-kubeconfig")
                             .ghost()
                             .label("+ Add kubeconfig")
                             .disabled(running)
@@ -231,8 +220,7 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        Button::new("kube-history")
-                            .small()
+                        ui::button("kube-history")
                             .ghost()
                             .label("History")
                             .disabled(running || history.is_empty())

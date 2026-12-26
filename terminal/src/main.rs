@@ -44,12 +44,11 @@ use gpui_kit::base::Placement;
 use gpui_kit::component::{
     self as gpui_component, ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
-    checkbox::Checkbox,
     dock::{
         DockArea, DockAreaState, DockLayout, DockPlacement, DockSkin, InsertTarget, PaneRef,
         PanelId, PanelInfo, PanelState, panel_handle, register_panel,
     },
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement,
 };

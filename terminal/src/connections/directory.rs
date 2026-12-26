@@ -1,5 +1,6 @@
 //! Connection folder toolbar and the grouped saved connection list.
 
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 impl Workspace {
@@ -14,10 +15,9 @@ impl Workspace {
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap_1()
+                .gap(ui::space::XS)
                 .child(
-                    Button::new("new-connection-folder")
-                        .small()
+                    ui::button("new-connection-folder")
                         .icon(Icon::default().path("icons/folder-plus.svg"))
                         .label("New folder")
                         .disabled(!self.logins_writable || self.connection_folder_input.is_some())
@@ -32,15 +32,14 @@ impl Workspace {
                 connections_smoke::track(div(), "rename", 1, cx)
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(ui::space::XS)
                     .child(
                         div()
                             .flex_1()
-                            .child(Input::new(&editor.input).small().aria_label("Folder name")),
+                            .child(ui::input(&editor.input).aria_label("Folder name")),
                     )
                     .child(
-                        Button::new("save-connection-folder")
-                            .small()
+                        ui::button("save-connection-folder")
                             .label(if editor.original.is_some() {
                                 "Rename"
                             } else {
@@ -91,8 +90,7 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        Button::new("cancel-connection-folder")
-                            .small()
+                        ui::button("cancel-connection-folder")
                             .ghost()
                             .label("Cancel")
                             .on_click(cx.listener(|workspace, _, window, cx| {
@@ -112,8 +110,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let workspace = cx.entity().downgrade();
-        Button::new(id)
-            .small()
+        ui::button(id)
             .primary()
             .icon(Icon::default().path(appearance::NEW_TAB))
             .label("Add connection")
@@ -193,8 +190,8 @@ impl Workspace {
         if connections.is_empty() {
             drawer = drawer.child(
                 div()
-                    .py_1()
-                    .text_sm()
+                    .py(ui::space::XS)
+                    .body_text()
                     .text_color(cx.theme().muted_foreground)
                     .child(if searching {
                         "No matching connections"
@@ -231,13 +228,14 @@ impl Workspace {
                 .flex()
                 .w_full()
                 .items_center()
-                .gap_1()
+                .gap(ui::space::XS)
                 .when(self.profiles_open, |header| {
-                    header.rounded_md().bg(cx.theme().muted.opacity(0.55))
+                    header
+                        .rounded(ui::tokens::CONTROL_RADIUS)
+                        .bg(cx.theme().muted.opacity(0.55))
                 })
                 .child(
-                    Button::new(SharedString::from(format!("connection-folder-{folder}")))
-                        .small()
+                    ui::button(SharedString::from(format!("connection-folder-{folder}")))
                         .ghost()
                         .flex_1()
                         .min_w_0()
@@ -261,7 +259,7 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .caption_text()
                         .text_color(cx.theme().muted_foreground)
                         .child(rows.len().to_string()),
                 )
@@ -271,7 +269,7 @@ impl Workspace {
                 .when(builtin, |header| header.child(div().size_5()))
                 .when(custom, |header| {
                     header.child(
-                        Button::new(SharedString::from(format!(
+                        ui::button(SharedString::from(format!(
                             "connection-folder-actions-{folder}"
                         )))
                         .xsmall()
@@ -314,22 +312,29 @@ impl Workspace {
             let header = header.when(!self.profiles_open && builtin, |row| {
                 broadcast::plain_rows::track(row, broadcast::plain_rows::Part::ConnectionFolder, cx)
             });
-            let section = div().flex().flex_col().gap_1().child(header).when(
-                !collapsed && !rows.is_empty(),
-                |section| {
-                    section.child(div().flex().flex_col().px_2().gap_1().children(
-                        rows.into_iter().map(|(managed, profile)| {
-                            self.connection_row(
-                                profile,
-                                managed,
-                                selected == Some((managed, profile.id.as_str())),
-                                narrow,
-                                cx,
-                            )
-                        }),
-                    ))
-                },
-            );
+            let section = div()
+                .flex()
+                .flex_col()
+                .gap(ui::space::XS)
+                .child(header)
+                .when(!collapsed && !rows.is_empty(), |section| {
+                    section.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .px(ui::space::SM)
+                            .gap(ui::space::XS)
+                            .children(rows.into_iter().map(|(managed, profile)| {
+                                self.connection_row(
+                                    profile,
+                                    managed,
+                                    selected == Some((managed, profile.id.as_str())),
+                                    narrow,
+                                    cx,
+                                )
+                            })),
+                    )
+                });
             drawer = drawer.child(section);
         }
         if !searching && !hidden.is_empty() {
@@ -337,11 +342,10 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(ui::space::XS)
                     .child(
-                        Button::new("hidden-connection-folders")
+                        ui::button("hidden-connection-folders")
                             .ghost()
-                            .small()
                             .label(format!("Hidden folders ({})", hidden.len()))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.hidden_connection_folders_open =
@@ -351,7 +355,7 @@ impl Workspace {
                     )
                     .when(self.hidden_connection_folders_open, |section| {
                         section.child(
-                            div().flex().gap_1().flex_wrap().children(
+                            div().flex().gap(ui::space::XS).flex_wrap().children(
                                 hidden
                                     .into_iter()
                                     .map(|folder| self.connection_folder_eye(&folder, true, cx)),
@@ -362,8 +366,7 @@ impl Workspace {
         }
         if self.layout_path.is_some() {
             drawer = drawer.child(
-                Button::new("profile-save-workspace")
-                    .small()
+                ui::button("profile-save-workspace")
                     .ghost()
                     .label("Save workspace layout")
                     .disabled(self.saving)

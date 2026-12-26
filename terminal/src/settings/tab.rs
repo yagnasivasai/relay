@@ -6,8 +6,8 @@ use super::{
     toolbox::{Tool, Toolbox},
 };
 use crate::broadcast::plain_rows::{self, Part};
+use crate::ui::RelayStyle as _;
 use crate::*;
-use gpui_component::switch::Switch;
 
 #[path = "../../../tests/smoke/settings.rs"]
 pub(crate) mod smoke;
@@ -182,10 +182,10 @@ impl SettingsTab {
         }
         let scroll = self.scroll.clone();
         let pending = self.pending_jump.clone();
-        row.rounded_md()
+        row.rounded(ui::tokens::CONTROL_RADIUS)
             .border_1()
             .border_color(cx.theme().ring)
-            .p_2()
+            .p(ui::space::SM)
             .on_children_prepainted(move |children, window, cx| {
                 if !pending.replace(false) {
                     return;
@@ -227,14 +227,10 @@ fn toggle(
     checked: bool,
     change: impl Fn(bool, &mut App) -> gpui_kit::Result<()> + 'static,
 ) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(label)
+    ui::setting_row()
+        .child(div().body_text().child(label))
         .child(
-            Switch::new(label)
+            ui::switch(label)
                 .checked(checked)
                 .accessibility_label(label)
                 .on_change(move |enabled, window, cx| {
@@ -252,15 +248,10 @@ fn choices<T: Clone + PartialEq + 'static>(
     apply: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let apply = Rc::new(apply);
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(label)
+    ui::setting_row()
+        .child(div().body_text().child(label))
         .child(
-            Button::new(label)
+            ui::button(label)
                 .outline()
                 .label(title)
                 .accessibility_label(label)
@@ -386,15 +377,15 @@ impl Workspace {
         } else {
             viewport_width - navigation_width - connections::DIVIDER
         };
-        let search_box = || Input::new(&search).small().aria_label("Search settings");
+        let search_box = || ui::search(&search, "Search settings");
         let border = cx.theme().border;
         let nav = if narrow {
             let workspace = cx.entity().downgrade();
             let tab = tab.clone();
             div()
                 .id("settings-sidebar")
-                .px_4()
-                .py_2()
+                .px(ui::space::LG)
+                .py(ui::space::SM)
                 .border_b_1()
                 .border_color(border)
                 .child(search_box())
@@ -422,14 +413,13 @@ impl Workspace {
                 .bg(cx.theme().secondary.opacity(0.30))
                 .flex()
                 .flex_col()
-                .gap_1()
-                .p_3()
-                .child(div().pb_3().child(search_box()))
+                .gap(ui::space::XS)
+                .p(ui::space::PANEL)
+                .child(div().pb(ui::space::MD).child(search_box()))
                 .children(Category::ALL.into_iter().enumerate().map(|(index, item)| {
                     let tab = tab.clone();
-                    Button::new(("settings-category", index))
+                    ui::button(("settings-category", index))
                         .ghost()
-                        .small()
                         .w_full()
                         .accessibility_label(item.label())
                         .child(
@@ -437,12 +427,12 @@ impl Workspace {
                                 .w_full()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap(ui::space::SM)
                                 .text_left()
                                 .child(
                                     div()
                                         .w(px(2.))
-                                        .h(px(14.))
+                                        .h(ui::space::LG)
                                         .rounded_full()
                                         .when(item == category, |bar| bar.bg(cx.theme().ring)),
                                 )
@@ -461,7 +451,7 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap(ui::space::SECTION)
                     .child(option(
                         "Theme",
                         (choices(
@@ -496,15 +486,11 @@ impl Workspace {
                         (div()
                             .border_t_1()
                             .border_color(border)
-                            .pt_4()
+                            .pt(ui::space::LG)
                             .flex()
                             .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Active tab animation"),
-                            )
+                            .gap(ui::space::MD)
+                            .child(div().section_heading().child("Active tab animation"))
                             .child(motion))
                         .into_any_element(),
                         cx,
@@ -513,14 +499,17 @@ impl Workspace {
             Category::Terminal => self.terminal_settings(tab, cx),
             Category::Connections => {
                 let highlighted = tab.read(cx).jump == Some("Saved connections");
-                let available = content_width - px(32.);
+                let available = content_width - ui::space::PAGE * 2.;
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .when(highlighted, |panel| {
-                        panel.rounded_md().border_1().border_color(cx.theme().ring)
+                        panel
+                            .rounded(ui::tokens::CONTROL_RADIUS)
+                            .border_1()
+                            .border_color(cx.theme().ring)
                     })
                     .child(self.connection_panel(
                         if highlighted {
@@ -542,7 +531,7 @@ impl Workspace {
             Category::SessionLogs => div()
                 .flex()
                 .flex_col()
-                .gap_4()
+                .gap(ui::space::SECTION)
                 .child(option(
                     "Record new sessions",
                     (toggle(
@@ -555,7 +544,7 @@ impl Workspace {
                 ))
                 .child(option(
                     "Open session logs",
-                    (Button::new("settings-session-logs")
+                    (ui::button("settings-session-logs")
                         .outline()
                         .label("Open session logs")
                         .on_click(|_, window, cx| {
@@ -621,17 +610,17 @@ impl Workspace {
                         .id("settings-search-results")
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap(ui::space::XS)
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .p_4()
+                        .p(ui::space::LG)
                         .when(results.is_empty(), |list| {
-                            list.child("No matching settings")
+                            list.child(ui::empty_state(cx).child("No matching settings"))
                         })
                         .children(results.into_iter().map(|(category, label)| {
                             let tab = tab.clone();
-                            Button::new(label)
+                            ui::button(label)
                                 .ghost()
                                 .w_full()
                                 .label(if category.label() == label {
@@ -665,18 +654,15 @@ impl Workspace {
                         .child(
                             div()
                                 .w_full()
-                                .p_4()
+                                .p(ui::space::PAGE)
                                 .flex()
                                 .flex_col()
-                                .gap_4()
+                                .gap(ui::space::SECTION)
                                 .when(connections, |content| content.flex_1().min_h_0())
-                                .when(!connections, |content| content.max_w(px(680.)).flex_none())
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(category.label()),
-                                )
+                                .when(!connections, |content| {
+                                    content.max_w(ui::tokens::SETTINGS_CONTENT).flex_none()
+                                })
+                                .child(div().page_heading().child(category.label()))
                                 .child(panel)
                                 .map(|page| {
                                     plain_rows::track(
@@ -710,7 +696,7 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(ui::space::SECTION)
             .child(option(
                 "Font",
                 (choices(

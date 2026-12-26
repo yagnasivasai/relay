@@ -339,8 +339,8 @@ async fn measure(cx: &mut AsyncWindowContext, width: Pixels) -> anyhow::Result<B
         };
         anyhow::ensure!(
             probe.fields_aligned.borrow().iter().all(|aligned| *aligned)
-                && close(a.size.height, px(30.))
-                && close(b.size.height, px(30.))
+                && close(a.size.height, crate::ui::tokens::ROW_HEIGHT)
+                && close(b.size.height, crate::ui::tokens::ROW_HEIGHT)
                 && a.size.width > drawer.size.width * 0.8
                 && b.size.width > drawer.size.width * 0.8
                 && close(a.left(), b.left())

@@ -12,8 +12,7 @@ impl Workspace {
         let muted = cx.theme().muted_foreground;
         let workspace = cx.entity().downgrade();
         let custom_presets = self.kubernetes_custom_presets.clone();
-        let presets = Button::new("kube-presets")
-            .small()
+        let presets = ui::button("kube-presets")
             .outline()
             .label("Presets")
             .dropdown_menu(move |mut menu, window, cx| {
@@ -50,17 +49,12 @@ impl Workspace {
                 }
                 menu
             });
-        let toolbar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_2()
+        let toolbar = ui::toolbar()
+            .px(ui::space::LG)
+            .py(ui::space::SM)
             .child(presets)
             .child(
-                Button::new("kube-explorer")
-                    .small()
+                ui::button("kube-explorer")
                     .ghost()
                     .label("Resources")
                     .when(self.kubernetes_explorer_open, |button| button.primary())
@@ -69,8 +63,7 @@ impl Workspace {
                     })),
             )
             .child(
-                Button::new("kube-live-logs")
-                    .small()
+                ui::button("kube-live-logs")
                     .ghost()
                     .label("Live logs")
                     .when(self.kube_logs.is_some(), |button| button.primary())
@@ -81,8 +74,7 @@ impl Workspace {
                 let suggestion = self.kubernetes_suggestion.clone();
                 let command_input = input.clone();
                 let field = div().flex_1().min_w_0().relative().child(
-                    Input::new(input)
-                        .small()
+                    ui::input(input)
                         .bordered(!invalid)
                         .prefix(div().text_color(muted).child("kubectl"))
                         .aria_label(if invalid {
@@ -95,7 +87,7 @@ impl Workspace {
                     field
                         .border_1()
                         .border_color(cx.theme().danger)
-                        .rounded_md()
+                        .rounded(ui::tokens::CONTROL_RADIUS)
                         .with_animation(
                             "invalid-kubectl-command",
                             Animation::new(Duration::from_millis(280)),
@@ -113,12 +105,12 @@ impl Workspace {
                     .items_center()
                     .flex_1()
                     .min_w(px(180.))
-                    .gap_1()
+                    .gap(ui::space::XS)
                     .child(field)
                     .flex_wrap()
                     .children(suggestion.map(|suggestion| {
                         div().w_full().child(
-                            Button::new("apply-kubernetes-command-suggestion")
+                            ui::button("apply-kubernetes-command-suggestion")
                                 .xsmall()
                                 .ghost()
                                 .label(format!("Did you mean {suggestion}? Press Tab to accept"))

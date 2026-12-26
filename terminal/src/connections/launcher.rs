@@ -199,7 +199,7 @@ impl Workspace {
 
     pub(crate) fn quick_launch_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
-        Button::new("quick-launch")
+        ui::button("quick-launch")
             .track_focus(&self.launcher_focus)
             .ghost()
             .small()

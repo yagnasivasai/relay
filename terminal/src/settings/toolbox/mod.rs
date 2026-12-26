@@ -1,6 +1,5 @@
 use crate::broadcast::plain_rows::{self, Part};
 use crate::*;
-use gpui_component::switch::Switch;
 
 mod calculators;
 mod network;
@@ -139,44 +138,33 @@ impl Toolbox {
     }
 
     fn network_panel(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(field("Host name or address", &self.host))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .children(
-                        [(false, "Ping"), (true, "Traceroute")].map(|(trace, label)| {
-                            Button::new(label)
-                                .outline()
-                                .label(label)
-                                .disabled(self.pending.is_some())
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    let host = view.host.read(cx).value().to_string();
-                                    view.start(
-                                        Tool::Network,
-                                        move || network::diagnostic(&host, trace),
-                                        cx,
-                                    );
-                                }))
-                        }),
-                    ),
-            )
+        ui::stack()
+            .child(ui::field("Host name or address", &self.host))
+            .child(div().flex().gap(ui::space::SM).children(
+                [(false, "Ping"), (true, "Traceroute")].map(|(trace, label)| {
+                    ui::button(label)
+                        .outline()
+                        .label(label)
+                        .disabled(self.pending.is_some())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let host = view.host.read(cx).value().to_string();
+                            view.start(
+                                Tool::Network,
+                                move || network::diagnostic(&host, trace),
+                                cx,
+                            );
+                        }))
+                }),
+            ))
     }
 
     fn subnet_panel(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(field("Address with prefix or netmask", &self.subnet))
-            .child(field("Membership address (optional)", &self.member))
-            .child(field("Split prefix (optional)", &self.split))
+        ui::stack()
+            .child(ui::field("Address with prefix or netmask", &self.subnet))
+            .child(ui::field("Membership address (optional)", &self.member))
+            .child(ui::field("Split prefix (optional)", &self.split))
             .child(
-                Button::new("calculate-subnet")
+                ui::button("calculate-subnet")
                     .primary()
                     .label("Calculate")
                     .on_click(cx.listener(|view, _, _, cx| {
@@ -194,17 +182,14 @@ impl Toolbox {
 
     fn api_panel(&self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity().downgrade();
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
+        ui::stack()
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .gap(ui::space::SM)
                     .items_center()
                     .child(
-                        Button::new("api-method")
+                        ui::button("api-method")
                             .outline()
                             .label(self.method)
                             .dropdown_menu(move |menu, _, _| {
@@ -225,7 +210,7 @@ impl Toolbox {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.url).small().aria_label("Request URL")),
+                            .child(ui::input(&self.url).aria_label("Request URL")),
                     ),
             )
             .child(
@@ -242,10 +227,10 @@ impl Toolbox {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(ui::space::SM)
                     .child("Follow redirects")
                     .child(
-                        Switch::new("api-redirects")
+                        ui::switch("api-redirects")
                             .checked(self.redirects)
                             .accessibility_label("Follow redirects")
                             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
@@ -257,9 +242,9 @@ impl Toolbox {
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .gap(ui::space::SM)
                     .child(
-                        Button::new("api-send")
+                        ui::button("api-send")
                             .primary()
                             .label("Send")
                             .disabled(self.pending.is_some())
@@ -269,7 +254,7 @@ impl Toolbox {
                             })),
                     )
                     .child(
-                        Button::new("api-copy")
+                        ui::button("api-copy")
                             .outline()
                             .label("Copy as curl")
                             .on_click(cx.listener(|view, _, _, cx| match view.request(cx) {
@@ -286,35 +271,35 @@ impl Toolbox {
     }
 
     fn cron_panel(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(field(
+        ui::stack()
+            .child(ui::field(
                 "Schedule (minute, hour, day, month, weekday)",
                 &self.schedule,
             ))
-            .child(div().flex().flex_wrap().gap_1().children(CRON_PRESETS.map(
-                |(label, schedule)| {
-                    Button::new(label)
-                        .small()
-                        .outline()
-                        .label(label)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.schedule
-                                .update(cx, |input, cx| input.set_value(schedule, window, cx));
-                            view.results.remove(&Tool::Cron);
-                            cx.notify();
-                        }))
-                },
-            )))
-            .child(field("Command", &self.command))
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap(ui::space::XS)
+                    .children(CRON_PRESETS.map(|(label, schedule)| {
+                        ui::button(label)
+                            .outline()
+                            .label(label)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.schedule
+                                    .update(cx, |input, cx| input.set_value(schedule, window, cx));
+                                view.results.remove(&Tool::Cron);
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .child(ui::field("Command", &self.command))
+            .child(
+                div()
+                    .flex()
+                    .gap(ui::space::SM)
                     .child(
-                        Button::new("cron-preview")
+                        ui::button("cron-preview")
                             .primary()
                             .label("Preview next runs")
                             .on_click(cx.listener(|view, _, _, cx| {
@@ -344,7 +329,7 @@ impl Toolbox {
                             })),
                     )
                     .child(
-                        Button::new("cron-copy")
+                        ui::button("cron-copy")
                             .outline()
                             .label("Copy crontab line")
                             .on_click(cx.listener(|view, _, _, cx| match view.cron_line(cx) {
@@ -356,15 +341,6 @@ impl Toolbox {
     }
 }
 
-fn field(label: &'static str, state: &Entity<InputState>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(label)
-        .child(Input::new(state).small().aria_label(label))
-}
-
 impl Render for Toolbox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = match self.tool {
@@ -373,24 +349,20 @@ impl Render for Toolbox {
             Tool::Api => self.api_panel(cx),
             Tool::Cron => self.cron_panel(cx),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
+        ui::stack()
             .child(plain_rows::track(
                 panel,
                 Part::SettingsStack(self.tool.label()),
                 cx,
             ))
             .when(self.pending == Some(self.tool), |panel| {
-                panel.child("Running…")
+                panel.child(ui::helper(cx).child("Running…"))
             })
             .when_some(self.results.get(&self.tool).cloned(), |panel, result| {
                 let copied = result.clone();
                 panel
                     .child(
-                        Button::new("copy-toolbox-result")
-                            .small()
+                        ui::button("copy-toolbox-result")
                             .ghost()
                             .label("Copy result")
                             .on_click(move |_, _, cx| {
@@ -398,7 +370,7 @@ impl Render for Toolbox {
                             }),
                     )
                     .child(plain_rows::track(
-                        div().font_family("Cascadia Mono").text_sm().child(result),
+                        ui::code_output().child(result),
                         Part::ToolResult,
                         cx,
                     ))

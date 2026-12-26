@@ -208,8 +208,7 @@ impl Workspace {
                         values: Result<Vec<String>, String>,
                         field: Field| {
             let workspace = workspace.clone();
-            Button::new(id)
-                .small()
+            ui::button(id)
                 .outline()
                 .label(label)
                 .icon(Icon::new(IconName::ChevronDown))
@@ -252,7 +251,7 @@ impl Workspace {
             div()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(ui::space::XS)
                 .child(dropdown(
                     "forward-context-menu",
                     "Context",
@@ -262,13 +261,13 @@ impl Workspace {
                 .child(
                     div()
                         .w(FIELD_WIDTH)
-                        .child(Input::new(&manager.context).aria_label("Kubernetes context")),
+                        .child(ui::input(&manager.context).aria_label("Kubernetes context")),
                 )
                 .into_any_element(),
             div()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(ui::space::XS)
                 .child(dropdown(
                     "forward-namespace-menu",
                     "Namespace",
@@ -278,7 +277,7 @@ impl Workspace {
                 .child(
                     div()
                         .w(FIELD_WIDTH)
-                        .child(Input::new(&manager.namespace).aria_label("Namespace")),
+                        .child(ui::input(&manager.namespace).aria_label("Namespace")),
                 )
                 .into_any_element(),
             dropdown("forward-service-menu", "Service", services, Field::Service)
@@ -302,7 +301,7 @@ impl Workspace {
     pub(super) fn forward_destination_port(&self, manager: &Manager, cx: &App) -> AnyElement {
         let input = div()
             .w(FIELD_WIDTH)
-            .child(Input::new(&manager.remote).aria_label("Destination port"));
+            .child(ui::input(&manager.remote).aria_label("Destination port"));
         let destination = manager.destination.read(cx).value();
         let ports = destination
             .trim()
@@ -320,11 +319,10 @@ impl Workspace {
         div()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(ui::space::XS)
             .child(input)
             .child(
-                Button::new("forward-service-port")
-                    .small()
+                ui::button("forward-service-port")
                     .outline()
                     .label("Service ports")
                     .icon(Icon::new(IconName::ChevronDown))

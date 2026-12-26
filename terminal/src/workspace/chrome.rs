@@ -1,5 +1,6 @@
 //! Workspace title bar, tab strip, and tab switching menus.
 
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 #[derive(Clone)]
@@ -58,8 +59,8 @@ impl Render for DraggedTab {
             }
         }
         div()
-            .px_3()
-            .py_1()
+            .px(ui::space::MD)
+            .py(ui::space::XS)
             .bg(cx.theme().tab_active)
             .text_color(cx.theme().tab_active_foreground)
             .border_1()
@@ -224,7 +225,7 @@ impl Workspace {
                         .gap(spacing.xs)
                         .border_r_1()
                         .border_color(cx.theme().title_bar_border)
-                        .text_sm()
+                        .body_text()
                         .cursor_pointer()
                         .tab_index(0)
                         .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {
@@ -335,7 +336,7 @@ impl Workspace {
                                 .opacity(if active { 1. } else { 0. })
                                 .group_hover("workspace-tab", |style| style.opacity(1.))
                                 .child(
-                                    Button::new(("close-workspace-tab", index))
+                                    ui::button(("close-workspace-tab", index))
                                         .ghost()
                                         .xsmall()
                                         .icon(Icon::default().path("icons/close.svg"))
@@ -406,9 +407,8 @@ impl Workspace {
             self.tab_hover.painted.set(None);
         }
         let button = |id, label: &'static str, icon: Icon| {
-            Button::new(id)
+            ui::button(id)
                 .ghost()
-                .small()
                 .icon(icon)
                 .tooltip(label)
                 .accessibility_label(label)
@@ -431,8 +431,8 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .flex_none()
-                        .gap_1()
-                        .px_1()
+                        .gap(ui::space::XS)
+                        .px(ui::space::XS)
                         .child(
                             div()
                                 .relative()
@@ -491,8 +491,8 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .flex_none()
-                        .gap_1()
-                        .px_1()
+                        .gap(ui::space::XS)
+                        .px(ui::space::XS)
                         .child(
                             button("profiles", "Settings", Icon::new(IconName::Settings)).on_click(
                                 cx.listener(|workspace, _, window, cx| {

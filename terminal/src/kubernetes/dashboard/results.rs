@@ -1,6 +1,7 @@
 //! Kubernetes result tabs, comparison layouts, and output cards.
 
 use crate::broadcast::plain_rows;
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 impl Workspace {
@@ -106,9 +107,9 @@ impl Workspace {
         let Some(run) = &self.kubernetes_run else {
             return div()
                 .flex_1()
-                .px_4()
-                .py_2()
-                .text_sm()
+                .px(ui::space::LG)
+                .py(ui::space::SM)
+                .body_text()
                 .text_color(muted)
                 .child("Select clusters and run a check to see results here.")
                 .into_any_element();
@@ -187,7 +188,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .gap_2()
+            .gap(ui::space::SM)
             .when(!compare, |results| {
                 results.child(
                     div()
@@ -195,8 +196,8 @@ impl Workspace {
                         .flex_wrap()
                         .items_center()
                         .min_w_0()
-                        .gap_2()
-                        .px_4()
+                        .gap(ui::space::SM)
+                        .px(ui::space::LG)
                         .child(self.kubernetes_result_tabs(run, cx))
                         .child(self.kubernetes_context_panel_toggle(run, run.active, cx))
                         .when(!active_collapsed, |header| {
@@ -211,17 +212,16 @@ impl Workspace {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px_4()
-                    .py_1()
-                    .child(div().text_xs().text_color(muted).child(format!(
+                    .gap(ui::space::SM)
+                    .px(ui::space::LG)
+                    .py(ui::space::XS)
+                    .child(div().caption_text().text_color(muted).child(format!(
                         "{} · {}",
                         run.plan.label(),
                         run.plan.scope()
                     )))
                     .children(run.running().then(|| {
-                        Button::new("stop-kubernetes")
-                            .small()
+                        ui::button("stop-kubernetes")
                             .ghost()
                             .label("Stop")
                             .on_click(cx.listener(|workspace, _, _, cx| {
@@ -229,7 +229,7 @@ impl Workspace {
                             }))
                     }))
                     .children((!run.running()).then(|| {
-                        Button::new("retry-kubernetes")
+                        ui::button("retry-kubernetes")
                             .disabled(!run.can_retry())
                             .small()
                             .ghost()
@@ -270,8 +270,8 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .gap_2()
-            .p_2()
+            .gap(ui::space::SM)
+            .p(ui::space::SM)
             .children(run.rows.chunks(columns).enumerate().map(|(row, contexts)| {
                 let any_expanded = contexts
                     .iter()
@@ -280,7 +280,7 @@ impl Workspace {
                     .flex()
                     .when(any_expanded, |row| row.flex_1().min_h(px(238.)))
                     .when(!any_expanded, |row| row.flex_none())
-                    .gap_2()
+                    .gap(ui::space::SM)
                     .children(contexts.iter().enumerate().map(|(column, item)| {
                         div()
                             .flex()
@@ -318,16 +318,16 @@ impl Workspace {
         let header = div()
             .flex()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
+            .gap(ui::space::XS)
+            .px(ui::space::SM)
+            .py(ui::space::XS)
             .font_weight(FontWeight::SEMIBOLD)
             .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .body_text()
                     .truncate()
                     .child(row.context.clone()),
             )
@@ -367,7 +367,7 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
-            .gap_1();
+            .gap(ui::space::XS);
         for (index, row) in run.rows.iter().enumerate() {
             let color = Self::kubernetes_status_color(run.status(row), cx);
             let active = run.active == index;
@@ -376,9 +376,9 @@ impl Workspace {
                     .id(("kube-result-tab", index))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
+                    .gap(ui::space::XS)
+                    .px(ui::space::SM)
+                    .py(ui::space::XS)
                     .flex_none()
                     .max_w(px(210.))
                     .border_b_2()
@@ -393,7 +393,7 @@ impl Workspace {
                         }
                     }))
                     .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
-                    .child(div().text_sm().truncate().child(row.context.clone())),
+                    .child(div().body_text().truncate().child(row.context.clone())),
             );
         }
         tabs

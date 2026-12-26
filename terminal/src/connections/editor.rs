@@ -1,15 +1,21 @@
 //! SSH and EC2 login editor, keyboard focus, and save controls.
 
+use crate::ui::RelayStyle as _;
 use crate::*;
 use gpui_component::notification::NotificationType;
 
 fn login_field(editor: &LoginEditor, label: &'static str, index: usize, cx: &App) -> Div {
     let input = &editor.fields[index];
-    let field = crate::ui::labeled_input(label, input, cx);
+    let field = ui::field(label, input);
     if editor.show_validation
         && let Some(error) = editor.field_error(index, &input.read(cx).value())
     {
-        field.child(div().text_xs().text_color(cx.theme().danger).child(error))
+        field.child(
+            div()
+                .caption_text()
+                .text_color(cx.theme().danger)
+                .child(error),
+        )
     } else {
         field
     }
@@ -17,16 +23,16 @@ fn login_field(editor: &LoginEditor, label: &'static str, index: usize, cx: &App
 
 impl Workspace {
     fn ec2_key_form(&self, editor: &LoginEditor, cx: &mut Context<Self>) -> impl IntoElement {
-        let field = |label, input| crate::ui::labeled_input(label, input, cx);
+        let field = ui::field;
         let username = editor.fields[2].clone();
         let selected = username.read(cx).value().to_string();
         let mut form = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(ui::space::XS)
             .child(login_field(editor, "Profile Name", 0, cx))
             .child(
-                div().flex().gap_1().children(
+                div().flex().gap(ui::space::XS).children(
                     [
                         ("Ubuntu", "ubuntu"),
                         ("Amazon Linux", "ec2-user"),
@@ -35,9 +41,8 @@ impl Workspace {
                     .into_iter()
                     .map(|(label, user)| {
                         let username = username.clone();
-                        Button::new(format!("ec2-os-{user}"))
-                            .small()
-                            .rounded(px(999.))
+                        ui::button(format!("ec2-os-{user}"))
+                            .rounded_full()
                             .label(label)
                             .when(selected == user, |button| button.primary())
                             .on_click(move |_, window, cx| {
@@ -54,7 +59,7 @@ impl Workspace {
         {
             let input = editor.fields[5].clone();
             form = form.child(
-                Button::new("ec2-key-picker")
+                ui::button("ec2-key-picker")
                     .label("Choose key fileâ€¦")
                     .on_click(cx.listener(move |_, _, window, cx| {
                         let owner = ec2_key_picker::owner(window);
@@ -91,7 +96,7 @@ impl Workspace {
         form = form
             .child(field("Passphrase (optional)", &editor.passphrase))
             .child(
-                Button::new("ec2-advanced")
+                ui::button("ec2-advanced")
                     .track_focus(&self.profiles_advanced_focus)
                     .ghost()
                     .label(if editor.advanced {
@@ -108,14 +113,13 @@ impl Workspace {
             );
         if editor.advanced {
             form = form
-                .child(div().text_xs().child("Host verification"))
+                .child(div().field_label().child("Host verification"))
                 .child(
-                    div().flex().gap_1().children(
+                    div().flex().gap(ui::space::XS).children(
                         [("Trust on First Use", false), ("Known hosts", true)]
                             .into_iter()
                             .map(|(label, strict)| {
-                                Button::new(("ec2-trust", usize::from(strict)))
-                                    .small()
+                                ui::button(("ec2-trust", usize::from(strict)))
                                     .label(label)
                                     .when(editor.require_known_hosts == strict, |button| {
                                         button.primary()
@@ -154,8 +158,8 @@ impl Workspace {
                 .map(|(_, name)| name.clone())
                 .unwrap_or(selected);
             form = form
-                .child(div().text_xs().child("Jump Host (optional)"))
-                .child(Button::new("ec2-jump-host").label(label).dropdown_menu(
+                .child(div().caption_text().child("Jump Host (optional)"))
+                .child(ui::button("ec2-jump-host").label(label).dropdown_menu(
                     move |mut menu, _, _| {
                         for (id, name) in &hosts {
                             let id = id.clone();
@@ -239,8 +243,7 @@ impl Workspace {
         let selected = editor.folder.clone();
         let folders = self.saved_logins.folders.clone();
         let workspace = cx.entity().downgrade();
-        let button = Button::new("login-destination-folder")
-            .small()
+        let button = ui::button("login-destination-folder")
             .track_focus(&self.profiles_folder_focus)
             .icon(Icon::new(IconName::ChevronDown))
             .label(selected.as_deref().unwrap_or(default).to_owned())
@@ -268,8 +271,8 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
-            .child(div().text_sm().child("Save to folder"))
+            .gap(ui::space::SM)
+            .child(div().body_text().child("Save to folder"))
             .child(button)
     }
 }
@@ -320,9 +323,8 @@ impl Workspace {
             editor.jump_fields.clone(),
             editor.jump_password.clone(),
         );
-        div().flex().flex_col().gap_1().child(
-            Button::new("ssh-jump-saved-login")
-                .small()
+        div().flex().flex_col().gap(ui::space::XS).child(
+            ui::button("ssh-jump-saved-login")
                 .icon(Icon::new(IconName::ChevronDown))
                 .label(label)
                 .accessibility_label("Jump through a saved login")
@@ -376,13 +378,13 @@ impl Workspace {
             }
             if !editor.iam {
                 drawer = drawer
-                        .child(div().text_xs().child("Password (optional)"))
-                        .child(Input::new(&editor.password).aria_label("SSH password"))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                        .child(div().field_label().child("Password (optional)"))
+                        .child(ui::input(&editor.password).aria_label("SSH password"))
+                        .child(div().caption_text().text_color(cx.theme().muted_foreground)
                             .child("Enter a password to save it in Windows Credential Manager. Leave it blank to keep a saved password or be prompted when connecting."));
             }
             drawer = drawer.child(
-                Button::new("ssh-login-advanced")
+                ui::button("ssh-login-advanced")
                     .track_focus(&self.profiles_advanced_focus)
                     .ghost()
                     .label(if editor.advanced {
@@ -400,28 +402,28 @@ impl Workspace {
             if editor.advanced {
                 drawer = drawer.child(self.saved_jump_picker(editor, cx));
                 drawer = drawer
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Jump host (optional)"))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                        .child(div().section_heading().child("Jump host (optional)"))
+                        .child(div().caption_text().text_color(cx.theme().muted_foreground)
                             .child("Connect through another SSH server. Leave the address blank for a direct connection or to use saved jump profiles."))
                         .children(JUMP_FIELDS.iter().zip(&editor.jump_fields).map(|(label, input)| {
-                            crate::ui::labeled_input(label, input, cx)
+                            ui::field(label, input)
                         }))
-                        .child(div().text_xs().child("Jump password (optional)"))
-                        .child(Input::new(&editor.jump_password).aria_label("Jump host password"))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                        .child(div().field_label().child("Jump password (optional)"))
+                        .child(ui::input(&editor.jump_password).aria_label("Jump host password"))
+                        .child(div().caption_text().text_color(cx.theme().muted_foreground)
                             .child("Leave the jump username blank to use your SSH username. An entered password is saved in Windows Credential Manager."));
-                drawer = drawer.child(div().text_xs().text_color(cx.theme().muted_foreground)
+                drawer = drawer.child(div().caption_text().text_color(cx.theme().muted_foreground)
                         .child("Leave host verification blank to trust the first host key. To verify it in advance, enter a fingerprint or known_hosts file below."));
                 for (index, (label, input)) in
                     LOGIN_FIELDS.iter().zip(&editor.fields).enumerate().skip(4)
                 {
                     if index != 5 || editor.has_existing_private_key() {
-                        drawer = drawer.child(crate::ui::labeled_input(label, input, cx));
+                        drawer = drawer.child(ui::field(label, input));
                     }
                 }
                 drawer = drawer
                     .child(
-                        Checkbox::new("ssh-login-agent")
+                        ui::checkbox("ssh-login-agent")
                             .disabled(editor.iam)
                             .label("Use SSH agent")
                             .checked(editor.agent)
@@ -433,7 +435,7 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        Checkbox::new("ssh-login-interactive")
+                        ui::checkbox("ssh-login-interactive")
                             .disabled(editor.iam)
                             .label("Keyboard-interactive")
                             .checked(editor.interactive)
@@ -446,7 +448,7 @@ impl Workspace {
                     )
                     .when(editor.agent, |drawer| {
                         drawer.child(
-                            Checkbox::new("ssh-login-pageant")
+                            ui::checkbox("ssh-login-pageant")
                                 .disabled(editor.iam)
                                 .label("Use Pageant")
                                 .checked(editor.pageant)
@@ -460,7 +462,7 @@ impl Workspace {
                     })
                     .when(editor.interactive, |drawer| {
                         drawer.child(
-                            Checkbox::new("ssh-login-password-first")
+                            ui::checkbox("ssh-login-password-first")
                                 .disabled(editor.iam)
                                 .label("Send a password first")
                                 .checked(editor.password_first)
@@ -473,7 +475,7 @@ impl Workspace {
                         )
                     })
                     .child(
-                        Checkbox::new("ssh-login-agent-forward")
+                        ui::checkbox("ssh-login-agent-forward")
                             .label("Forward local agent")
                             .checked(editor.agent_forward)
                             .on_click(cx.listener(|view, checked, _, cx| {
@@ -484,7 +486,7 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        Checkbox::new("ssh-login-share")
+                        ui::checkbox("ssh-login-share")
                             .label("Reuse SSH connection")
                             .checked(editor.reuse_session)
                             .on_click(cx.listener(|view, checked, _, cx| {
@@ -501,9 +503,9 @@ impl Workspace {
             .flex_none()
             .justify_end()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
+            .gap(ui::space::SM)
+            .px(ui::space::MD)
+            .py(ui::space::SM)
             .border_b_1()
             .border_color(cx.theme().border)
             .when_some(self.login_status.clone(), |footer, message| {
@@ -511,13 +513,13 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_xs()
+                        .caption_text()
                         .text_color(cx.theme().danger)
                         .child(message),
                 )
             })
             .child(
-                Button::new("cancel-ssh-login")
+                ui::button("cancel-ssh-login")
                     .track_focus(&self.profiles_cancel_focus)
                     .small()
                     .ghost()
@@ -530,7 +532,7 @@ impl Workspace {
                     })),
             )
             .child(
-                Button::new("save-ssh-login")
+                ui::button("save-ssh-login")
                     .track_focus(&self.profiles_save_focus)
                     .small()
                     .primary()

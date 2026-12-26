@@ -1,3 +1,4 @@
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -186,8 +187,7 @@ impl Workspace {
             .filter(|_| self.kubernetes_explorer_open)?;
         let active = explorer.resource;
         let workspace = cx.entity().downgrade();
-        let picker = Button::new("explorer-resource")
-            .small()
+        let picker = ui::button("explorer-resource")
             .label(active.key())
             .dropdown_menu(move |menu, _, _| {
                 Resource::ALL.into_iter().fold(menu, |menu, resource| {
@@ -208,8 +208,7 @@ impl Workspace {
                 })
             });
         let button = |label, action| {
-            Button::new(label)
-                .small()
+            ui::button(label)
                 .ghost()
                 .label(label)
                 .disabled(!can_run)
@@ -220,38 +219,32 @@ impl Workspace {
         Some(
             div()
                 .flex_none()
-                .px_4()
-                .py_1()
+                .px(ui::space::LG)
+                .py(ui::space::XS)
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_1()
+                        .gap(ui::space::XS)
                         .child(picker)
                         .when(active.namespaced(), |bar| {
-                            bar.child(
-                                div().w(px(130.)).child(
-                                    Input::new(&explorer.namespace)
-                                        .small()
-                                        .aria_label("Resource namespace"),
-                                ),
-                            )
+                            bar.child(div().w(px(130.)).child(
+                                ui::input(&explorer.namespace).aria_label("Resource namespace"),
+                            ))
                         })
                         .child(button("List", Action::List))
                         .child(
-                            div().w(px(150.)).child(
-                                Input::new(&explorer.name)
-                                    .small()
-                                    .aria_label("Resource name"),
-                            ),
+                            div()
+                                .w(px(150.))
+                                .child(ui::input(&explorer.name).aria_label("Resource name")),
                         )
                         .child(button("Describe", Action::Describe))
                         .child(button("YAML", Action::Yaml)),
                 )
                 .children(explorer.error.as_ref().map(|error| {
                     div()
-                        .text_xs()
+                        .caption_text()
                         .text_color(cx.theme().danger)
                         .child(error.clone())
                 })),

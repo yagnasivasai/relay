@@ -85,12 +85,13 @@ impl Workspace {
             dialog
                 .title(title)
                 .description("Save a read-only kubectl command for reuse across selected clusters.")
-                .child(Input::new(&name).aria_label("Preset name"))
-                .child(Input::new(&command).aria_label("Read-only kubectl command"))
+                .child(ui::input(&name).aria_label("Preset name"))
+                .child(ui::input(&command).aria_label("Read-only kubectl command"))
                 .children(
-                    error.borrow().clone().map(|message| {
-                        div().text_sm().text_color(cx.theme().danger).child(message)
-                    }),
+                    error
+                        .borrow()
+                        .clone()
+                        .map(|message| ui::error_text(cx).child(message)),
                 )
                 .show_cancel(true)
                 .ok_text("Save preset")

@@ -1,3 +1,4 @@
+use crate::ui::RelayStyle as _;
 use crate::*;
 use std::sync::{
     Arc,
@@ -314,24 +315,21 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .p_1()
-            .gap_1()
+            .p(ui::space::XS)
+            .gap(ui::space::XS)
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_1()
+                    .gap(ui::space::XS)
                     .items_center()
                     .child(
-                        div().w(px(175.)).child(
-                            Input::new(&logs.namespace)
-                                .small()
-                                .aria_label("Pod namespace"),
-                        ),
+                        div()
+                            .w(px(175.))
+                            .child(ui::input(&logs.namespace).aria_label("Pod namespace")),
                     )
                     .child(
-                        Button::new("reload-log-pods")
-                            .small()
+                        ui::button("reload-log-pods")
                             .label(if logs.load.is_some() {
                                 "Loading pods"
                             } else {
@@ -340,16 +338,12 @@ impl Workspace {
                             .disabled(logs.load.is_some() || targets.is_empty())
                             .on_click(cx.listener(|view, _, _, cx| view.load_log_pods(cx))),
                     )
+                    .child(div().flex_1().min_w(px(180.)).child(ui::search(
+                        &logs.filter,
+                        "Filter pods by context, pod, or container",
+                    )))
                     .child(
-                        div().flex_1().min_w(px(180.)).child(
-                            Input::new(&logs.filter)
-                                .small()
-                                .aria_label("Filter pods by context, pod, or container"),
-                        ),
-                    )
-                    .child(
-                        Button::new("log-pod-menu")
-                            .small()
+                        ui::button("log-pod-menu")
                             .icon(Icon::new(IconName::ChevronDown))
                             .label(pods_label)
                             .accessibility_label("Choose a container to follow")
@@ -377,8 +371,7 @@ impl Workspace {
                             }),
                     )
                     .child(
-                        Button::new("close-live-pod-logs")
-                            .small()
+                        ui::button("close-live-pod-logs")
                             .ghost()
                             .label("Close logs")
                             .on_click(
@@ -390,7 +383,7 @@ impl Workspace {
             )
             .children(logs.errors.iter().take(3).map(|error| {
                 div()
-                    .text_xs()
+                    .caption_text()
                     .text_color(cx.theme().danger)
                     .child(error.clone())
             }))
@@ -401,9 +394,9 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .gap_4()
+                    .gap(ui::space::LG)
                     .when(logs.streams.is_empty(), |row| {
-                        row.child(div().text_sm().child(
+                        row.child(div().body_text().child(
                             "Choose a container from the Pods menu to follow its log stream.",
                         ))
                     })
@@ -415,13 +408,12 @@ impl Workspace {
                             .flex_1()
                             .min_w(px(305.))
                             .min_h_0()
-                            .gap_1()
+                            .gap(ui::space::XS)
                             .child(
                                 div()
-                                    .px_1()
+                                    .px(ui::space::XS)
                                     .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .section_heading()
                                     .child(stream.pod.label()),
                             )
                             .child(
@@ -429,11 +421,11 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .px_1()
-                                    .child(div().text_xs().child(stream.status.clone()))
+                                    .px(ui::space::XS)
+                                    .child(div().caption_text().child(stream.status.clone()))
                                     .when(stream.stop.is_some(), |bar| {
                                         bar.child(
-                                            Button::new(("stop-pod-log", id))
+                                            ui::button(("stop-pod-log", id))
                                                 .xsmall()
                                                 .ghost()
                                                 .label("Stop")
@@ -460,7 +452,7 @@ impl Workspace {
                                     })
                                     .when(stream.stop.is_none(), |bar| {
                                         bar.child(
-                                            Button::new(("remove-pod-log", id))
+                                            ui::button(("remove-pod-log", id))
                                                 .xsmall()
                                                 .ghost()
                                                 .label("Remove")
@@ -485,8 +477,8 @@ impl Workspace {
                                         .appearance(false)
                                         .aria_label(format!("Logs for {}", stream.pod.label()))
                                         .h_full()
-                                        .font_family("Cascadia Mono")
-                                        .text_xs(),
+                                        .font_family(ui::tokens::CODE_FONT)
+                                        .caption_text(),
                                 ),
                             )
                     }))

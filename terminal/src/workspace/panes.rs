@@ -492,11 +492,9 @@ impl Workspace {
                 } else {
                     "Enter a new IP address or hostname for this session. Leave it blank to use the configured address."
                 })
-                .child(Input::new(&address).aria_label("EC2 address"))
+                .child(ui::input(&address).aria_label("EC2 address"))
                 .children(address_error.borrow().clone().map(|error| {
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
+                    ui::error_text(cx)
                         .child(error)
                 }))
                 .show_cancel(true)

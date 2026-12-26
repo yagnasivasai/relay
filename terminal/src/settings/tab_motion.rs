@@ -1,5 +1,6 @@
 //! Shared active-tab animation preferences and the slider dialog.
 
+use crate::ui::RelayStyle as _;
 use crate::*;
 use appearance::TabAnimation;
 use gpui_component::slider::{Slider, SliderState};
@@ -111,7 +112,7 @@ impl Render for TabMotionSliders {
             div()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(ui::space::SM)
                 .child(
                     div()
                         .flex()
@@ -124,15 +125,15 @@ impl Render for TabMotionSliders {
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(ui::space::LG)
             .child(
                 div()
                     .flex()
                     .justify_end()
-                    .gap_2()
+                    .gap(ui::space::SM)
                     .child(
                         connections_smoke::track(div(), "cancel tab animation", 0, cx).child(
-                            Button::new("cancel-tab-motion")
+                            ui::button("cancel-tab-motion")
                                 .label("Cancel")
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     let settings = *cx.global::<TabMotionSettings>();
@@ -149,7 +150,7 @@ impl Render for TabMotionSliders {
                     )
                     .child(
                         connections_smoke::track(div(), "apply tab animation", 0, cx).child(
-                            Button::new("apply-tab-motion")
+                            ui::button("apply-tab-motion")
                                 .primary()
                                 .label("Apply")
                                 .on_click(cx.listener(|view, _, window, cx| {
@@ -183,36 +184,41 @@ impl Render for TabMotionSliders {
                     ),
             )
             .child(
-                div().flex().flex_col().gap_2().child("Effect").child(
-                    connections_smoke::track(div(), "tab animation effect", 0, cx).child(
-                        Button::new("tab-motion-effect")
-                            .outline()
-                            .label(effect.label())
-                            .icon(Icon::new(IconName::ChevronDown))
-                            .accessibility_label(format!("Effect, {}", effect.label()))
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for option in TabAnimation::ALL {
-                                    let controls = controls.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(option.label())
-                                            .checked(effect == option)
-                                            .on_click(move |_, _, cx| {
-                                                let _ = controls.update(cx, |view, cx| {
-                                                    view.select_effect(option, cx)
-                                                });
-                                            }),
-                                    );
-                                }
-                                menu
-                            }),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(ui::space::XS)
+                    .child(div().field_label().child("Effect"))
+                    .child(
+                        connections_smoke::track(div(), "tab animation effect", 0, cx).child(
+                            ui::button("tab-motion-effect")
+                                .outline()
+                                .label(effect.label())
+                                .icon(Icon::new(IconName::ChevronDown))
+                                .accessibility_label(format!("Effect, {}", effect.label()))
+                                .dropdown_menu(move |mut menu, _, _| {
+                                    for option in TabAnimation::ALL {
+                                        let controls = controls.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(option.label())
+                                                .checked(effect == option)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = controls.update(cx, |view, cx| {
+                                                        view.select_effect(option, cx)
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu
+                                }),
+                        ),
                     ),
-                ),
             )
             .child(
                 div()
                     .h(px(28.))
                     .overflow_hidden()
-                    .rounded_md()
+                    .rounded(ui::tokens::CONTROL_RADIUS)
                     .bg(cx.theme().tab_active)
                     .map(|preview| {
                         if effect != TabAnimation::Off && !cx.reduce_motion() {

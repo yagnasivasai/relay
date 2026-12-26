@@ -1,4 +1,5 @@
 use crate::terminal_core::ssh::{CommandOutput, SshConnection};
+use crate::ui::RelayStyle as _;
 use crate::*;
 
 #[path = "../../../tests/smoke/plain_rows.rs"]
@@ -227,7 +228,12 @@ impl Workspace {
             .count();
         let running = panel.task.is_some();
         let muted = cx.theme().muted_foreground;
-        let mut outputs = div().flex().gap_4().flex_1().min_h_0().overflow_hidden();
+        let mut outputs = div()
+            .flex()
+            .gap(ui::space::LG)
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden();
         for (index, row) in panel.rows.iter().enumerate() {
             let (status, text) = row
                 .result
@@ -236,23 +242,23 @@ impl Workspace {
             let header = div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(ui::space::SM)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .section_heading()
                         .child(row.label.clone()),
                 )
-                .child(div().text_xs().text_color(muted).child(status));
+                .child(div().caption_text().text_color(muted).child(status));
             let mut column = div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w(px(300.))
                 .min_h_0()
-                .gap_2()
+                .gap(ui::space::SM)
                 .child(plain_rows::track(
                     header,
                     plain_rows::Part::BroadcastHeader(index),
@@ -275,7 +281,7 @@ impl Workspace {
                             .readonly(true)
                             .appearance(false)
                             .h_full()
-                            .font_family("Cascadia Mono"),
+                            .font_family(ui::tokens::CODE_FONT),
                     ),
                 );
             }
@@ -285,37 +291,18 @@ impl Workspace {
                 cx,
             ));
         }
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .p_4()
-            .gap_4()
+        ui::page()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
+                ui::toolbar()
+                    .child(div().flex_1().page_heading().child("SSH broadcast"))
                     .child(
-                        div()
-                            .flex_1()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("SSH broadcast"),
-                    )
-                    .child(
-                        Button::new("refresh-broadcast-targets")
-                            .small()
+                        ui::button("refresh-broadcast-targets")
                             .ghost()
                             .label("Refresh sessions")
                             .on_click(cx.listener(|_, _, _, cx| cx.notify())),
                     )
                     .child(
-                        Button::new("close-broadcast")
-                            .small()
+                        ui::button("close-broadcast")
                             .ghost()
                             .label("Back to terminal")
                             .on_click(cx.listener(|workspace, _, window, cx| {
@@ -328,20 +315,17 @@ impl Workspace {
                     .id("broadcast-targets")
                     .flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap(ui::space::SM)
                     .max_h(px(108.))
                     .overflow_y_scroll()
                     .when(targets.is_empty(), |list| {
                         list.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child("Open an SSH session to add a target."),
+                            ui::empty_state(cx).child("Open an SSH session to add a target."),
                         )
                     })
                     .children(targets.into_iter().enumerate().map(|(index, target)| {
                         let checked = panel.selected.contains(&target.id);
-                        Checkbox::new(("broadcast-target", index))
+                        ui::checkbox(("broadcast-target", index))
                             .small()
                             .label(target.label)
                             .checked(checked)
@@ -362,23 +346,19 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(ui::space::SM)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&panel.command).aria_label("SSH broadcast command")),
+                            .child(ui::input(&panel.command).aria_label("SSH broadcast command")),
                     )
-                    .child(div().text_sm().child(format!(
+                    .child(div().body_text().child(format!(
                         "{selected}/{TARGET_LIMIT} selected - {}",
                         if running { "Running" } else { "Enter to run" }
                     ))),
             )
-            .children(
-                panel
-                    .notice
-                    .map(|notice| div().text_sm().text_color(cx.theme().danger).child(notice)),
-            )
+            .children(panel.notice.map(|notice| ui::error_text(cx).child(notice)))
             .child(
                 plain_rows::track(outputs, plain_rows::Part::BroadcastColumns, cx)
                     .id("broadcast-outputs")

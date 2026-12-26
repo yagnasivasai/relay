@@ -362,6 +362,8 @@ pub fn apply_theme(choice: TerminalTheme, cx: &mut App) {
     };
     Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
+        theme.radius = crate::ui::tokens::CONTROL_RADIUS;
+        theme.radius_lg = crate::ui::tokens::PANEL_RADIUS;
         let colors = &mut theme.colors;
         colors.background = background;
         colors.foreground = foreground;
