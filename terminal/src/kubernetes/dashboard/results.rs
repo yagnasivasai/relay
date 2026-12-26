@@ -1,5 +1,6 @@
 //! Kubernetes result tabs, comparison layouts, and output cards.
 
+use crate::broadcast::plain_rows;
 use crate::*;
 
 impl Workspace {
@@ -101,14 +102,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let Some(run) = &self.kubernetes_run else {
             return div()
                 .flex_1()
-                .border_t_1()
-                .border_color(border)
-                .p_2()
+                .px_4()
+                .py_2()
                 .text_sm()
                 .text_color(muted)
                 .child("Select clusters and run a check to see results here.")
@@ -160,8 +159,9 @@ impl Workspace {
                                     .filter(|_| can_resize),
                                 |column, width| column.flex_none().w(width),
                             )
-                            .border_r_1()
-                            .border_color(border)
+                            .when(can_resize, |column| {
+                                column.border_r_1().border_color(cx.theme().border)
+                            })
                             .child(
                                 self.kubernetes_comparison_card(run, index, window, cx)
                                     .flex_1(),
@@ -187,8 +187,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .border_t_1()
-            .border_color(border)
+            .gap_2()
             .when(!compare, |results| {
                 results.child(
                     div()
@@ -196,10 +195,8 @@ impl Workspace {
                         .flex_wrap()
                         .items_center()
                         .min_w_0()
-                        .border_b_1()
-                        .border_color(border)
-                        .gap_1()
-                        .px_2()
+                        .gap_2()
+                        .px_4()
                         .child(self.kubernetes_result_tabs(run, cx))
                         .child(self.kubernetes_context_panel_toggle(run, run.active, cx))
                         .when(!active_collapsed, |header| {
@@ -214,11 +211,9 @@ impl Workspace {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_1()
-                    .px_2()
+                    .gap_2()
+                    .px_4()
                     .py_1()
-                    .border_b_1()
-                    .border_color(border)
                     .child(div().text_xs().text_color(muted).child(format!(
                         "{} · {}",
                         run.plan.label(),
@@ -302,10 +297,7 @@ impl Workspace {
                                     window,
                                     cx,
                                 )
-                                .flex_1()
-                                .border_1()
-                                .rounded_md()
-                                .border_color(cx.theme().border),
+                                .flex_1(),
                             )
                     }))
                     .when(contexts.len() < columns, |row| row.child(div().flex_1()))
@@ -329,9 +321,7 @@ impl Workspace {
             .gap_1()
             .px_2()
             .py_1()
-            .bg(cx.theme().muted)
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .font_weight(FontWeight::SEMIBOLD)
             .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
             .child(
                 div()
@@ -345,17 +335,22 @@ impl Workspace {
             .when(!collapsed, |header| {
                 header.child(Self::open_kubernetes_log(run, index))
             });
-        div()
-            .id(("kube-context-column", index))
+        let card = div()
             .flex()
             .flex_col()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .child(header)
+            .child(plain_rows::track(
+                header,
+                plain_rows::Part::ContextHeader(index),
+                cx,
+            ))
             .when(!collapsed, |card| {
                 card.child(self.kubernetes_context_result(run, index, window, cx))
-            })
+            });
+        plain_rows::track(card, plain_rows::Part::ContextCard(index), cx)
+            .id(("kube-context-column", index))
     }
 
     fn kubernetes_result_tabs(

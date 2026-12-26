@@ -9,8 +9,7 @@ impl Workspace {
         can_run: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (muted, panel) = (theme.muted_foreground, theme.muted);
+        let muted = cx.theme().muted_foreground;
         let workspace = cx.entity().downgrade();
         let custom_presets = self.kubernetes_custom_presets.clone();
         let presets = Button::new("kube-presets")
@@ -51,14 +50,13 @@ impl Workspace {
                 }
                 menu
             });
-        div()
+        let toolbar = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .bg(panel.opacity(0.35))
+            .gap_2()
+            .px_4()
+            .py_2()
             .child(presets)
             .child(
                 Button::new("kube-explorer")
@@ -132,6 +130,7 @@ impl Workspace {
                         )
                     }))
             }))
-            .child(self.kubernetes_settings_controls(running, cx))
+            .child(self.kubernetes_settings_controls(running, cx));
+        broadcast::plain_rows::track(toolbar, broadcast::plain_rows::Part::Toolbar, cx)
     }
 }

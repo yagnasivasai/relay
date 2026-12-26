@@ -188,23 +188,38 @@ impl Workspace {
         let details =
             selection.map(|(folder, managed, profile)| (folder.to_owned(), managed, profile));
         let narrow_details = self.connection_details_open && explicit.is_some();
-        let mut columns = div().flex().flex_1().min_w_0().min_h_0();
+        let mut columns = connections_smoke::track_columns(div(), cx)
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0();
         if side_by_side || (editor.is_none() && !narrow_details) {
             let mut list = div()
-                .id("saved-connections-list")
                 .min_h_0()
                 .min_w_0()
-                .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .p(spacing.md)
+                .when(self.profiles_open, |list| {
+                    list.p(spacing.md).bg(cx.theme().secondary.opacity(0.28))
+                })
+                .when(!self.profiles_open && side_by_side, |list| {
+                    list.pr(spacing.md)
+                })
                 .gap(spacing.sm)
                 .when(side_by_side, |list| {
                     list.w(self.connection_list_width.clamp(MIN_LIST, max_list))
                         .flex_none()
                 })
                 .when(!side_by_side, |list| list.flex_1())
-                .bg(cx.theme().secondary.opacity(0.28));
+                .when(!self.profiles_open, |list| {
+                    broadcast::plain_rows::track(
+                        list,
+                        broadcast::plain_rows::Part::SettingsStack("Saved connections list"),
+                        cx,
+                    )
+                })
+                .id("saved-connections-list")
+                .overflow_y_scroll();
             list = list.child(
                 Input::new(&self.connection_search)
                     .small()

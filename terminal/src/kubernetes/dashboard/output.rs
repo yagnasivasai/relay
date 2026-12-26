@@ -1,5 +1,6 @@
 //! Kubernetes command output cards and session log actions.
 
+use crate::broadcast::plain_rows;
 use crate::*;
 
 impl Workspace {
@@ -68,7 +69,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let row = &run.rows[index];
         let mut content = div()
@@ -85,47 +85,40 @@ impl Workspace {
             .gap_2()
             .px_2()
             .py_1()
-            .text_xs()
-            .border_t_1()
-            .border_color(border);
+            .text_xs();
         if let Some(checks) = row.checks.as_ref().filter(|checks| !checks.is_empty()) {
             let pods = checks.iter().find_map(|check| check.pods.as_deref());
             if let Some(pods) = pods {
                 let widths = [0.18, 0.32, 0.10, 0.22, 0.10, 0.08];
-                let line = |cells: [String; 6], status_color: Hsla| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .w_full()
-                        .border_b_1()
-                        .border_color(border)
-                        .px_2()
-                        .py_1()
-                        .children(cells.into_iter().zip(widths).enumerate().map(
-                            |(index, (cell, width))| {
-                                div()
-                                    .w(relative(width))
-                                    .min_w_0()
-                                    .flex_none()
-                                    .pr_1()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(if index == 3 {
-                                        status_color
-                                    } else {
-                                        cx.theme().foreground
-                                    })
-                                    .child(cell)
-                            },
-                        ))
-                };
+                let line =
+                    |cells: [String; 6], status_color: Hsla| {
+                        div().flex().items_center().w_full().px_2().py_1().children(
+                            cells.into_iter().zip(widths).enumerate().map(
+                                |(index, (cell, width))| {
+                                    div()
+                                        .w(relative(width))
+                                        .min_w_0()
+                                        .flex_none()
+                                        .pr_1()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(if index == 3 {
+                                            status_color
+                                        } else {
+                                            cx.theme().foreground
+                                        })
+                                        .child(cell)
+                                },
+                            ),
+                        )
+                    };
                 content = content.child(
                     line(
                         ["NAMESPACE", "NAME", "READY", "STATUS", "RESTARTS", "AGE"]
                             .map(str::to_owned),
                         muted,
                     )
-                    .bg(cx.theme().muted),
+                    .font_weight(FontWeight::SEMIBOLD),
                 );
                 if pods.is_empty() {
                     content = content.child(
@@ -137,7 +130,7 @@ impl Workspace {
                     );
                 }
                 for pod in pods {
-                    content = content.child(
+                    content = content.child(plain_rows::track(
                         line(
                             [
                                 pod.namespace.clone(),
@@ -150,7 +143,9 @@ impl Workspace {
                             Self::kubernetes_status_color(pod.state, cx),
                         )
                         .font_family("Cascadia Mono"),
-                    );
+                        plain_rows::Part::PodRow,
+                        cx,
+                    ));
                 }
                 for (state, label) in [
                     (kubernetes::Status::Ok, "ready or completed"),
@@ -187,10 +182,8 @@ impl Workspace {
                     .flex_col()
                     .gap_1()
                     .px_2()
-                    .py_1()
+                    .py_2()
                     .text_sm()
-                    .border_b_1()
-                    .border_color(border)
                     .child(
                         div().flex().flex_wrap().gap_1().child(check.label).child(
                             div()
@@ -210,26 +203,30 @@ impl Workspace {
                         },
                     )
                 });
-                let summary = summary.child(
-                    div()
-                        .bg(cx.theme().muted)
-                        .p_1()
-                        .rounded_md()
-                        .text_xs()
-                        .font_family("Cascadia Mono")
-                        .child(div().text_color(muted).child(check.command.clone()))
-                        .children(output.as_ref().map(|output| {
-                            Textarea::new(output)
-                                .readonly(true)
-                                .appearance(false)
-                                .w_full()
-                                .min_w_0()
-                                .font_family("Cascadia Mono")
-                                .text_xs()
-                                .aria_label("Kubernetes command output")
-                        })),
-                );
-                content = content.child(summary);
+                let command = div()
+                    .text_xs()
+                    .font_family("Cascadia Mono")
+                    .child(div().text_color(muted).child(check.command.clone()))
+                    .children(output.as_ref().map(|output| {
+                        Textarea::new(output)
+                            .readonly(true)
+                            .appearance(false)
+                            .w_full()
+                            .min_w_0()
+                            .font_family("Cascadia Mono")
+                            .text_xs()
+                            .aria_label("Kubernetes command output")
+                    }));
+                let summary = summary.child(plain_rows::track(
+                    command,
+                    plain_rows::Part::CommandOutput,
+                    cx,
+                ));
+                content = content.child(plain_rows::track(
+                    summary,
+                    plain_rows::Part::CheckSummary,
+                    cx,
+                ));
             }
         }
         if !run.complete(row) {

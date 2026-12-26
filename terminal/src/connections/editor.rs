@@ -55,7 +55,7 @@ impl Workspace {
             let input = editor.fields[5].clone();
             form = form.child(
                 Button::new("ec2-key-picker")
-                    .label("Choose key file…")
+                    .label("Choose key fileâ€¦")
                     .on_click(cx.listener(move |_, _, window, cx| {
                         let owner = ec2_key_picker::owner(window);
                         let input = input.clone();
@@ -95,9 +95,9 @@ impl Workspace {
                     .track_focus(&self.profiles_advanced_focus)
                     .ghost()
                     .label(if editor.advanced {
-                        "▾ Advanced"
+                        "â–¾ Advanced"
                     } else {
-                        "▸ Advanced"
+                        "â–¸ Advanced"
                     })
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(editor) = &mut view.login_editor {
@@ -311,7 +311,7 @@ impl Workspace {
                         .map_or_else(|| format!("Unknown login ({id})"), |(_, name)| name.clone())
                 })
                 .collect::<Vec<_>>()
-                .join(" → ")
+                .join(" â†’ ")
         };
         let current = selected;
         let target = cx.entity().downgrade();
@@ -368,7 +368,11 @@ impl Workspace {
             drawer = drawer.child(self.ec2_key_form(editor, cx));
         } else {
             for (index, label) in LOGIN_FIELDS.iter().take(4).enumerate() {
-                drawer = drawer.child(login_field(editor, label, index, cx));
+                drawer = drawer.child(connections_smoke::track_ssh_field(
+                    login_field(editor, label, index, cx),
+                    index,
+                    cx,
+                ));
             }
             if !editor.iam {
                 drawer = drawer

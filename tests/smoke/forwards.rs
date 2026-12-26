@@ -19,6 +19,54 @@ struct Probe {
 }
 impl Global for Probe {}
 
+/// Exercise the normal form and list layout without opening listeners or running kubectl.
+pub(crate) async fn check_plain_rows(
+    workspace: &Entity<Workspace>,
+    kube: bool,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let (stop, _receiver) = mpsc::channel();
+    let saved = cx.update(|_, cx| {
+        plain_rows::begin(cx);
+        workspace.update(cx, |view, cx| {
+            let manager = view
+                .forward_manager_mut(kube)
+                .expect("Forwarding tab is open");
+            let fixture = |id, port, status, stop| Row {
+                id,
+                port,
+                title: if kube {
+                    format!("fixture / default / service/web-{id}:80")
+                } else {
+                    format!("127.0.0.1:{port} → web-{id}:80 via fixture")
+                },
+                local_listener: true,
+                status,
+                stop,
+            };
+            // Newest first in the UI: an active row with Stop and a stopped row without it.
+            let rows = vec![
+                fixture(0, 8080, Status::Stopped, None),
+                fixture(1, 8081, Status::Active, Some(stop)),
+            ];
+            let previous = std::mem::replace(&mut manager.rows, rows);
+            cx.notify();
+            previous
+        })
+    })?;
+    let result = plain_rows::verify_responsive(cx, Some(kube)).await;
+    cx.update(|_, cx| {
+        workspace.update(cx, |view, cx| {
+            let manager = view
+                .forward_manager_mut(kube)
+                .expect("Forwarding tab is open");
+            manager.rows = saved;
+            cx.notify();
+        });
+    })?;
+    result
+}
+
 pub(super) fn track_button(element: Div, kind: ButtonKind, cx: &App) -> Div {
     if !cx.has_global::<Probe>() {
         return element;

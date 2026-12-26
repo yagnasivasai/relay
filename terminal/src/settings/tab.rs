@@ -5,6 +5,7 @@ use super::{
     tab_motion::TabMotionSliders,
     toolbox::{Tool, Toolbox},
 };
+use crate::broadcast::plain_rows::{self, Part};
 use crate::*;
 use gpui_component::switch::Switch;
 
@@ -174,10 +175,10 @@ impl SettingsTab {
         self.scroll.set_offset(point(px(0.), px(0.)));
     }
 
-    fn option(&self, label: &str, element: impl IntoElement, cx: &App) -> Div {
+    fn option(&self, label: &'static str, element: impl IntoElement, cx: &App) -> Div {
         let row = div().child(element);
         if self.jump != Some(label) {
-            return row;
+            return plain_rows::track(row, Part::SettingsOption(label), cx);
         }
         let scroll = self.scroll.clone();
         let pending = self.pending_jump.clone();
@@ -371,8 +372,9 @@ impl Workspace {
         let search = state.search.clone();
         let query = search.read(cx).value().trim().to_lowercase();
         let scroll = state.scroll.clone();
-        let option =
-            |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
+        let option = |label: &'static str, element: AnyElement, cx: &App| {
+            tab.read(cx).option(label, element, cx)
+        };
         let viewport_width = window.viewport_size().width;
         let narrow = viewport_width < px(720.);
         let min_sidebar = px(preferences::SETTINGS_SIDEBAR_MIN);
@@ -509,21 +511,26 @@ impl Workspace {
                     ))
             }
             Category::Terminal => self.terminal_settings(tab, cx),
-            Category::Connections => div().flex().flex_col().flex_1().min_h_0().child(
+            Category::Connections => {
+                let highlighted = tab.read(cx).jump == Some("Saved connections");
+                let available = content_width - px(32.);
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .border_1()
-                    .rounded_md()
-                    .border_color(if tab.read(cx).jump == Some("Saved connections") {
-                        cx.theme().ring
-                    } else {
-                        border
+                    .when(highlighted, |panel| {
+                        panel.rounded_md().border_1().border_color(cx.theme().ring)
                     })
-                    .child(self.connection_panel(content_width - px(34.), cx)),
-            ),
+                    .child(self.connection_panel(
+                        if highlighted {
+                            available - px(2.)
+                        } else {
+                            available
+                        },
+                        cx,
+                    ))
+            }
             Category::Broadcast
             | Category::SshTunnels
             | Category::KubernetesDashboard
@@ -535,7 +542,7 @@ impl Workspace {
             Category::SessionLogs => div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_4()
                 .child(option(
                     "Record new sessions",
                     (toggle(
@@ -579,6 +586,15 @@ impl Workspace {
                 ));
                 panel
             }
+        };
+        let panel = match category {
+            Category::Appearance | Category::Terminal | Category::SessionLogs => {
+                plain_rows::track(panel, Part::SettingsStack(category.label()), cx)
+            }
+            Category::Connections if tab.read(cx).jump.is_none() => {
+                plain_rows::track(panel, Part::SettingsOption("Saved connections"), cx)
+            }
+            _ => panel,
         };
         settings_sidebar_smoke::track(div(), cx)
             .id("settings-tab")
@@ -661,7 +677,14 @@ impl Workspace {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(category.label()),
                                 )
-                                .child(panel),
+                                .child(panel)
+                                .map(|page| {
+                                    plain_rows::track(
+                                        page,
+                                        Part::SettingsPage(category.label()),
+                                        cx,
+                                    )
+                                }),
                         )
                         .into_any_element()
                 },
@@ -669,8 +692,9 @@ impl Workspace {
     }
 
     fn terminal_settings(&self, tab: &Entity<SettingsTab>, cx: &mut Context<Self>) -> Div {
-        let option =
-            |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
+        let option = |label: &'static str, element: AnyElement, cx: &App| {
+            tab.read(cx).option(label, element, cx)
+        };
         use terminal_font::{TerminalFont, TerminalLayout, TerminalTypography};
         let typography = TerminalTypography::current(cx);
         let layout = typography.layout;

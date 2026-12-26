@@ -96,6 +96,13 @@ impl Render for Workspace {
                 .size_full()
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
+                .capture_key_down(|event, window, cx| {
+                    // Cancel before the focused terminal can forward Esc to its shell.
+                    if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                })
                 .on_drag_move(cx.listener(
                     |view, event: &DragMoveEvent<connections::ConnectionDividerDrag>, _, cx| {
                         let drag = event.drag(cx);

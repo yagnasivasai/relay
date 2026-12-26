@@ -1,3 +1,4 @@
+use crate::broadcast::plain_rows::{self, Part};
 use crate::*;
 
 use super::command_catalog::{self as catalog, Entry, GROUPS, MY_COMMANDS};
@@ -44,7 +45,7 @@ impl CommandLibrary {
         }
     }
 
-    fn choose(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         self.fields.clear();
         self.status = None;
         match catalog::parameters(&entry.template) {
@@ -236,14 +237,11 @@ impl CommandLibrary {
                     .child(name.clone())
                     .child(Input::new(input).small().aria_label(name.clone()))
             }))
-            .child(
-                div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(cx.theme().muted)
-                    .font_family("Cascadia Mono")
-                    .child(preview),
-            )
+            .child(plain_rows::track(
+                div().py_1().font_family("Cascadia Mono").child(preview),
+                Part::CommandPreview,
+                cx,
+            ))
             .children(expanded.err().map(|error| {
                 div()
                     .text_sm()
@@ -348,7 +346,6 @@ impl Render for CommandLibrary {
         let entries: Vec<_> = catalog::entries(saved_snippets(cx))
             .filter(|entry| catalog::matches(entry, &query, self.group))
             .collect();
-        let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let details = if self.editing.is_some() {
             Some(self.editor(cx))
@@ -360,7 +357,7 @@ impl Render for CommandLibrary {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(
                 div()
                     .flex()
@@ -387,27 +384,19 @@ impl Render for CommandLibrary {
             )
             .child(
                 div()
-                    .id("command-library-list")
                     .max_h(px(340.))
-                    .overflow_y_scroll()
-                    .border_1()
-                    .border_color(border)
-                    .rounded_md()
                     .when(entries.is_empty(), |list| {
-                        list.child(div().p_3().text_color(muted).child("No matching commands"))
+                        list.child(div().py_2().text_color(muted).child("No matching commands"))
                     })
                     .children(entries.into_iter().enumerate().map(|(index, entry)| {
                         let selected = self.selected.as_ref() == Some(&entry);
                         div()
-                            .id(("command-library-entry", index))
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_3()
-                            .px_3()
+                            .px_1()
                             .py_2()
-                            .border_b_1()
-                            .border_color(border)
                             .cursor_pointer()
                             .hover(|style| style.bg(cx.theme().secondary))
                             .when(selected, |row| row.bg(cx.theme().secondary))
@@ -441,11 +430,18 @@ impl Render for CommandLibrary {
                                     .flex_none()
                                     .child(entry.group),
                             )
+                            .when(!selected && index == 1, |row| {
+                                plain_rows::track(row, Part::CommandEntry, cx)
+                            })
+                            .id(("command-library-entry", index))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.editing = None;
                                 view.choose(entry.clone(), window, cx);
                             }))
-                    })),
+                    }))
+                    .map(|list| plain_rows::track(list, Part::CommandList, cx))
+                    .id("command-library-list")
+                    .overflow_y_scroll(),
             )
             .children(details)
             .children(

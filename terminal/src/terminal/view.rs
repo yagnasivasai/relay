@@ -506,7 +506,7 @@ impl TerminalView {
         self.readout = None;
         self.disconnected = false;
         self.ssh_reconnected_at = None;
-        self.status = Some("Connecting…".into());
+        self.status = Some("Connectingâ€¦".into());
         self.ssh_prompt = None;
         let (initial_size, geometry) = async_channel::bounded(1);
         self.initial_size = initial_size;
@@ -1120,7 +1120,7 @@ impl TerminalView {
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connection = match &self.profile.transport {
-            Transport::Ssh(ssh) => format!("SSH • {}@{}", ssh.user, ssh.host),
+            Transport::Ssh(ssh) => format!("SSH â€¢ {}@{}", ssh.user, ssh.host),
             Transport::Telnet { host, port } => format!("{host}:{port}"),
             _ => self.profile.name.clone(),
         };
@@ -1128,7 +1128,7 @@ impl TerminalView {
             .frame
             .borrow()
             .viewport
-            .map(|view| format!("{} × {}", view.columns, view.rows));
+            .map(|view| format!("{} Ã— {}", view.columns, view.rows));
         let focus = self.focus.clone();
         div()
             .id("terminal-statusbar")
@@ -1579,7 +1579,7 @@ impl Render for TerminalView {
         if let Some(status) = self
             .status
             .clone()
-            .or_else(|| connecting.then(|| "Connecting…".into()))
+            .or_else(|| connecting.then(|| "Connectingâ€¦".into()))
         {
             pane = pane.child(
                 div()
@@ -1602,7 +1602,8 @@ impl Render for TerminalView {
         if let Some(panel) = self.command_panel(cx) {
             pane = pane.child(panel);
         }
-        let mut root = div().size_full().flex().flex_col();
+        let root = crate::workspace_smoke::track_terminal(div(), cx.entity_id(), cx);
+        let mut root = root.size_full().flex().flex_col();
         if let Some(prompt) = &self.ssh_prompt {
             let mut form = div()
                 .id("ssh-auth-prompt")
@@ -1678,7 +1679,10 @@ impl Render for TerminalView {
                 ),
             );
         }
-        let mut row = div()
+        let row = div();
+        #[cfg(all(test, windows))]
+        let row = crate::sftp::browser::gui_test::track_split(row, cx);
+        let mut row = row
             .id("terminal-pane-body")
             .flex()
             .flex_1()

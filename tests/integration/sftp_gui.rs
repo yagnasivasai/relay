@@ -1,7 +1,9 @@
 use super::SftpBrowser;
 use crate::terminal_core::ssh::SshConnection;
 use crate::terminal_core::ssh::SshOptions;
+use crate::{App, AsyncWindowContext, Bounds, Div, Global, Pixels, point, px, size};
 use gpui_kit::{AppContext, WindowOptions};
+
 use russh::{
     Channel, ChannelId,
     keys::{Algorithm, HashAlg, PrivateKey, PublicKey},
@@ -258,6 +260,136 @@ fn windows_sftp_drag_downloads() -> anyhow::Result<()> {
 #[ignore = "requires an interactive Windows desktop"]
 fn windows_sftp_opens_inside_terminal_view() -> anyhow::Result<()> {
     run_fixture(true, true)
+}
+
+#[derive(Default)]
+struct Layout {
+    split: std::cell::Cell<Option<[Bounds<Pixels>; 2]>>,
+    entries: std::cell::RefCell<[Option<Bounds<Pixels>>; 2]>,
+}
+
+impl Global for Layout {}
+
+pub(crate) fn track_split(row: Div, cx: &App) -> Div {
+    if !cx.has_global::<Layout>() {
+        return row;
+    }
+    row.on_children_prepainted(|bounds, _, cx| {
+        if let [terminal, drawer] = bounds.as_slice() {
+            cx.global::<Layout>().split.set(Some([*terminal, *drawer]));
+        }
+    })
+}
+
+pub(super) fn track_entry(row: Div, index: usize, cx: &App) -> Div {
+    if !cx.has_global::<Layout>() || index >= 2 {
+        return row;
+    }
+    row.on_children_prepainted(move |bounds, _, cx| {
+        // The last child is the absolute hover toolbar, overlaid on the metadata.
+        let fields = &bounds[..bounds.len().saturating_sub(1)];
+        let aligned = fields
+            .windows(2)
+            .all(|pair| pair[0].right() <= pair[1].left() + px(1.));
+        let mut span = fields.first().copied().filter(|_| aligned);
+        if let (Some(rect), Some(last)) = (&mut span, fields.last()) {
+            rect.size.width = last.right() - rect.left();
+        }
+        cx.global::<Layout>().entries.borrow_mut()[index] = span;
+    })
+}
+
+async fn measure(cx: &mut AsyncWindowContext, width: Pixels) -> anyhow::Result<Bounds<Pixels>> {
+    let height = cx.update(|window, cx| {
+        cx.set_global(Layout::default());
+        window.refresh();
+        window.viewport_size().height
+    })?;
+    crate::workspace_smoke::resize_and_paint(cx, size(width, height)).await?;
+    cx.update(|window, cx| {
+        let probe = cx.global::<Layout>();
+        let Some([terminal, drawer]) = probe.split.get() else {
+            anyhow::bail!("Missing embedded SFTP split at {width:?}");
+        };
+        let close = |a: Pixels, b: Pixels| (a - b).abs() <= px(2.);
+        anyhow::ensure!(
+            terminal.size.width > px(0.)
+                && close(terminal.right(), drawer.left())
+                && close(terminal.top(), drawer.top())
+                && close(terminal.bottom(), drawer.bottom())
+                && drawer.right() <= window.viewport_size().width + px(1.)
+                && drawer.size.width <= width * 0.55 + px(1.),
+            "Invalid SFTP split: {terminal:?} {drawer:?}"
+        );
+        let [Some(a), Some(b)] = *probe.entries.borrow() else {
+            anyhow::bail!("Missing or overlapping SFTP fields at {width:?}");
+        };
+        anyhow::ensure!(
+            a.size.height > px(0.)
+                && b.size.height > px(0.)
+                && a.size.width > px(0.)
+                && close(a.left(), b.left())
+                && close(a.right(), b.right())
+                && a.left() >= drawer.left()
+                && a.right() <= drawer.right() + px(1.)
+                && (a.bottom() <= b.top() + px(1.) || b.bottom() <= a.top() + px(1.)),
+            "Misaligned SFTP rows at {width:?}: {a:?} {b:?}"
+        );
+        Ok::<_, anyhow::Error>(drawer)
+    })?
+}
+
+async fn check_resize(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    use crate::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    let original = cx.update(|window, _| window.viewport_size())?;
+    let wide = measure(cx, px(1100.)).await?;
+    cx.update(|window, cx| {
+        let start = point(wide.left() + px(2.), wide.center().y);
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: start,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        for delta in [12., 40., 84.] {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: start - point(px(delta), px(0.)),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: start - point(px(84.), px(0.)),
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    let dragged = measure(cx, px(1100.)).await?;
+    anyhow::ensure!(
+        dragged.size.width > wide.size.width + px(16.)
+            && (dragged.right() - wide.right()).abs() <= px(2.),
+        "SFTP divider did not widen the drawer"
+    );
+    let narrow = measure(cx, px(620.)).await?;
+    anyhow::ensure!(
+        narrow.size.width < dragged.size.width,
+        "SFTP drawer failed to shrink"
+    );
+    let restored = measure(cx, px(1100.)).await?;
+    anyhow::ensure!(
+        (restored.left() - dragged.left()).abs() <= px(2.)
+            && (restored.right() - dragged.right()).abs() <= px(2.),
+        "SFTP divider position was lost after widening"
+    );
+    crate::workspace_smoke::resize_and_paint(cx, original).await
 }
 
 struct FixtureView(gpui_kit::AnyView);
@@ -583,6 +715,16 @@ fn run_fixture(download: bool, embedded: bool) -> anyhow::Result<()> {
                         })
                         .unwrap_or(false);
                     if done {
+                        if embedded {
+                            let mut window_cx = browser_window
+                                .update(cx, |_, window, cx| window.to_async(cx))
+                                .expect("SFTP window");
+                            if let Err(error) = check_resize(&mut window_cx).await {
+                                eprintln!("SFTP resize failed: {error:#}");
+                                break;
+                            }
+                            println!("SFTP divider, narrow rows and restored width passed");
+                        }
                         outcome_in_app.set(true);
                         // Allow the completion frame and its accessibility notifications to settle.
                         executor.timer(Duration::from_millis(500)).await;
@@ -594,7 +736,10 @@ fn run_fixture(download: bool, embedded: bool) -> anyhow::Result<()> {
             .detach();
         });
     if embedded {
-        anyhow::ensure!(outcome.get(), "Embedded SFTP did not load both entries");
+        anyhow::ensure!(
+            outcome.get(),
+            "Embedded SFTP failed to load or resize both entries"
+        );
         println!("Native terminal rendered its SFTP panel with both entries");
         return Ok(());
     }

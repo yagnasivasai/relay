@@ -53,10 +53,16 @@ fn command_library_requires_safe_values_for_each_distinct_parameter() {
 fn command_library_encodes_local_powershell_commands_without_argument_splitting() {
     let command = "Write-Output 'Résumé and \"quotes\"'";
     let payload = STANDARD.decode(powershell_payload(command)).unwrap();
+    let (pairs, remainder) = payload.as_chunks::<2>();
+    assert!(
+        remainder.is_empty(),
+        "UTF-16 payload must contain complete code units"
+    );
     let decoded = String::from_utf16(
-        &payload
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        &pairs
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect::<Vec<_>>(),
     )
     .unwrap();

@@ -1,3 +1,4 @@
+use crate::broadcast::plain_rows::{self, Part};
 use crate::terminal_core::ssh::SshConnection;
 use crate::*;
 use anyhow::Context as _;
@@ -20,6 +21,7 @@ use windows_sys::Win32::{
 mod picker;
 
 const LIMIT: usize = 8;
+const STATUS_WIDTH: Pixels = px(200.);
 const FIELD_WIDTH: Pixels = px(180.);
 
 pub(super) struct Manager {
@@ -432,14 +434,14 @@ impl Workspace {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p_2()
-            .gap_2()
+            .p_4()
+            .gap_4()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title(kube)))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title(kube)))
                     .child(
                         Button::new("close-forwards")
                             .small()
@@ -451,16 +453,31 @@ impl Workspace {
                     ),
             )
             .when(kube, |panel| {
-                panel.child(div().flex().flex_wrap().gap_2().items_center()
-                    .children(self.forward_kubernetes_picker(manager, cx))
-                    .child(div().w(FIELD_WIDTH).child(Input::new(&manager.destination)
-                        .aria_label("Kubernetes resource (pod/name, service/name or deployment/name)"))))
-                .child(div().flex().flex_wrap().gap_2().items_center()
-                    .child(div().w(FIELD_WIDTH).child(Input::new(&manager.local).aria_label("Local port")))
-                    .child(self.forward_destination_port(manager, cx))
-                    .child(Self::forward_start_button(true, false, cx)))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child("Use pod/name, service/name, or deployment/name. Binds to 127.0.0.1."))
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .children(self.forward_kubernetes_picker(manager, cx))
+                            .child(div().w(FIELD_WIDTH).child(Input::new(&manager.destination)
+                                .aria_label("Kubernetes resource (pod/name, service/name or deployment/name)")))
+                            .map(|row| plain_rows::track(row, Part::KubernetesResourceRow, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(FIELD_WIDTH).child(Input::new(&manager.local).aria_label("Local port")))
+                            .child(self.forward_destination_port(manager, cx))
+                            .child(Self::forward_start_button(true, false, cx))
+                            .map(|row| plain_rows::track(row, Part::KubernetesPortRow, cx)),
+                    )
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                        .child("Use pod/name, service/name, or deployment/name. Binds to 127.0.0.1."))
             })
             .when(!kube, |panel| panel.child(self.ssh_tunnel_form(manager, cx)))
             .children(
@@ -471,21 +488,28 @@ impl Workspace {
             )
             .child(
                 div()
-                    .id("forward-list")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .when(!kube, |list| list.border_1().border_color(cx.theme().border).rounded_md().px_3()
-                        .child(div().flex().items_center().justify_between().py_2().border_b_1().border_color(cx.theme().border)
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Tunnel")
-                            .child(div().w(px(144.)).child("Status"))))
+                            .child(div().flex_1().child(if kube { "Forward" } else { "Tunnel" }))
+                            .child(div().w(STATUS_WIDTH).child("Status"))
+                            .map(|row| plain_rows::track(row, Part::ForwardHeading, cx)),
+                    )
                     .when(manager.rows.is_empty(), |list| {
-                        list.child(if kube { "No managed forwards" } else { "No tunnels yet" })
+                        list.child(
+                            div().text_sm().text_color(cx.theme().muted_foreground)
+                                .child(if kube { "No managed forwards" } else { "No tunnels yet" }),
+                        )
                     })
-                    .children(manager.rows.iter().rev().map(|row| {
+                    .children(manager.rows.iter().rev().enumerate().map(|(index, row)| {
                         let id = row.id;
                         let status = match &row.status {
                             Status::Starting => "Starting".into(),
@@ -494,20 +518,17 @@ impl Workspace {
                             Status::Stopped => "Stopped".into(),
                             Status::Failed(error) => format!("Failed: {error}"),
                         };
-                        div()
+                        let endpoint = if kube {
+                            format!("127.0.0.1:{} → {}", row.port, row.title)
+                        } else {
+                            row.title.clone()
+                        };
+                        let actions = div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(if kube { format!("127.0.0.1:{} → {}", row.port, row.title) } else { row.title.clone() }),
-                            )
-                            .child(div().max_w(px(400.)).child(status))
+                            .w(STATUS_WIDTH)
+                            .child(div().flex_1().min_w_0().child(status))
                             .children(row.stop.as_ref().map(|_| {
                                 smoke::track_button(div(), smoke::ButtonKind::Stop(id), cx).child(
                                     Button::new(("stop-forward", id))
@@ -528,8 +549,19 @@ impl Workspace {
                                             }
                                         })),
                                 )
-                            }))
-                    })),
+                            }));
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(div().flex_1().min_w_0().child(endpoint))
+                            .child(plain_rows::track(actions, Part::ForwardActions(index), cx))
+                            .map(|row| plain_rows::track(row, Part::ForwardRow(index), cx))
+                    }))
+                    .map(|list| plain_rows::track(list, Part::ForwardList, cx))
+                    .id("forward-list")
+                    .overflow_y_scroll(),
             )
             .into_any_element()
     }
@@ -577,11 +609,7 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().border)
+            .gap_4()
             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(match mode {
                 TunnelMode::Local => "Forward a local loopback port to a destination reachable from the SSH server.",
                 TunnelMode::Dynamic => "Use the local loopback port as a SOCKS5 proxy through the SSH server.",
@@ -629,7 +657,9 @@ impl Workspace {
                 .when(mode != TunnelMode::Dynamic, |form| form
                     .child(Self::ssh_tunnel_field(destination_label, &manager.destination, px(212.)))
                     .child(Self::ssh_tunnel_field("Destination port", &manager.remote, px(142.))))
-                .child(Self::forward_start_button(false, !has_selection, cx)))
+                .child(Self::forward_start_button(false, !has_selection, cx))
+                .map(|fields| plain_rows::track(fields, Part::TunnelFields, cx)))
+            .map(|form| plain_rows::track(form, Part::TunnelForm, cx))
     }
 
     fn ssh_tunnel_field(label: &'static str, input: &Entity<InputState>, width: Pixels) -> Div {

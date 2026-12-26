@@ -1,3 +1,4 @@
+use crate::broadcast::plain_rows::{self, Part};
 use crate::*;
 use gpui_component::switch::Switch;
 
@@ -80,7 +81,12 @@ impl Toolbox {
         cx.notify();
     }
 
-    fn result(&mut self, tool: Tool, result: anyhow::Result<String>, cx: &mut Context<Self>) {
+    pub(super) fn result(
+        &mut self,
+        tool: Tool,
+        result: anyhow::Result<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.results.insert(
             tool,
             result.unwrap_or_else(|error| format!("{error:#}")).into(),
@@ -136,7 +142,7 @@ impl Toolbox {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_4()
             .child(field("Host name or address", &self.host))
             .child(
                 div()
@@ -165,7 +171,7 @@ impl Toolbox {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_4()
             .child(field("Address with prefix or netmask", &self.subnet))
             .child(field("Membership address (optional)", &self.member))
             .child(field("Split prefix (optional)", &self.split))
@@ -191,7 +197,7 @@ impl Toolbox {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_4()
             .child(
                 div()
                     .flex()
@@ -283,7 +289,7 @@ impl Toolbox {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_4()
             .child(field(
                 "Schedule (minute, hour, day, month, weekday)",
                 &self.schedule,
@@ -370,8 +376,12 @@ impl Render for Toolbox {
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(panel)
+            .gap_4()
+            .child(plain_rows::track(
+                panel,
+                Part::SettingsStack(self.tool.label()),
+                cx,
+            ))
             .when(self.pending == Some(self.tool), |panel| {
                 panel.child("Running…")
             })
@@ -387,16 +397,13 @@ impl Render for Toolbox {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
                             }),
                     )
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded_md()
-                            .bg(cx.theme().muted)
-                            .font_family("Cascadia Mono")
-                            .text_sm()
-                            .child(result),
-                    )
+                    .child(plain_rows::track(
+                        div().font_family("Cascadia Mono").text_sm().child(result),
+                        Part::ToolResult,
+                        cx,
+                    ))
             })
+            .map(|body| plain_rows::track(body, Part::SettingsStack("Tool results"), cx))
     }
 }
 

@@ -210,7 +210,7 @@ impl SftpBrowser {
         self.new_folder = None;
         self.rename = None;
         self.busy = true;
-        self.status = Some("Loading directory…".into());
+        self.status = Some("Loading directoryâ€¦".into());
         cx.notify();
         let connection = self.connection.clone();
         let job = cx
@@ -265,13 +265,13 @@ impl SftpBrowser {
                             let state = updates.snapshot();
                             let speed = (state.transferred as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64;
                             let message = if state.file.is_empty() {
-                                "Preparing transfer…".into()
+                                "Preparing transferâ€¦".into()
                             } else {
                                 let progress = match state.file_size {
                                     Some(size) => format!("{} / {size} bytes", state.file_bytes),
                                     None => format!("{} bytes", state.file_bytes),
                                 };
-                                format!("{}\n{progress} · {speed} B/s · {} files completed · {} bytes total",
+                                format!("{}\n{progress} Â· {speed} B/s Â· {} files completed Â· {} bytes total",
                                     state.file, state.files_completed, state.transferred)
                             };
                             if view.update(cx, |browser, cx| {
@@ -619,7 +619,7 @@ impl SftpBrowser {
                             .is_some_and(|directory| directory.path == expected_parent)
                         {
                             browser.update_directory(
-                                "Deleting remote entry…",
+                                "Deleting remote entryâ€¦",
                                 move |connection, parent| {
                                     if recursive {
                                         connection.delete_directory_tree(parent, name).map(|_| ())
@@ -644,7 +644,7 @@ impl SftpBrowser {
         };
         let name = input.read(cx).value().to_string();
         self.update_directory(
-            "Creating folder…",
+            "Creating folderâ€¦",
             move |connection, parent| connection.create_directory(parent, name),
             window,
             cx,
@@ -808,13 +808,13 @@ impl SftpBrowser {
             details.push_str(" (symbolic link)");
         }
         if let Some(mode) = entry.permissions {
-            details.push_str(&format!(" · {:04o}", mode & 0o7777));
+            details.push_str(&format!(" Â· {:04o}", mode & 0o7777));
         }
         if let Some(time) = entry
             .modified
             .and_then(|stamp| time::OffsetDateTime::from_unix_timestamp(stamp.into()).ok())
         {
-            details.push_str(&format!(" · {}", time.date()));
+            details.push_str(&format!(" Â· {}", time.date()));
         }
         let available = path.is_some() && !self.busy;
         let open_name = name.clone();
@@ -866,8 +866,10 @@ impl SftpBrowser {
                     cx.new(|_| DownloadDragPreview)
                 });
         }
-        div()
-            .id(("sftp-row", index))
+        let row = div();
+        #[cfg(all(test, windows))]
+        let row = gui_test::track_entry(row, index, cx);
+        row.id(("sftp-row", index))
             .group("sftp-entry")
             .relative()
             .h(px(30.))
@@ -1269,7 +1271,7 @@ impl Render for SftpBrowser {
                                     let old = old.clone();
                                     let new = input.read(cx).value().to_string();
                                     browser.update_directory(
-                                        "Renaming remote entry…",
+                                        "Renaming remote entryâ€¦",
                                         move |connection, parent| {
                                             connection.rename_entry(parent, old, new)
                                         },
@@ -1418,4 +1420,4 @@ impl Render for SftpBrowser {
 
 #[cfg(all(test, windows))]
 #[path = "../../../tests/integration/sftp_gui.rs"]
-mod gui_test;
+pub(crate) mod gui_test;

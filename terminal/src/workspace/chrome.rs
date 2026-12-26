@@ -3,7 +3,11 @@
 use crate::*;
 
 #[derive(Clone)]
-struct DraggedTab(EntityId, String);
+struct DraggedTab {
+    id: EntityId,
+    title: String,
+    scroll: ScrollHandle,
+}
 
 #[derive(Default)]
 pub(crate) struct TabHover {
@@ -36,7 +40,23 @@ fn animation_phase(started: Instant, duration: Duration, window: &Window) -> Opt
 }
 
 impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The drag preview is painted only while dragging. Keep scrolling even
+        // when the pointer stays still, without a timer surviving the drop.
+        let strip = self.scroll.bounds();
+        let cursor = window.mouse_position();
+        if strip.contains(&cursor) {
+            let edge = px(32.).min(strip.size.width * 0.5);
+            let left = (edge - (cursor.x - strip.left())).max(px(0.));
+            let right = (edge - (strip.right() - cursor.x)).max(px(0.));
+            let mut offset = self.scroll.offset();
+            let next = (offset.x + (left - right) * 0.5).clamp(-self.scroll.max_offset().x, px(0.));
+            if next != offset.x {
+                offset.x = next;
+                self.scroll.set_offset(offset);
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        }
         div()
             .px_3()
             .py_1()
@@ -44,7 +64,7 @@ impl Render for DraggedTab {
             .text_color(cx.theme().tab_active_foreground)
             .border_1()
             .border_color(cx.theme().border)
-            .child(self.1.clone())
+            .child(self.title.clone())
     }
 }
 
@@ -277,14 +297,19 @@ impl Workspace {
                             )
                         })
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_drag(DraggedTab(id, tab.title().to_owned()), |drag, _, _, cx| {
-                            cx.new(|_| drag.clone())
-                        })
+                        .on_drag(
+                            DraggedTab {
+                                id,
+                                title: tab.title().to_owned(),
+                                scroll: self.tab_scroll.clone(),
+                            },
+                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                        )
                         .drag_over::<DraggedTab>(|style, _, _, cx| {
                             style.bg(cx.theme().tab_active.blend(cx.theme().ring.opacity(0.25)))
                         })
                         .on_drop(cx.listener(move |workspace, drag: &DraggedTab, _, cx| {
-                            workspace.move_tab(drag.0, index, cx);
+                            workspace.move_tab(drag.id, index, cx);
                         }))
                         .on_click(cx.listener(move |workspace, _, window, cx| {
                             workspace.select_tab(index, window, cx)
