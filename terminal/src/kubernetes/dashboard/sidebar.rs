@@ -87,7 +87,7 @@ impl Workspace {
                             .gap(ui::space::XS)
                             .rounded(ui::tokens::CONTROL_RADIUS)
                             .px(ui::space::SM)
-                            .min_h(ui::tokens::ROW_HEIGHT)
+                            .min_h(ui::density(cx).row_height())
                             .py(ui::space::XS)
                             .hover(|style| style.bg(cx.theme().secondary_hover))
                             .when(selected, |row| row.bg(panel))

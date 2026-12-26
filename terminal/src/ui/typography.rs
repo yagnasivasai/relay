@@ -1,19 +1,28 @@
 //! Explicit line boxes keep multi-line copy independent of the surrounding toolbar.
-use gpui_kit::{FontWeight, Styled, px};
+use super::{Density, density};
+use gpui_kit::{App, FontWeight, Styled, px};
 
 pub(crate) trait RelayStyle: Styled + Sized {
-    fn page_heading(self) -> Self {
+    fn page_heading(self, cx: &App) -> Self {
+        let height = match density(cx) {
+            Density::Compact => 24.,
+            Density::Standard => 28.,
+        };
         self.text_size(px(18.))
-            .line_height(px(28.))
+            .line_height(px(height))
             .font_weight(FontWeight::SEMIBOLD)
     }
 
-    fn section_heading(self) -> Self {
-        self.body_text().font_weight(FontWeight::SEMIBOLD)
+    fn section_heading(self, cx: &App) -> Self {
+        self.body_text(cx).font_weight(FontWeight::SEMIBOLD)
     }
 
-    fn body_text(self) -> Self {
-        self.text_size(px(14.)).line_height(px(20.))
+    fn body_text(self, cx: &App) -> Self {
+        let height = match density(cx) {
+            Density::Compact => 18.,
+            Density::Standard => 20.,
+        };
+        self.text_size(px(14.)).line_height(px(height))
     }
 
     fn caption_text(self) -> Self {

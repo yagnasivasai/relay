@@ -1,5 +1,5 @@
 //! Native controls own the theme's focus, disabled, hover, selection and error states.
-use super::{RelayStyle, space, tokens};
+use super::{RelayStyle, density, space, tokens};
 use gpui_kit::{
     App, Div, ElementId, Entity, ParentElement, Styled,
     component::{
@@ -50,46 +50,46 @@ pub(crate) fn field(label: &'static str, state: &Entity<InputState>) -> Div {
 }
 
 pub(crate) fn helper(cx: &App) -> Div {
-    div().body_text().text_color(cx.theme().muted_foreground)
+    div().body_text(cx).text_color(cx.theme().muted_foreground)
 }
 
-pub(crate) fn toolbar() -> Div {
+pub(crate) fn toolbar(cx: &App) -> Div {
     div()
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(space::CONTROL_GAP)
+        .gap(density(cx).control_gap())
 }
 
-pub(crate) fn page() -> Div {
-    stack().flex_1().min_h_0().min_w_0().p(space::PAGE)
+pub(crate) fn page(cx: &App) -> Div {
+    stack(cx).flex_1().min_h_0().min_w_0().p(density(cx).page())
 }
 
-pub(crate) fn list_row() -> Div {
+pub(crate) fn list_row(cx: &App) -> Div {
     div()
         .flex()
         .items_center()
-        .min_h(tokens::ROW_HEIGHT)
-        .gap(space::CONTROL_GAP)
+        .min_h(density(cx).row_height())
+        .gap(density(cx).control_gap())
         .py(space::XS)
 }
 
-pub(crate) fn column_heading() -> Div {
-    list_row().section_heading()
+pub(crate) fn column_heading(cx: &App) -> Div {
+    list_row(cx).section_heading(cx)
 }
 
 /// Content sections are plain by default. Framing belongs to the containing pane.
-pub(crate) fn stack() -> Div {
-    div().flex().flex_col().gap(space::SECTION)
+pub(crate) fn stack(cx: &App) -> Div {
+    div().flex().flex_col().gap(density(cx).section_gap())
 }
 
-pub(crate) fn table_row() -> Div {
+pub(crate) fn table_row(cx: &App) -> Div {
     // Column widths are supplied by the table, so there is no extra flex gap.
     div()
         .flex()
         .items_center()
         .w_full()
-        .min_h(tokens::ROW_HEIGHT)
+        .min_h(density(cx).row_height())
         .px(space::SM)
         .py(space::XS)
 }
@@ -99,17 +99,19 @@ pub(crate) fn empty_state(cx: &App) -> Div {
 }
 
 pub(crate) fn error_text(cx: &App) -> Div {
-    div().body_text().text_color(cx.theme().danger)
+    div().body_text(cx).text_color(cx.theme().danger)
 }
 
-pub(crate) fn page_header() -> Div {
-    toolbar().justify_between()
+pub(crate) fn page_header(cx: &App) -> Div {
+    toolbar(cx).justify_between()
 }
 
-pub(crate) fn setting_row() -> Div {
-    toolbar().justify_between().min_h(tokens::ROW_HEIGHT)
+pub(crate) fn setting_row(cx: &App) -> Div {
+    toolbar(cx)
+        .justify_between()
+        .min_h(density(cx).row_height())
 }
 
-pub(crate) fn code_output() -> Div {
-    div().body_text().font_family(tokens::CODE_FONT)
+pub(crate) fn code_output(cx: &App) -> Div {
+    div().body_text(cx).font_family(tokens::CODE_FONT)
 }

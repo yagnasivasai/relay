@@ -875,7 +875,7 @@ impl SftpBrowser {
             .group("sftp-entry")
             .w_full()
             .relative()
-            .h(ui::tokens::ROW_HEIGHT)
+            .h(ui::density(cx).row_height())
             .px(ui::space::XS)
             .rounded(ui::tokens::CONTROL_RADIUS)
             .flex()
@@ -1296,7 +1296,7 @@ impl Render for SftpBrowser {
             );
         }
         if let Some(transfer) = &self.transfer_result {
-            panel = panel.child(div().body_text().child(transfer.clone()));
+            panel = panel.child(div().body_text(cx).child(transfer.clone()));
         }
         if let Some(status) = &self.status {
             panel = panel.child(
@@ -1374,7 +1374,7 @@ impl Render for SftpBrowser {
                 panel = panel.child(
                     div()
                         .p(ui::space::XS)
-                        .body_text()
+                        .body_text(cx)
                         .text_color(cx.theme().muted_foreground)
                         .child(if matching.is_none() {
                             "Folder is empty"

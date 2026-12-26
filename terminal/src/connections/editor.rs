@@ -272,7 +272,7 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap(ui::space::SM)
-            .child(div().body_text().child("Save to folder"))
+            .child(div().body_text(cx).child("Save to folder"))
             .child(button)
     }
 }
@@ -402,7 +402,7 @@ impl Workspace {
             if editor.advanced {
                 drawer = drawer.child(self.saved_jump_picker(editor, cx));
                 drawer = drawer
-                        .child(div().section_heading().child("Jump host (optional)"))
+                        .child(div().section_heading(cx).child("Jump host (optional)"))
                         .child(div().caption_text().text_color(cx.theme().muted_foreground)
                             .child("Connect through another SSH server. Leave the address blank for a direct connection or to use saved jump profiles."))
                         .children(JUMP_FIELDS.iter().zip(&editor.jump_fields).map(|(label, input)| {
@@ -505,7 +505,7 @@ impl Workspace {
             .items_center()
             .gap(ui::space::SM)
             .px(ui::space::MD)
-            .py(ui::space::SM)
+            .py(ui::density(cx).control_gap())
             .border_b_1()
             .border_color(cx.theme().border)
             .when_some(self.login_status.clone(), |footer, message| {

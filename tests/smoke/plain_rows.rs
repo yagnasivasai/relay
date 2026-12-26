@@ -77,7 +77,7 @@ pub(crate) fn track(mut element: Div, part: Part, cx: &App) -> Div {
                 if visible(first) && visible(second) && first.right() < second.left()),
             Part::SettingsPage(_) => matches!(bounds.as_slice(), [title, panel]
                 if visible(title) && visible(panel)
-                    && (panel.top() - title.bottom() - crate::ui::space::SECTION).abs() <= px(1.)
+                    && (panel.top() - title.bottom() - crate::ui::density(cx).section_gap()).abs() <= px(1.)
                     && (title.left() - panel.left()).abs() <= px(1.)),
             Part::SettingsStack(_) => {
                 bounds.len() >= 2
@@ -174,7 +174,7 @@ pub(crate) fn check_settings_alignment(
     // A capped reading column has additional outer space on large displays.
     if content.size.width <= crate::ui::tokens::SETTINGS_CONTENT {
         anyhow::ensure!(
-            (left - crate::ui::space::PAGE).abs() <= px(2.),
+            (left - crate::ui::density(cx).page()).abs() <= px(2.),
             "{page} has unexpected page padding: {left:?} at {:?}",
             content.size.width
         );

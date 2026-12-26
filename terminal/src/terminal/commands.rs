@@ -608,7 +608,7 @@ impl TerminalView {
             .rounded(ui::tokens::PANEL_RADIUS)
             .bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground)
-            .body_text()
+            .body_text(cx)
             .shadow_lg()
             .child(
                 div()

@@ -430,10 +430,10 @@ impl Workspace {
         let manager = self
             .forward_manager(kube)
             .expect("Forward manager initialized on open");
-        ui::page()
+        ui::page(cx)
             .child(
-                ui::page_header()
-                    .child(div().page_heading().child(title(kube)))
+                ui::page_header(cx)
+                    .child(div().page_heading(cx).child(title(kube)))
                     .child(
                         ui::button("close-forwards")
                             .ghost()
@@ -446,14 +446,14 @@ impl Workspace {
             .when(kube, |panel| {
                 panel
                     .child(
-                        ui::toolbar()
+                        ui::toolbar(cx)
                             .children(self.forward_kubernetes_picker(manager, cx))
                             .child(div().w(FIELD_WIDTH).child(ui::input(&manager.destination)
                                 .aria_label("Kubernetes resource (pod/name, service/name or deployment/name)")))
                             .map(|row| plain_rows::track(row, Part::KubernetesResourceRow, cx)),
                     )
                     .child(
-                        ui::toolbar()
+                        ui::toolbar(cx)
                             .child(div().w(FIELD_WIDTH).child(ui::input(&manager.local).aria_label("Local port")))
                             .child(self.forward_destination_port(manager, cx))
                             .child(Self::forward_start_button(true, false, cx))
@@ -477,7 +477,7 @@ impl Workspace {
                     .min_h_0()
                     .gap(ui::space::SM)
                     .child(
-                        ui::column_heading()
+                        ui::column_heading(cx)
                             .child(div().flex_1().child(if kube { "Forward" } else { "Tunnel" }))
                             .child(div().w(STATUS_WIDTH).child("Status"))
                             .map(|row| plain_rows::track(row, Part::ForwardHeading, cx)),
@@ -528,7 +528,7 @@ impl Workspace {
                                         })),
                                 )
                             }));
-                        ui::list_row()
+                        ui::list_row(cx)
                             .child(div().flex_1().min_w_0().child(endpoint))
                             .child(plain_rows::track(actions, Part::ForwardActions(index), cx))
                             .map(|row| plain_rows::track(row, Part::ForwardRow(index), cx))
@@ -582,7 +582,7 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .gap(ui::space::LG)
+            .gap(ui::density(cx).section_gap())
             .child(ui::helper(cx).child(match mode {
                 TunnelMode::Local => "Forward a local loopback port to a destination reachable from the SSH server.",
                 TunnelMode::Dynamic => "Use the local loopback port as a SOCKS5 proxy through the SSH server.",

@@ -138,7 +138,7 @@ impl Toolbox {
     }
 
     fn network_panel(&self, cx: &mut Context<Self>) -> Div {
-        ui::stack()
+        ui::stack(cx)
             .child(ui::field("Host name or address", &self.host))
             .child(div().flex().gap(ui::space::SM).children(
                 [(false, "Ping"), (true, "Traceroute")].map(|(trace, label)| {
@@ -159,7 +159,7 @@ impl Toolbox {
     }
 
     fn subnet_panel(&self, cx: &mut Context<Self>) -> Div {
-        ui::stack()
+        ui::stack(cx)
             .child(ui::field("Address with prefix or netmask", &self.subnet))
             .child(ui::field("Membership address (optional)", &self.member))
             .child(ui::field("Split prefix (optional)", &self.split))
@@ -182,7 +182,7 @@ impl Toolbox {
 
     fn api_panel(&self, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity().downgrade();
-        ui::stack()
+        ui::stack(cx)
             .child(
                 div()
                     .flex()
@@ -271,7 +271,7 @@ impl Toolbox {
     }
 
     fn cron_panel(&self, cx: &mut Context<Self>) -> Div {
-        ui::stack()
+        ui::stack(cx)
             .child(ui::field(
                 "Schedule (minute, hour, day, month, weekday)",
                 &self.schedule,
@@ -349,7 +349,7 @@ impl Render for Toolbox {
             Tool::Api => self.api_panel(cx),
             Tool::Cron => self.cron_panel(cx),
         };
-        ui::stack()
+        ui::stack(cx)
             .child(plain_rows::track(
                 panel,
                 Part::SettingsStack(self.tool.label()),
@@ -370,7 +370,7 @@ impl Render for Toolbox {
                             }),
                     )
                     .child(plain_rows::track(
-                        ui::code_output().child(result),
+                        ui::code_output(cx).child(result),
                         Part::ToolResult,
                         cx,
                     ))

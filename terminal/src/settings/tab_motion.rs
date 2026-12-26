@@ -125,7 +125,7 @@ impl Render for TabMotionSliders {
         div()
             .flex()
             .flex_col()
-            .gap(ui::space::LG)
+            .gap(ui::density(cx).section_gap())
             .child(
                 div()
                     .flex()

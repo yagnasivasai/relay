@@ -2,6 +2,7 @@
 
 use crate::*;
 
+pub(crate) const COMPACT_MODE_PREFERENCE: &str = "compact-mode.json";
 pub(crate) const MOTION_PREFERENCE: &str = "reduce-motion.json";
 pub(crate) const TAB_ANIMATION_PREFERENCE: &str = "tab-animation.json";
 pub(crate) const SETTINGS_SIDEBAR_PREFERENCE: &str = "settings-sidebar-width.json";

@@ -60,7 +60,7 @@ impl Render for DraggedTab {
         }
         div()
             .px(ui::space::MD)
-            .py(ui::space::XS)
+            .py(ui::density(cx).control_gap())
             .bg(cx.theme().tab_active)
             .text_color(cx.theme().tab_active_foreground)
             .border_1()
@@ -225,7 +225,7 @@ impl Workspace {
                         .gap(spacing.xs)
                         .border_r_1()
                         .border_color(cx.theme().title_bar_border)
-                        .body_text()
+                        .body_text(cx)
                         .cursor_pointer()
                         .tab_index(0)
                         .on_hover(cx.listener(move |workspace, hovered: &bool, _, cx| {

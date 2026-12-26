@@ -1611,7 +1611,7 @@ impl Render for TerminalView {
                 .flex()
                 .flex_col()
                 .gap(ui::space::XS)
-                .p(ui::space::PANEL)
+                .p(ui::density(cx).panel())
                 .w_full()
                 .bg(cx.theme().popover)
                 .text_color(cx.theme().popover_foreground)

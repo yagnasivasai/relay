@@ -230,7 +230,7 @@ impl Workspace {
         let muted = cx.theme().muted_foreground;
         let mut outputs = div()
             .flex()
-            .gap(ui::space::LG)
+            .gap(ui::density(cx).section_gap())
             .flex_1()
             .min_h_0()
             .overflow_hidden();
@@ -248,7 +248,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .section_heading()
+                        .section_heading(cx)
                         .child(row.label.clone()),
                 )
                 .child(div().caption_text().text_color(muted).child(status));
@@ -291,10 +291,10 @@ impl Workspace {
                 cx,
             ));
         }
-        ui::page()
+        ui::page(cx)
             .child(
-                ui::toolbar()
-                    .child(div().flex_1().page_heading().child("SSH broadcast"))
+                ui::toolbar(cx)
+                    .child(div().flex_1().page_heading(cx).child("SSH broadcast"))
                     .child(
                         ui::button("refresh-broadcast-targets")
                             .ghost()
@@ -353,7 +353,7 @@ impl Workspace {
                             .min_w_0()
                             .child(ui::input(&panel.command).aria_label("SSH broadcast command")),
                     )
-                    .child(div().body_text().child(format!(
+                    .child(div().body_text(cx).child(format!(
                         "{selected}/{TARGET_LIMIT} selected - {}",
                         if running { "Running" } else { "Enter to run" }
                     ))),

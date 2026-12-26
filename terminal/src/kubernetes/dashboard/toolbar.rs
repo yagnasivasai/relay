@@ -49,9 +49,9 @@ impl Workspace {
                 }
                 menu
             });
-        let toolbar = ui::toolbar()
-            .px(ui::space::LG)
-            .py(ui::space::SM)
+        let toolbar = ui::toolbar(cx)
+            .px(ui::density(cx).page())
+            .py(ui::density(cx).control_gap())
             .child(presets)
             .child(
                 ui::button("kube-explorer")

@@ -190,8 +190,8 @@ impl Workspace {
         if connections.is_empty() {
             drawer = drawer.child(
                 div()
-                    .py(ui::space::XS)
-                    .body_text()
+                    .py(ui::density(cx).control_gap())
+                    .body_text(cx)
                     .text_color(cx.theme().muted_foreground)
                     .child(if searching {
                         "No matching connections"

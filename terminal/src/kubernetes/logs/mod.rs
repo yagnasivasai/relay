@@ -394,9 +394,9 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .gap(ui::space::LG)
+                    .gap(ui::density(cx).section_gap())
                     .when(logs.streams.is_empty(), |row| {
-                        row.child(div().body_text().child(
+                        row.child(div().body_text(cx).child(
                             "Choose a container from the Pods menu to follow its log stream.",
                         ))
                     })
@@ -413,7 +413,7 @@ impl Workspace {
                                 div()
                                     .px(ui::space::XS)
                                     .truncate()
-                                    .section_heading()
+                                    .section_heading(cx)
                                     .child(stream.pod.label()),
                             )
                             .child(

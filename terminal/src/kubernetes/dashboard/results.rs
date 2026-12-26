@@ -107,9 +107,9 @@ impl Workspace {
         let Some(run) = &self.kubernetes_run else {
             return div()
                 .flex_1()
-                .px(ui::space::LG)
-                .py(ui::space::SM)
-                .body_text()
+                .px(ui::density(cx).page())
+                .py(ui::space::XS)
+                .body_text(cx)
                 .text_color(muted)
                 .child("Select clusters and run a check to see results here.")
                 .into_any_element();
@@ -197,7 +197,7 @@ impl Workspace {
                         .items_center()
                         .min_w_0()
                         .gap(ui::space::SM)
-                        .px(ui::space::LG)
+                        .px(ui::density(cx).page())
                         .child(self.kubernetes_result_tabs(run, cx))
                         .child(self.kubernetes_context_panel_toggle(run, run.active, cx))
                         .when(!active_collapsed, |header| {
@@ -213,7 +213,7 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .gap(ui::space::SM)
-                    .px(ui::space::LG)
+                    .px(ui::density(cx).page())
                     .py(ui::space::XS)
                     .child(div().caption_text().text_color(muted).child(format!(
                         "{} · {}",
@@ -327,7 +327,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .body_text()
+                    .body_text(cx)
                     .truncate()
                     .child(row.context.clone()),
             )
@@ -393,7 +393,7 @@ impl Workspace {
                         }
                     }))
                     .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
-                    .child(div().body_text().truncate().child(row.context.clone())),
+                    .child(div().body_text(cx).truncate().child(row.context.clone())),
             );
         }
         tabs

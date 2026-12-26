@@ -351,9 +351,9 @@ impl Render for CommandLibrary {
         div()
             .flex()
             .flex_col()
-            .gap(ui::space::LG)
+            .gap(ui::density(cx).section_gap())
             .child(
-                ui::toolbar()
+                ui::toolbar(cx)
                     .child(
                         div()
                             .flex_1()
@@ -382,7 +382,7 @@ impl Render for CommandLibrary {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(ui::space::MD)
+                            .gap(ui::space::SM)
                             .px(ui::space::SM)
                             .py(ui::space::XS)
                             .cursor_pointer()
@@ -397,14 +397,14 @@ impl Render for CommandLibrary {
                                     .child(
                                         div()
                                             .truncate()
-                                            .section_heading()
+                                            .section_heading(cx)
                                             .child(entry.name.clone()),
                                     )
                                     .when(entry.name != entry.template, |label| {
                                         label.child(
                                             div()
                                                 .truncate()
-                                                .body_text()
+                                                .body_text(cx)
                                                 .text_color(muted)
                                                 .font_family(ui::tokens::CODE_FONT)
                                                 .child(entry.template.clone()),
@@ -413,7 +413,7 @@ impl Render for CommandLibrary {
                             )
                             .child(
                                 div()
-                                    .body_text()
+                                    .body_text(cx)
                                     .text_color(muted)
                                     .flex_none()
                                     .child(entry.group),
@@ -435,7 +435,7 @@ impl Render for CommandLibrary {
             .children(
                 self.status
                     .clone()
-                    .map(|status| div().body_text().text_color(muted).child(status)),
+                    .map(|status| div().body_text(cx).text_color(muted).child(status)),
             )
     }
 }

@@ -219,8 +219,8 @@ impl Workspace {
         Some(
             div()
                 .flex_none()
-                .px(ui::space::LG)
-                .py(ui::space::XS)
+                .px(ui::density(cx).page())
+                .py(ui::density(cx).control_gap())
                 .child(
                     div()
                         .flex()

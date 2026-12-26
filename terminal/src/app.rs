@@ -236,6 +236,13 @@ pub(super) fn run() {
         .run(move |cx| {
             gpui_component::init(cx);
             if !smoke && !workspace_smoke {
+                match preference_path(crate::preferences::COMPACT_MODE_PREFERENCE)
+                    .and_then(|path| read_json::<Option<bool>>(&path))
+                {
+                    Ok(Some(enabled)) => cx.set_global(crate::ui::Density::from_compact(enabled)),
+                    Ok(None) => {}
+                    Err(error) => eprintln!("Could not load compact mode preference: {error}"),
+                }
                 match preference_path(crate::preferences::MOTION_PREFERENCE)
                     .and_then(|path| read_json::<Option<bool>>(&path))
                 {

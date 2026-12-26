@@ -5,7 +5,7 @@ pub(crate) mod tokens;
 mod typography;
 
 pub(crate) use controls::*;
-pub(crate) use tokens::space;
+pub(crate) use tokens::{Density, density, space};
 pub(crate) use typography::RelayStyle;
 
 use gpui_kit::{

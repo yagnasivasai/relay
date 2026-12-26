@@ -79,6 +79,11 @@ const OPTIONS: &[(Category, &str, &str)] = &[
     (Category::Appearance, "Theme", "color palette dark light"),
     (
         Category::Appearance,
+        "Compact mode",
+        "density spacing padding rows compact layout",
+    ),
+    (
+        Category::Appearance,
         "Reduce motion",
         "accessibility disable animations",
     ),
@@ -223,12 +228,13 @@ fn report(result: gpui_kit::Result<()>, window: &mut Window, cx: &mut App) {
 }
 
 fn toggle(
+    cx: &App,
     label: &'static str,
     checked: bool,
     change: impl Fn(bool, &mut App) -> gpui_kit::Result<()> + 'static,
-) -> impl IntoElement {
-    ui::setting_row()
-        .child(div().body_text().child(label))
+) -> Div {
+    ui::setting_row(cx)
+        .child(div().body_text(cx).child(label))
         .child(
             ui::switch(label)
                 .checked(checked)
@@ -241,15 +247,16 @@ fn toggle(
 }
 
 fn choices<T: Clone + PartialEq + 'static>(
+    cx: &App,
     label: &'static str,
     selected: T,
     title: impl Into<SharedString>,
     options: Vec<(T, SharedString)>,
     apply: impl Fn(T, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> Div {
     let apply = Rc::new(apply);
-    ui::setting_row()
-        .child(div().body_text().child(label))
+    ui::setting_row(cx)
+        .child(div().body_text(cx).child(label))
         .child(
             ui::button(label)
                 .outline()
@@ -384,12 +391,13 @@ impl Workspace {
             let tab = tab.clone();
             div()
                 .id("settings-sidebar")
-                .px(ui::space::LG)
-                .py(ui::space::SM)
+                .px(ui::density(cx).page())
+                .py(ui::density(cx).control_gap())
                 .border_b_1()
                 .border_color(border)
                 .child(search_box())
                 .child(choices(
+                    cx,
                     "Category",
                     category,
                     category.label(),
@@ -414,8 +422,8 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(ui::space::XS)
-                .p(ui::space::PANEL)
-                .child(div().pb(ui::space::MD).child(search_box()))
+                .p(ui::density(cx).panel())
+                .child(div().pb(ui::density(cx).panel()).child(search_box()))
                 .children(Category::ALL.into_iter().enumerate().map(|(index, item)| {
                     let tab = tab.clone();
                     ui::button(("settings-category", index))
@@ -451,10 +459,11 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(ui::space::SECTION)
+                    .gap(ui::density(cx).section_gap())
                     .child(option(
                         "Theme",
                         (choices(
+                            cx,
                             "Theme",
                             theme,
                             theme.label(),
@@ -472,8 +481,23 @@ impl Workspace {
                         cx,
                     ))
                     .child(option(
+                        "Compact mode",
+                        toggle(
+                            cx,
+                            "Compact mode",
+                            ui::density(cx) == ui::Density::Compact,
+                            |enabled, cx| {
+                                save_preference(preferences::COMPACT_MODE_PREFERENCE, &enabled)?;
+                                cx.set_global(ui::Density::from_compact(enabled));
+                                Ok(())
+                            },
+                        )
+                        .into_any_element(),
+                        cx,
+                    ))
+                    .child(option(
                         "Reduce motion",
-                        (toggle("Reduce motion", cx.reduce_motion(), |enabled, cx| {
+                        (toggle(cx, "Reduce motion", cx.reduce_motion(), |enabled, cx| {
                             save_preference(preferences::MOTION_PREFERENCE, &enabled)?;
                             cx.set_reduce_motion(enabled);
                             Ok(())
@@ -486,11 +510,11 @@ impl Workspace {
                         (div()
                             .border_t_1()
                             .border_color(border)
-                            .pt(ui::space::LG)
+                            .pt(ui::density(cx).section_gap())
                             .flex()
                             .flex_col()
-                            .gap(ui::space::MD)
-                            .child(div().section_heading().child("Active tab animation"))
+                            .gap(ui::density(cx).panel())
+                            .child(div().section_heading(cx).child("Active tab animation"))
                             .child(motion))
                         .into_any_element(),
                         cx,
@@ -499,7 +523,7 @@ impl Workspace {
             Category::Terminal => self.terminal_settings(tab, cx),
             Category::Connections => {
                 let highlighted = tab.read(cx).jump == Some("Saved connections");
-                let available = content_width - ui::space::PAGE * 2.;
+                let available = content_width - ui::density(cx).page() * 2.;
                 div()
                     .flex()
                     .flex_col()
@@ -531,10 +555,11 @@ impl Workspace {
             Category::SessionLogs => div()
                 .flex()
                 .flex_col()
-                .gap(ui::space::SECTION)
+                .gap(ui::density(cx).section_gap())
                 .child(option(
                     "Record new sessions",
                     (toggle(
+                        cx,
                         "Record new sessions",
                         session_log::enabled().unwrap_or(false),
                         |enabled, _| session_log::set_enabled(enabled),
@@ -566,6 +591,7 @@ impl Workspace {
                 let panel = panel.child(option(
                     "Open with Relay in File Explorer",
                     toggle(
+                        cx,
                         "Open with Relay in File Explorer",
                         super::explorer::enabled().unwrap_or(false),
                         |enabled, _| Ok(super::explorer::set_enabled(enabled)?),
@@ -614,7 +640,7 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .p(ui::space::LG)
+                        .p(ui::density(cx).page())
                         .when(results.is_empty(), |list| {
                             list.child(ui::empty_state(cx).child("No matching settings"))
                         })
@@ -654,15 +680,15 @@ impl Workspace {
                         .child(
                             div()
                                 .w_full()
-                                .p(ui::space::PAGE)
+                                .p(ui::density(cx).page())
                                 .flex()
                                 .flex_col()
-                                .gap(ui::space::SECTION)
+                                .gap(ui::density(cx).section_gap())
                                 .when(connections, |content| content.flex_1().min_h_0())
                                 .when(!connections, |content| {
                                     content.max_w(ui::tokens::SETTINGS_CONTENT).flex_none()
                                 })
-                                .child(div().page_heading().child(category.label()))
+                                .child(div().page_heading(cx).child(category.label()))
                                 .child(panel)
                                 .map(|page| {
                                     plain_rows::track(
@@ -696,10 +722,11 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .gap(ui::space::SECTION)
+            .gap(ui::density(cx).section_gap())
             .child(option(
                 "Font",
                 (choices(
+                    cx,
                     "Font",
                     typography.choice,
                     typography.choice.family(),
@@ -727,6 +754,7 @@ impl Workspace {
             .child(option(
                 "Font size",
                 (choices(
+                    cx,
                     "Font size",
                     typography.font_size,
                     format!("{} px", typography.font_size),
@@ -741,6 +769,7 @@ impl Workspace {
             .child(option(
                 "Line spacing",
                 (choices(
+                    cx,
                     "Line spacing",
                     layout.line_spacing,
                     format!("{} px", layout.line_spacing),
@@ -761,6 +790,7 @@ impl Workspace {
             .child(option(
                 "Padding",
                 (choices(
+                    cx,
                     "Padding",
                     layout.padding,
                     format!("{} px", layout.padding),
@@ -781,6 +811,7 @@ impl Workspace {
             .child(option(
                 "Default profile",
                 (choices(
+                    cx,
                     "Default profile",
                     startup,
                     title,

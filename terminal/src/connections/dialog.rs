@@ -158,7 +158,7 @@ impl Workspace {
                     .p(ui::space::SM)
                     .border_b_1()
                     .border_color(border)
-                    .child(div().flex_1().body_text().child(notice.clone()))
+                    .child(div().flex_1().body_text(cx).child(notice.clone()))
                     .child(
                         ui::button("dismiss-import-notice")
                             .ghost()
@@ -199,11 +199,11 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .when(self.profiles_open, |list| {
-                    list.p(ui::space::PANEL)
+                    list.p(ui::density(cx).panel())
                         .bg(cx.theme().secondary.opacity(0.28))
                 })
                 .when(!self.profiles_open && side_by_side, |list| {
-                    list.pr(ui::space::PANEL)
+                    list.pr(ui::density(cx).panel())
                 })
                 .gap(ui::space::SM)
                 .when(side_by_side, |list| {
@@ -225,7 +225,7 @@ impl Workspace {
             if editor.is_none()
                 && let Some(status) = &self.login_status
             {
-                list = list.child(div().body_text().child(status.clone()));
+                list = list.child(div().body_text(cx).child(status.clone()));
             }
             let query = self
                 .connection_search
@@ -262,7 +262,7 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(ui::space::PANEL);
+                .p(ui::density(cx).panel());
             let (fields, actions) = self.login_form(
                 editor,
                 div()
@@ -283,8 +283,8 @@ impl Workspace {
                     .min_h_0()
                     .child(
                         div()
-                            .px(ui::space::PANEL)
-                            .py(ui::space::SM)
+                            .px(ui::density(cx).panel())
+                            .py(ui::density(cx).control_gap())
                             .border_b_1()
                             .border_color(border)
                             .font_weight(FontWeight::SEMIBOLD)
@@ -317,7 +317,7 @@ impl Workspace {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .p(ui::space::LG);
+            .p(ui::density(cx).page());
         let Some((folder, managed, profile)) = details else {
             return body.child(
                 div()
@@ -326,10 +326,10 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .h_full()
-                    .gap(ui::space::MD)
+                    .gap(ui::space::SM)
                     .child(
                         div()
-                            .body_text()
+                            .body_text(cx)
                             .text_color(muted)
                             .child("Select or add a connection"),
                     )
@@ -356,7 +356,7 @@ impl Workspace {
             div()
                 .flex()
                 .flex_col()
-                .gap(ui::space::LG)
+                .gap(ui::density(cx).section_gap())
                 .max_w(px(600.))
                 .when(show_back, |body| {
                     body.child(
@@ -384,7 +384,7 @@ impl Workspace {
                                 .flex_col()
                                 .min_w_0()
                                 .gap(ui::space::XS)
-                                .child(div().body_text().text_color(muted).child(folder))
+                                .child(div().body_text(cx).text_color(muted).child(folder))
                                 .child(
                                     div()
                                         .flex()
@@ -445,14 +445,14 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap(ui::space::SM)
-                            .py(ui::space::SM)
+                            .py(ui::density(cx).control_gap())
                             .border_t_1()
                             .border_color(border)
                             .child(
                                 div()
                                     .w(px(94.))
                                     .flex_none()
-                                    .body_text()
+                                    .body_text(cx)
                                     .text_color(muted)
                                     .child(label),
                             )
@@ -503,10 +503,10 @@ impl Workspace {
                             .items_center()
                             .justify_between()
                             .px(ui::space::MD)
-                            .py(ui::space::SM)
+                            .py(ui::density(cx).control_gap())
                             .border_b_1()
                             .border_color(cx.theme().border)
-                            .child(div().section_heading().child("Connections"))
+                            .child(div().section_heading(cx).child("Connections"))
                             .child(
                                 ui::button("close-profile-drawer")
                                     .ghost()

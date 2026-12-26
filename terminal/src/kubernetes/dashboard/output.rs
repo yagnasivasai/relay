@@ -77,7 +77,7 @@ impl Workspace {
             .min_h_0()
             .flex_1()
             .overflow_y_scroll();
-        let mut footer = ui::toolbar()
+        let mut footer = ui::toolbar(cx)
             .px(ui::space::SM)
             .py(ui::space::XS)
             .caption_text();
@@ -86,7 +86,7 @@ impl Workspace {
             if let Some(pods) = pods {
                 let widths = [0.18, 0.32, 0.10, 0.22, 0.10, 0.08];
                 let line = |cells: [String; 6], status_color: Hsla| {
-                    ui::table_row().children(cells.into_iter().zip(widths).enumerate().map(
+                    ui::table_row(cx).children(cells.into_iter().zip(widths).enumerate().map(
                         |(index, (cell, width))| {
                             div()
                                 .w(relative(width))
@@ -168,8 +168,8 @@ impl Workspace {
                     .flex_col()
                     .gap(ui::space::XS)
                     .px(ui::space::SM)
-                    .py(ui::space::SM)
-                    .body_text()
+                    .py(ui::space::XS)
+                    .body_text(cx)
                     .child(
                         div()
                             .flex()
@@ -221,13 +221,17 @@ impl Workspace {
             }
         }
         if !run.complete(row) {
-            content = content.child(div().p(ui::space::SM).body_text().text_color(muted).child(
-                if run.running() {
-                    "Waiting for remaining checks…"
-                } else {
-                    "Some checks did not finish."
-                },
-            ));
+            content = content.child(
+                div()
+                    .p(ui::space::SM)
+                    .body_text(cx)
+                    .text_color(muted)
+                    .child(if run.running() {
+                        "Waiting for remaining checks…"
+                    } else {
+                        "Some checks did not finish."
+                    }),
+            );
         }
         div()
             .flex()
