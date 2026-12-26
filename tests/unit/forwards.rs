@@ -1,4 +1,4 @@
-use super::{kube_command, parse_port, read_kube_output};
+use super::{TunnelMode, kube_command, parse_port, read_kube_output};
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -103,7 +103,18 @@ fn process_fixture_transitions_to_active_and_stops() -> anyhow::Result<()> {
     Ok(())
 }
 
-struct DesktopSshFixture(russh::keys::PublicKey);
+struct DesktopSshFixture {
+    identity: russh::keys::PublicKey,
+    remote: std::collections::HashMap<(String, u32), tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for DesktopSshFixture {
+    fn drop(&mut self) {
+        for listener in self.remote.values() {
+            listener.abort();
+        }
+    }
+}
 
 impl russh::server::Handler for DesktopSshFixture {
     type Error = anyhow::Error;
@@ -113,7 +124,7 @@ impl russh::server::Handler for DesktopSshFixture {
         user: &str,
         key: russh::server::VerifiedPublicKey<'_>,
     ) -> Result<russh::server::Auth, Self::Error> {
-        Ok(if user == "fixture" && key.public_key == &self.0 {
+        Ok(if user == "fixture" && key.public_key == &self.identity {
             russh::server::Auth::Accept
         } else {
             russh::server::Auth::reject()
@@ -176,6 +187,62 @@ impl russh::server::Handler for DesktopSshFixture {
         });
         Ok(())
     }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut russh::server::Session,
+    ) -> Result<bool, Self::Error> {
+        if !matches!(address, "127.0.0.1" | "0.0.0.0") || *port == 0 {
+            return Ok(false);
+        }
+        let listen_port = u16::try_from(*port)?;
+        let key = (address.to_owned(), *port);
+        if self.remote.contains_key(&key) {
+            return Ok(false);
+        }
+        // A network-mode request still uses a loopback TCP listener in this fixture.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", listen_port)).await?;
+        let handle = session.handle();
+        let address = address.to_owned();
+        let port = *port;
+        self.remote.insert(
+            key,
+            tokio::spawn(async move {
+                while let Ok((mut socket, origin)) = listener.accept().await {
+                    let Ok(channel) = handle
+                        .channel_open_forwarded_tcpip(
+                            address.as_str(),
+                            port,
+                            origin.ip().to_string(),
+                            u32::from(origin.port()),
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+                    let _ = tokio::io::copy_bidirectional(&mut socket, &mut channel.into_stream())
+                        .await;
+                }
+            }),
+        );
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        address: &str,
+        port: u32,
+        _: &mut russh::server::Session,
+    ) -> Result<bool, Self::Error> {
+        let Some(listener) = self.remote.remove(&(address.to_owned(), port)) else {
+            return Ok(false);
+        };
+        listener.abort();
+        let _ = listener.await;
+        Ok(true)
+    }
 }
 
 #[test]
@@ -216,7 +283,10 @@ fn windows_forward_manager_buttons() -> anyhow::Result<()> {
         });
         while let Ok((socket, _)) = listener.accept().await {
             let config = config.clone();
-            let handler = DesktopSshFixture(identity.public_key().clone());
+            let handler = DesktopSshFixture {
+                identity: identity.public_key().clone(),
+                remote: Default::default(),
+            };
             tokio::spawn(async move {
                 if let Ok(session) = russh::server::run_stream(config, socket, handler).await {
                     let _ = session.await;
@@ -238,7 +308,12 @@ fn windows_forward_manager_buttons() -> anyhow::Result<()> {
     println!("{stdout}{stderr}");
     anyhow::ensure!(
         output.status.success()
-            && stdout.contains("GPUI SSH forward Start and Stop passed")
+            && TunnelMode::ALL.into_iter().all(|mode| {
+                stdout.contains(&format!(
+                    "GPUI SSH {} Add tunnel and Stop passed",
+                    mode.label()
+                ))
+            })
             && stdout.contains("GPUI Kubernetes forward Start and Stop passed")
             && stdout.contains("GPUI workspace smoke completed"),
         "Actual Relay forward checks failed"

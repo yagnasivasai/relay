@@ -9,9 +9,9 @@ impl Workspace {
         width: Pixels,
         cx: &mut Context<Self>,
     ) -> (impl IntoElement + use<>, bool) {
-        let (muted, panel, border) = {
+        let (muted, panel) = {
             let theme = cx.theme();
-            (theme.muted_foreground, theme.muted, theme.border)
+            (theme.muted_foreground, theme.muted)
         };
         let contexts = self
             .kubernetes_contexts
@@ -168,8 +168,8 @@ impl Workspace {
             .flex_none()
             .w(width)
             .min_h_0()
-            .p_1()
-            .gap_1()
+            .p_2()
+            .gap_2()
             .children(self.kubernetes_filter.as_ref().map(|input| {
                 Input::new(input)
                     .small()
@@ -219,9 +219,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(border)
+                    .pt_2()
                     .child(
                         Button::new("add-kubeconfig")
                             .small()

@@ -104,8 +104,8 @@ use connections::{
     load_default_folder_visibility,
 };
 use kubernetes_dashboard::{
-    COLLAPSED_KUBERNETES_COLUMN_WIDTH, KubernetesColumnDrag, KubernetesResultLayout, KubernetesRun,
-    KubernetesRunRow, KubernetesSidebarDrag, KubernetesView, MIN_KUBERNETES_COLUMN_WIDTH,
+    KubernetesColumnDrag, KubernetesResultLayout, KubernetesRun, KubernetesRunRow,
+    KubernetesSidebarDrag, KubernetesView, MIN_KUBERNETES_COLUMN_WIDTH,
 };
 use launcher::quick_shells;
 use panes::{SavedWorkspace, WorkspaceTab, legacy_workspace, terminal_target};

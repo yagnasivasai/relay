@@ -9,61 +9,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let workspace = cx.entity().downgrade();
-        workspace_smoke::track_kubernetes_settings(div(), cx)
+        let timing = self
+            .kubernetes_run
+            .as_ref()
+            .map(|run| self.kubernetes_run_timing(run));
+        let muted = cx.theme().muted_foreground;
+        workspace_smoke::track_kubernetes_settings(div(), timing.as_deref(), cx)
             .flex()
             .items_center()
             .gap_1()
             .ml_auto()
-            .child(
-                Button::new("kube-refresh")
-                    .small()
-                    .ghost()
-                    .label("Refresh")
-                    .disabled(running || self.kubernetes_load.is_some())
-                    .on_click(
-                        cx.listener(|workspace, _, _, cx| workspace.load_kubernetes_contexts(cx)),
-                    ),
+            .children(
+                timing.map(|label| div().text_xs().text_color(muted).flex_none().child(label)),
             )
-            .when_some(self.kubernetes_run.as_ref(), |controls, run| {
-                if run.rows.len() <= 1
-                    || self.kubernetes_view.layout == KubernetesResultLayout::Single
-                {
-                    return controls.children(
-                        run.rows
-                            .get(run.active)
-                            .filter(|row| {
-                                row.checks.as_ref().is_some_and(|checks| !checks.is_empty())
-                            })
-                            .map(|row| Self::kubernetes_output_toggle(row, run.active, false, cx)),
-                    );
-                }
-                let show = !run.rows.iter().any(|row| row.compare_output_expanded);
-                let label = if show {
-                    "Show all output"
-                } else {
-                    "Hide all output"
-                };
-                controls.child(
-                    Button::new("kube-toggle-all-output")
-                        .small()
-                        .ghost()
-                        .icon(Icon::default().path(if show {
-                            "icons/eye.svg"
-                        } else {
-                            "icons/eye-off.svg"
-                        }))
-                        .tooltip(label)
-                        .accessibility_label(label)
-                        .on_click(cx.listener(move |workspace, _, _, cx| {
-                            if let Some(run) = &mut workspace.kubernetes_run {
-                                for row in &mut run.rows {
-                                    row.compare_output_expanded = show;
-                                }
-                                cx.notify();
-                            }
-                        })),
-                )
-            })
             .child(
                 Button::new("kube-settings")
                     .small()
@@ -77,6 +35,7 @@ impl Workspace {
                         let refresh_preferences = self.kubernetes_view;
                         let change = workspace.clone();
                         let reset = workspace.clone();
+                        let can_reload = !running && self.kubernetes_load.is_none();
                         let can_reset = !self.kubeconfig_files.is_empty();
                         move |mut menu, window, cx| {
                             let change = change.clone();
@@ -147,9 +106,47 @@ impl Workspace {
                                         }),
                                 );
                             }
-                            menu
+                            let target = settings.clone();
+                            menu.item(
+                                PopupMenuItem::new("Reload contexts")
+                                    .disabled(!can_reload)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = target.update(cx, |view, cx| {
+                                            view.load_kubernetes_contexts(cx)
+                                        });
+                                    }),
+                            )
                         }
                     }),
             )
+    }
+
+    fn kubernetes_run_timing(&self, run: &KubernetesRun) -> String {
+        let (finished, total) = run.check_progress();
+        let mut timing = run.elapsed.map_or_else(
+            || format!("{finished}/{total} checks"),
+            |duration| {
+                if finished < total {
+                    format!("Stopped · {finished}/{total} checks")
+                } else {
+                    format!(
+                        "{} clusters · {:.1}s",
+                        run.rows.len(),
+                        duration.as_secs_f64()
+                    )
+                }
+            },
+        );
+        if self.kubernetes_view.auto_refresh {
+            if self.kube_refresh.is_some() {
+                timing.push_str(&format!(
+                    " | Auto {}s",
+                    self.kubernetes_view.refresh_interval.seconds()
+                ));
+            } else {
+                timing.push_str(" | Auto paused");
+            }
+        }
+        timing
     }
 }

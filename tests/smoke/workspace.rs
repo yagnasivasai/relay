@@ -1,4 +1,5 @@
 use super::*;
+use crate::broadcast::plain_rows;
 
 #[derive(Default)]
 pub(crate) struct FastLineProbe {
@@ -44,10 +45,9 @@ impl TabWaveProbe {
 #[derive(Default)]
 struct KubernetesCompareProbe {
     settings: Cell<Option<Point<Pixels>>>,
+    toolbar_timing: RefCell<Option<String>>,
     grid_rows: RefCell<Vec<Bounds<Pixels>>>,
-    grid_columns: RefCell<HashMap<usize, usize>>,
-    context_output: Cell<Option<Point<Pixels>>>,
-    output_eye: Cell<Option<Point<Pixels>>>,
+    grid_columns: RefCell<HashMap<usize, Vec<Bounds<Pixels>>>>,
     command_submissions: Cell<usize>,
     run_bar: Cell<bool>,
 }
@@ -79,33 +79,27 @@ pub(super) fn track_kubernetes_grid_row(element: Div, cx: &App, row: usize) -> D
         cx.global::<KubernetesCompareProbe>()
             .grid_columns
             .borrow_mut()
-            .insert(row, bounds.len());
-    })
-}
-
-pub(super) fn track_kubernetes_output_toggle(element: Div, cx: &App, index: usize) -> Div {
-    if index != 0 || !cx.has_global::<KubernetesCompareProbe>() {
-        return element;
-    }
-    element.on_children_prepainted(|bounds, _, cx| {
-        cx.global::<KubernetesCompareProbe>()
-            .context_output
-            .set(bounds.first().map(Bounds::center));
+            .insert(row, bounds);
     })
 }
 
 impl Global for KubernetesCompareProbe {}
 
-pub(super) fn track_kubernetes_settings(element: Div, cx: &App) -> Div {
+pub(super) fn track_kubernetes_settings(element: Div, timing: Option<&str>, cx: &App) -> Div {
     if !cx.has_global::<KubernetesCompareProbe>() {
         return element;
     }
-    element.on_children_prepainted(|bounds, _, cx| {
+    let timing = timing.map(str::to_owned);
+    element.on_children_prepainted(move |bounds, _, cx| {
         let probe = cx.global::<KubernetesCompareProbe>();
         probe.settings.set(bounds.last().map(Bounds::center));
+        let timing_next_to_gear = matches!(bounds.as_slice(), [label, gear]
+            if label.size.width > px(0.) && label.right() <= gear.left()
+                && gear.left() - label.right() <= px(16.)
+                && (label.center().y - gear.center().y).abs() <= px(1.));
         probe
-            .output_eye
-            .set((bounds.len() == 3).then(|| bounds[1].center()));
+            .toolbar_timing
+            .replace(timing.clone().filter(|_| timing_next_to_gear));
     })
 }
 
@@ -118,6 +112,30 @@ pub(super) fn track_kubernetes_run_bar(element: Div, cx: &App) -> Div {
             .run_bar
             .set(bounds.len() == 2 && bounds.iter().all(|b| b.size.height > px(0.)));
     })
+}
+
+// Use the same two-column width as the initial comparison. The initial GPUI
+// viewport can exceed the largest client size Windows will allow on resize.
+pub(crate) const WIDE_WIDTH: Pixels = px(976.);
+
+pub(crate) async fn resize_and_paint(
+    cx: &mut AsyncWindowContext,
+    target: Size<Pixels>,
+) -> anyhow::Result<()> {
+    resize_smoke_window(cx, target)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        painted(cx).await?;
+        let width = cx.update(|window, _| window.viewport_size().width)?;
+        if (width - target.width).abs() <= px(1.) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "Smoke window stayed at {width:?} after requesting {:?}",
+            target.width
+        );
+    }
 }
 
 // GPUI runs next-frame callbacks before layout. The second callback observes
@@ -363,8 +381,6 @@ fn run_workspace(test_workspace: Entity<Workspace>, window: &mut Window) {
                                                         state: kubernetes::Status::Failed,
                                                     }]),
                                                 }]),
-                                                single_output_expanded: true,
-                                                compare_output_expanded: false,
                                             }).into(),
                                         });
                                         cx.notify();
@@ -380,9 +396,16 @@ fn run_workspace(test_workspace: Entity<Workspace>, window: &mut Window) {
                     });
 }
 
-fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
-    let original = workspace.read(cx).kubernetes_sidebar_width;
-    let start = point(original + px(2.5), px(160.));
+fn drag_sidebar(original: Pixels, delta: f32, window: &mut Window, cx: &mut App) {
+    drag_divider(
+        point(original + px(2.5), px(160.)),
+        point(px(delta), px(0.)),
+        window,
+        cx,
+    );
+}
+
+fn drag_divider(start: Point<Pixels>, delta: Point<Pixels>, window: &mut Window, cx: &mut App) {
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
             position: start,
@@ -392,8 +415,8 @@ fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Win
         cx,
     );
     let mut position = start;
-    for offset in [12., 46.] {
-        position.x = start.x + px(offset);
+    for fraction in [1.0_f32 / 3., 1.] {
+        position = start + delta * fraction;
         window.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent {
                 position,
@@ -411,6 +434,90 @@ fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Win
         }),
         cx,
     );
+}
+
+async fn check_dashboard_resize(
+    workspace: &Entity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let (original, sidebar) = cx.update(|window, cx| {
+        (
+            window.viewport_size(),
+            workspace.read(cx).kubernetes_sidebar_width,
+        )
+    })?;
+    let wide = f32::from(WIDE_WIDTH);
+    let mut baseline = None;
+    for (width, columns, drag) in [
+        (wide, 2, false),
+        (wide, 2, true),
+        (620., 1, false),
+        (wide, 2, false),
+    ] {
+        cx.update(|window, cx| {
+            let probe = cx.global::<KubernetesCompareProbe>();
+            probe.grid_rows.borrow_mut().clear();
+            probe.grid_columns.borrow_mut().clear();
+            plain_rows::begin(cx);
+            if drag {
+                drag_sidebar(sidebar, -60., window, cx);
+            }
+            window.refresh();
+        })?;
+        resize_and_paint(cx, size(px(width), original.height)).await?;
+        cx.update(|_, cx| {
+            plain_rows::check_dashboard(cx)?;
+            let probe = cx.global::<KubernetesCompareProbe>();
+            let rows = probe.grid_rows.borrow();
+            let cells = probe.grid_columns.borrow();
+            let current = workspace.read(cx).kubernetes_sidebar_width;
+            anyhow::ensure!(
+                rows.len() == 4 / columns
+                    && cells.len() == rows.len()
+                    && rows.windows(2).all(|pair| pair[0].bottom() < pair[1].top()),
+                "Dashboard grid rows overlapped or failed to reflow at {width}px"
+            );
+            for (index, row) in rows.iter().enumerate() {
+                let items = &cells[&index];
+                anyhow::ensure!(
+                    items.len() == columns
+                        && items
+                            .iter()
+                            .all(|item| item.size.width > px(0.) && item.size.height > px(0.))
+                        && items
+                            .windows(2)
+                            .all(|pair| pair[0].right() < pair[1].left())
+                        && (items[0].left() - row.left()).abs() <= px(1.)
+                        && (items[columns - 1].right() - row.right()).abs() <= px(1.)
+                        && items
+                            .iter()
+                            .zip(&cells[&0])
+                            .all(|(a, b)| (a.left() - b.left()).abs() <= px(1.)
+                                && (a.right() - b.right()).abs() <= px(1.)),
+                    "Dashboard columns misaligned in row {index} at {width}px"
+                );
+            }
+            let left = rows[0].left();
+            let inset = *baseline.get_or_insert(left - sidebar);
+            anyhow::ensure!(
+                (left - current - inset).abs() <= px(2.) && (!drag || current < sidebar),
+                "Dashboard rows did not follow the sidebar at {width}px"
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+    }
+    cx.update(|_, cx| {
+        workspace.update(cx, |view, cx| {
+            view.kubernetes_sidebar_width = sidebar;
+            cx.notify();
+        })
+    })?;
+    resize_and_paint(cx, original).await
+}
+
+fn check_kubernetes_sidebar_drag(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let original = workspace.read(cx).kubernetes_sidebar_width;
+    drag_sidebar(original, 46., window, cx);
     if workspace.read(cx).kubernetes_sidebar_width <= original {
         eprintln!("GPUI Kubernetes sidebar did not resize after dragging its divider");
         cx.quit();
@@ -473,7 +580,7 @@ fn check_kubernetes_compare(workspace: Entity<Workspace>, window: &mut Window, c
         .spawn(cx, async move |cx| {
             match verify_kubernetes_comparison(&workspace, cx).await {
                 Ok(()) => cx.update(|window, cx| {
-                    println!("GPUI Kubernetes checked a 2×2 grid, six side-by-side contexts, resizing, and horizontal collapse");
+                    println!("GPUI Kubernetes checked a 2×2 grid, six side-by-side contexts, resizing, and output visible by default");
                     check_fast_line(workspace, window, cx);
                 }),
                 Err(error) => cx.update(|_, cx| {
@@ -490,13 +597,8 @@ async fn verify_kubernetes_comparison(
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
     // Exercise horizontal overflow even on desktops wider than the CI runner.
-    let original = cx.update(|window, _| {
-        let original = window.viewport_size();
-        if original.width > px(976.) {
-            window.resize(size(px(976.), original.height));
-        }
-        original
-    })?;
+    let height = cx.update(|window, _| window.viewport_size().height)?;
+    resize_and_paint(cx, size(WIDE_WIDTH, height)).await?;
     let fixture = tempfile::tempdir()?;
     let path = fixture.path().join("kubernetes-view.json");
     cx.update(|_, cx| {
@@ -504,7 +606,12 @@ async fn verify_kubernetes_comparison(
     })?;
     painted(cx).await?;
     cx.update(|_, cx| {
-        let bar = &cx.global::<KubernetesCompareProbe>().run_bar;
+        let probe = cx.global::<KubernetesCompareProbe>();
+        anyhow::ensure!(
+            probe.toolbar_timing.borrow().as_deref() == Some("4 clusters · 0.1s"),
+            "Expected only the run timing and gear together in the Kubernetes toolbar"
+        );
+        let bar = &probe.run_bar;
         anyhow::ensure!(bar.replace(false), "Preset result bar missing");
         let plan = kubernetes::custom_plan("get pods")?;
         workspace.update(cx, |view, cx| {
@@ -529,72 +636,20 @@ async fn verify_kubernetes_comparison(
         );
         Ok::<_, anyhow::Error>(())
     })??;
-    for expanded in [false, true] {
-        cx.update(|window, cx| {
-            let eye = cx
-                .global::<KubernetesCompareProbe>()
-                .output_eye
-                .get()
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Single context output eye missing beside settings")
-                })?;
-            click_kubernetes_control(eye, window, cx);
-            Ok::<_, anyhow::Error>(())
-        })??;
-        painted(cx).await?;
-        cx.update(|_, cx| {
-            let run = workspace.read(cx).kubernetes_run.as_ref().unwrap();
-            anyhow::ensure!(
-                run.rows
-                    .iter()
-                    .enumerate()
-                    .all(
-                        |(i, row)| row.single_output_expanded == (i != run.active || expanded)
-                            && !row.compare_output_expanded
-                    ),
-                "Single context eye must toggle only the active output"
-            );
-            Ok::<_, anyhow::Error>(())
-        })??;
-    }
     choose_kubernetes_setting(cx, &["down", "down", "enter"]).await?;
-    painted(cx).await?;
-    cx.update(|window, cx| {
-        let view = workspace.read(cx);
-        let columns = view.kubernetes_column_bounds.borrow();
-        anyhow::ensure!(
-            view.kubernetes_run.as_ref().unwrap().rows.iter().all(|row| {
-                row.single_output_expanded && !row.compare_output_expanded
-            }),
-            "Side by side should begin with all four outputs collapsed independently of the single-context view"
-        );
-        anyhow::ensure!(
-            columns.len() == 4
-                && columns.iter().all(|column| (column.size.width - COLLAPSED_KUBERNETES_COLUMN_WIDTH).abs() <= px(1.)
-                    && column.size.height > px(0.))
-                && columns
-                    .windows(2)
-                    .all(|pair| pair[1].left() >= pair[0].right() - px(1.)),
-            "Expected four adjacent context boxes, got {columns:?}"
-        );
-        let position = cx.global::<KubernetesCompareProbe>().context_output.get()
-            .ok_or_else(|| anyhow::anyhow!("Context output chevron did not render"))?;
-        drop(columns);
-        click_kubernetes_control(position, window, cx);
-        Ok::<_, anyhow::Error>(())
-    })??;
     painted(cx).await?;
     cx.update(|_, cx| {
         let view = workspace.read(cx);
         let columns = view.kubernetes_column_bounds.borrow();
-        let first = columns[0];
         anyhow::ensure!(
-            first.size.width > COLLAPSED_KUBERNETES_COLUMN_WIDTH
-                && columns[1..].iter().all(|column| (column.size.width
-                    - COLLAPSED_KUBERNETES_COLUMN_WIDTH)
-                    .abs()
-                    <= px(1.)),
-            "Opening the first context did not widen just its card: expanded={}, bounds={columns:?}", view.kubernetes_run.as_ref().unwrap().rows[0].compare_output_expanded
+            columns.len() == 4
+                && columns
+                    .iter()
+                    .all(|column| column.size.width >= MIN_KUBERNETES_COLUMN_WIDTH - px(1.))
+                && columns
+                    .windows(2)
+                    .all(|pair| pair[1].left() >= pair[0].right() - px(1.)),
+            "Expected four visible adjacent output columns, got {columns:?}"
         );
         Ok::<_, anyhow::Error>(())
     })??;
@@ -636,71 +691,11 @@ async fn verify_kubernetes_comparison(
                 && (columns[0].size.width - before_drag).abs() <= px(1.),
             "Automatic width reset failed: before_drag={before_drag:?}, columns={columns:?}, stored={:?}",view.kubernetes_column_widths
         );
-        drop(columns);
-        let position = cx
-            .global::<KubernetesCompareProbe>()
-            .context_output
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("Context output chevron did not render"))?;
-        click_kubernetes_control(position, window, cx);
         Ok::<_, anyhow::Error>(())
     })??;
-    let expanded = |cx: &App| {
-        workspace
-            .read(cx)
-            .kubernetes_run
-            .as_ref()
-            .unwrap()
-            .rows
-            .iter()
-            .map(|row| row.compare_output_expanded)
-            .collect::<Vec<_>>()
-    };
-    for expected in [[false; 4], [true; 4]] {
-        if expected[0] {
-            painted(cx).await?;
-            choose_kubernetes_setting(cx, &["down", "down", "down", "down", "enter"]).await?;
-            painted(cx).await?;
-            let before = cx.update(|window, cx| {
-                let columns = workspace.read(cx).kubernetes_column_bounds.borrow().clone();
-                drag_first_column(columns[0], window, cx);
-                columns
-            })?;
-            painted(cx).await?;
-            cx.update(|_, cx| {
-                let columns = workspace.read(cx).kubernetes_column_bounds.borrow();
-                anyhow::ensure!(
-                    columns.len() == 4
-                        && columns[0].size.width >= before[0].size.width + px(40.)
-                        && columns[1..]
-                            .iter()
-                            .zip(&before[1..])
-                            .all(|(a, b)| (a.size.width - b.size.width).abs() <= px(1.)),
-                    "Resizing with all outputs open must preserve the other widths"
-                );
-                Ok::<_, anyhow::Error>(())
-            })??;
-        }
-        painted(cx).await?;
-        cx.update(|window, cx| {
-            anyhow::ensure!(
-                expanded(cx) == expected,
-                "Unexpected visibility for the four context outputs"
-            );
-            let position = cx
-                .global::<KubernetesCompareProbe>()
-                .output_eye
-                .get()
-                .ok_or_else(|| anyhow::anyhow!("All output button did not render"))?;
-            click_kubernetes_control(position, window, cx);
-            Ok::<_, anyhow::Error>(())
-        })??;
-    }
+    choose_kubernetes_setting(cx, &["down", "down", "down", "down", "enter"]).await?;
     painted(cx).await?;
-    anyhow::ensure!(
-        cx.update(|_, cx| expanded(cx))? == [false; 4],
-        "Hide all output did not collapse all four outputs"
-    );
+    cx.update(|_, cx| plain_rows::begin(cx))?;
     choose_kubernetes_setting(cx, &["down", "down", "down", "enter"]).await?;
     painted(cx).await?;
     let saved: KubernetesView = read_json(&path)?;
@@ -712,17 +707,23 @@ async fn verify_kubernetes_comparison(
         let probe = cx.global::<KubernetesCompareProbe>();
         anyhow::ensure!(
             probe.grid_rows.borrow().len() == 2
-                && (0..2).all(|row| probe.grid_columns.borrow().get(&row) == Some(&2)),
+                && (0..2).all(|row| probe
+                    .grid_columns
+                    .borrow()
+                    .get(&row)
+                    .is_some_and(|cells| cells.len() == 2)),
             "Four contexts did not render in a 2×2 grid"
         );
+        plain_rows::check_dashboard(cx)
+    })??;
+    check_dashboard_resize(workspace, cx).await?;
+    cx.update(|_, cx| {
         workspace.update(cx, |view, cx| {
             let run = view.kubernetes_run.as_mut().unwrap();
             run.rows
                 .extend(["fixture-e", "fixture-f"].map(|context| KubernetesRunRow {
                     context: context.into(),
                     checks: None,
-                    single_output_expanded: false,
-                    compare_output_expanded: false,
                 }));
             cx.notify();
         });
@@ -733,7 +734,11 @@ async fn verify_kubernetes_comparison(
         let probe = cx.global::<KubernetesCompareProbe>();
         anyhow::ensure!(
             probe.grid_rows.borrow().len() == 3
-                && (0..3).all(|row| probe.grid_columns.borrow().get(&row) == Some(&2)),
+                && (0..3).all(|row| probe
+                    .grid_columns
+                    .borrow()
+                    .get(&row)
+                    .is_some_and(|cells| cells.len() == 2)),
             "Six contexts did not wrap to three grid rows"
         );
         Ok::<_, anyhow::Error>(())
@@ -850,10 +855,6 @@ async fn verify_kubernetes_comparison(
         })??;
         println!("GPUI Kubernetes auto-refresh replaced fixture results without changing history");
     }
-    if original.width > px(976.) {
-        cx.update(|window, _| window.resize(original))?;
-        painted(cx).await?;
-    }
     Ok(())
 }
 
@@ -954,7 +955,9 @@ fn check_fast_line(workspace: Entity<Workspace>, window: &mut Window, cx: &mut A
             if passed {
                 let result = async {
                     check_tab_wave(cx).await?;
-                    check_panel_keyboard(&workspace, cx).await
+                    check_panel_keyboard(&workspace, cx).await?;
+                    check_crowded_tab_bar(&workspace, cx).await?;
+                    check_terminal_splits(&workspace, cx).await
                 }
                 .await;
                 cx.update(|window, cx| match result {
@@ -1032,6 +1035,150 @@ async fn check_tab_wave(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct TerminalSplitProbe {
+    panes: RefCell<HashMap<EntityId, Bounds<Pixels>>>,
+}
+
+impl Global for TerminalSplitProbe {}
+
+pub(crate) fn track_terminal(root: Div, id: EntityId, cx: &App) -> Div {
+    if !cx.has_global::<TerminalSplitProbe>() {
+        return root;
+    }
+    root.on_children_prepainted(move |children, _, cx| {
+        // Include the status bar so the lower edge is the actual split boundary.
+        if let Some(probe) = cx.try_global::<TerminalSplitProbe>()
+            && let Some((first, last)) = children.first().zip(children.last())
+        {
+            let bounds = Bounds::new(
+                first.origin,
+                size(first.size.width, last.bottom() - first.top()),
+            );
+            probe.panes.borrow_mut().insert(id, bounds);
+        }
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TerminalSplit {
+    left: Bounds<Pixels>,
+    upper: Bounds<Pixels>,
+    lower: Bounds<Pixels>,
+}
+
+async fn terminal_geometry(
+    cx: &mut AsyncWindowContext,
+    width: Pixels,
+) -> anyhow::Result<TerminalSplit> {
+    let height = cx.update(|window, cx| {
+        cx.global::<TerminalSplitProbe>().panes.borrow_mut().clear();
+        window.refresh();
+        window.viewport_size().height
+    })?;
+    resize_and_paint(cx, size(width, height)).await?;
+    cx.update(|window, cx| {
+        let panes = cx.global::<TerminalSplitProbe>().panes.borrow();
+        let mut ordered: Vec<_> = panes.values().copied().collect();
+        ordered.sort_by_key(|pane| (pane.left(), pane.top()));
+        let [left, upper, lower] = ordered.as_slice() else {
+            anyhow::bail!("Expected three terminal panes at {width:?}, got {ordered:?}");
+        };
+        let gap_x = upper.left() - left.right();
+        let gap_y = lower.top() - upper.bottom();
+        let close = |a: Pixels, b: Pixels| (a - b).abs() <= px(2.);
+        anyhow::ensure!(
+            ordered.iter().all(|pane| pane.size.width > px(0.)
+                && pane.size.height > px(0.)
+                && pane.left() >= px(0.)
+                && pane.right() <= width + px(1.)
+                && pane.top() >= px(0.)
+                && pane.bottom() <= window.viewport_size().height + px(1.))
+                && close(left.top(), upper.top())
+                && close(left.bottom(), lower.bottom())
+                && close(upper.left(), lower.left())
+                && close(upper.right(), lower.right())
+                && gap_x >= px(-1.)
+                && gap_x <= px(8.)
+                && gap_y >= px(-1.)
+                && gap_y <= px(8.),
+            "Terminal panes clipped, overlapped or separated at {width:?}: {ordered:?}"
+        );
+        Ok::<_, anyhow::Error>(TerminalSplit {
+            left: *left,
+            upper: *upper,
+            lower: *lower,
+        })
+    })?
+}
+
+async fn check_terminal_splits(
+    workspace: &Entity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let original = cx.update(|window, cx| {
+        cx.set_global(TerminalSplitProbe::default());
+        workspace.update(cx, |view, cx| {
+            let profile = view.profiles.default_profile().clone();
+            view.open(profile.clone(), Some(Placement::Right), window, cx);
+            view.open(profile, Some(Placement::Bottom), window, cx);
+        });
+        window.viewport_size()
+    })?;
+    let wide = WIDE_WIDTH;
+    let initial = terminal_geometry(cx, wide).await?;
+    cx.update(|window, cx| {
+        let start = point(
+            (initial.left.right() + initial.upper.left()) * 0.5,
+            initial.upper.center().y,
+        );
+        drag_divider(start, point(px(64.), px(0.)), window, cx);
+    })?;
+    let moved = terminal_geometry(cx, wide).await?;
+    anyhow::ensure!(
+        moved.left.size.width > initial.left.size.width + px(12.)
+            && moved.upper.size.width < initial.upper.size.width
+            && moved.lower.size.width < initial.lower.size.width,
+        "Terminal column divider did not resize both sides: {initial:?} -> {moved:?}"
+    );
+    cx.update(|window, cx| {
+        let start = point(
+            moved.upper.center().x,
+            (moved.upper.bottom() + moved.lower.top()) * 0.5,
+        );
+        drag_divider(start, point(px(0.), px(48.)), window, cx);
+    })?;
+    let dragged = terminal_geometry(cx, wide).await?;
+    anyhow::ensure!(
+        dragged.upper.size.height > moved.upper.size.height + px(8.)
+            && dragged.lower.size.height < moved.lower.size.height
+            && (dragged.left.size.width - moved.left.size.width).abs() <= px(2.),
+        "Terminal row divider did not resize the nested panes: {moved:?} -> {dragged:?}"
+    );
+    let narrow = terminal_geometry(cx, px(620.)).await?;
+    anyhow::ensure!(
+        narrow.left.size.width < dragged.left.size.width
+            && narrow.upper.size.width < dragged.upper.size.width,
+        "Terminal columns did not shrink at 620px: {narrow:?}"
+    );
+    let restored = terminal_geometry(cx, wide).await?;
+    anyhow::ensure!(
+        (restored.left.right() - dragged.left.right()).abs() <= px(3.)
+            && (restored.upper.bottom() - dragged.upper.bottom()).abs() <= px(3.),
+        "Terminal split positions changed after widening: {dragged:?} -> {restored:?}"
+    );
+    cx.update(|window, cx| {
+        cx.remove_global::<TerminalSplitProbe>();
+        workspace.update(cx, |view, cx| {
+            view.close_pane(window, cx);
+            view.close_pane(window, cx);
+        });
+    })?;
+    resize_and_paint(cx, original).await?;
+    println!("GPUI terminal split dividers, narrow panes and restored layout passed");
+    Ok(())
+}
+
 async fn check_panel_keyboard(
     workspace: &Entity<Workspace>,
     cx: &mut AsyncWindowContext,
@@ -1079,7 +1226,11 @@ async fn check_panel_keyboard(
                 if let Some(kube) = forwarding {
                     view.toggle_forwards(kube, window, cx);
                 } else {
+                    plain_rows::begin(cx);
                     view.toggle_broadcast(window, cx);
+                    plain_rows::seed_broadcast(
+                        view.broadcast.as_mut().expect("Broadcast tab opened"),
+                    );
                 }
             })
         })?;
@@ -1093,6 +1244,11 @@ async fn check_panel_keyboard(
             })?,
             "Workspace tool did not open as a transient tab"
         );
+        if let Some(kube) = forwarding {
+            crate::forwards::smoke::check_plain_rows(workspace, kube, cx).await?;
+        } else {
+            plain_rows::verify_responsive(cx, None).await?;
+        }
         let panel_focus = cx
             .update(|window, cx| window.focused(cx))?
             .ok_or_else(|| anyhow::anyhow!("Workspace tool did not receive focus"))?;
@@ -1546,6 +1702,428 @@ fn workspace_smoke_test(
     Ok(())
 }
 
+fn check_tab_strip(
+    view: &Workspace,
+    window: &Window,
+    expected: &[EntityId],
+    active: usize,
+) -> anyhow::Result<Pixels> {
+    let scroll = &view.tab_scroll;
+    let strip = scroll.bounds();
+    let offset = scroll.offset().x;
+    let width = window.viewport_size().width;
+    anyhow::ensure!(
+        view.active == active
+            && view
+                .tabs
+                .iter()
+                .map(WorkspaceTab::id)
+                .eq(expected.iter().copied()),
+        "Tab order or selection changed at {width:?}, expected index {active}, got {}",
+        view.active
+    );
+    anyhow::ensure!(
+        strip.size.width > px(0.)
+            && strip.size.height > px(0.)
+            && strip.left() >= px(-1.)
+            && strip.right() <= width + px(1.),
+        "Tab strip outside the window at {width:?}: {strip:?}"
+    );
+    let tabs = (0..expected.len())
+        .map(|index| {
+            scroll
+                .bounds_for_item(index)
+                .ok_or_else(|| anyhow::anyhow!("Missing tab {index} at {width:?}"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let Some((first, last)) = tabs.first().zip(tabs.last()) else {
+        anyhow::bail!("Empty tab strip at {width:?}");
+    };
+    for (index, tab) in tabs.iter().enumerate() {
+        anyhow::ensure!(
+            tab.size.width > px(0.)
+                && (tab.top() - strip.top()).abs() <= px(1.)
+                && (tab.bottom() - strip.bottom()).abs() <= px(1.),
+            "Tab {index} is misaligned at {width:?}: {tab:?} in {strip:?}"
+        );
+    }
+    anyhow::ensure!(
+        tabs.windows(2)
+            .all(|pair| (pair[0].right() - pair[1].left()).abs() <= px(1.)),
+        "Gap or overlap in the tab strip at {width:?}: {tabs:?}"
+    );
+    anyhow::ensure!(
+        check_visible_active_tab(view, window, width, false),
+        "Selected tab {active} is clipped at {width:?}, offset {offset:?}"
+    );
+    anyhow::ensure!(
+        last.right() - first.left() > strip.size.width
+            && first.left() + offset <= strip.left() + px(1.)
+            && last.right() + offset >= strip.right() - px(1.),
+        "Expected overflow without empty space at {width:?}: {strip:?}, offset {offset:?}"
+    );
+    Ok(strip.size.width)
+}
+
+async fn move_held_tab(cx: &mut AsyncWindowContext, end: Point<Pixels>) -> anyhow::Result<()> {
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    painted(cx).await?;
+    Ok(())
+}
+
+async fn begin_tab_drag(
+    cx: &mut AsyncWindowContext,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+) -> anyhow::Result<()> {
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: start,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    for fraction in [0.12_f32, 0.6, 1.] {
+        move_held_tab(cx, start + (end - start) * fraction).await?;
+    }
+    Ok(())
+}
+
+fn release_tab(cx: &mut AsyncWindowContext, end: Point<Pixels>) -> anyhow::Result<()> {
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: end,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })?;
+    Ok(())
+}
+
+async fn check_scroll_stopped(
+    workspace: &Entity<Workspace>,
+    dragging: bool,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<Pixels> {
+    // Leave room for further scrolling in both directions. A clamped strip
+    // would otherwise pass even if the edge kept requesting more movement.
+    let stopped = cx.update(|_, cx| {
+        let scroll = &workspace.read(cx).tab_scroll;
+        let x = scroll.offset().x;
+        anyhow::ensure!(
+            x < -px(1.) && x > -scroll.max_offset().x + px(1.),
+            "Expected the tab strip between scroll limits, got {x:?}"
+        );
+        Ok::<_, anyhow::Error>(x)
+    })??;
+    for _ in 0..4 {
+        painted(cx).await?;
+        cx.update(|_, cx| {
+            let current = workspace.read(cx).tab_scroll.offset().x;
+            anyhow::ensure!(
+                cx.has_active_drag() == dragging,
+                "Expected dragging={dragging} while checking the tab scroll offset"
+            );
+            anyhow::ensure!(
+                (current - stopped).abs() <= px(1.),
+                "Tab scroll continued after stopping: {stopped:?} -> {current:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+    }
+    Ok(stopped)
+}
+
+async fn check_tab_drag_cancel(
+    workspace: &Entity<Workspace>,
+    ids: &[EntityId],
+    last: usize,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let (start, center, edge, initial) = cx.update(|_, cx| {
+        let scroll = &workspace.read(cx).tab_scroll;
+        let strip = scroll.bounds();
+        let tab = scroll
+            .bounds_for_item(last)
+            .ok_or_else(|| anyhow::anyhow!("Missing source terminal for Esc drag"))?;
+        let start = tab.center() + scroll.offset();
+        anyhow::ensure!(strip.contains(&start), "Drag source is clipped: {start:?}");
+        Ok::<_, anyhow::Error>((
+            start,
+            strip.center(),
+            point(strip.left() + px(6.), start.y),
+            scroll.offset().x,
+        ))
+    })??;
+    begin_tab_drag(cx, start, edge).await?;
+    move_held_tab(cx, center).await?;
+    let stopped = check_scroll_stopped(workspace, true, cx).await?;
+    anyhow::ensure!(
+        stopped > initial + px(1.),
+        "Tab bar never started scrolling before leaving the edge"
+    );
+    move_held_tab(cx, edge).await?;
+    let resumed = cx.update(|_, cx| workspace.read(cx).tab_scroll.offset().x)?;
+    anyhow::ensure!(
+        resumed > stopped + px(1.),
+        "Auto-scroll did not resume on returning to the edge"
+    );
+    connections_smoke::press(cx, &["escape"]).await?;
+    let cancelled = check_scroll_stopped(workspace, false, cx).await?;
+    // Release over another tab after Esc. A stale drop handler must not reorder it.
+    release_tab(cx, edge)?;
+    painted(cx).await?;
+    cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        anyhow::ensure!(
+            view.active == last
+                && view
+                    .tabs
+                    .iter()
+                    .map(WorkspaceTab::id)
+                    .eq(ids.iter().copied())
+                && (view.tab_scroll.offset().x - cancelled).abs() <= px(1.),
+            "Esc followed by mouse release changed tab order, selection, or scroll"
+        );
+        Ok::<_, anyhow::Error>(())
+    })??;
+    println!("GPUI overflow scrolling stopped away from the edge and Esc cancelled the tab drag");
+    Ok(())
+}
+
+async fn drag_overflow_tab(
+    workspace: &Entity<Workspace>,
+    ids: &mut [EntityId],
+    source: usize,
+    destination: usize,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let auto_scroll = source.abs_diff(destination) > 1;
+    let (start, mut end, initial_offset, selected) = cx.update(|window, cx| {
+        let view = workspace.read(cx);
+        let scroll = &view.tab_scroll;
+        let strip = scroll.bounds();
+        let offset = scroll.offset();
+        anyhow::ensure!(
+            window.viewport_size().width <= px(621.) && scroll.max_offset().x > px(0.),
+            "Tab drag needs a narrow, horizontally scrolled strip: {strip:?}, offset {offset:?}"
+        );
+        let center = |index| {
+            scroll
+                .bounds_for_item(index)
+                .map(|tab| tab.center() + offset)
+                .ok_or_else(|| anyhow::anyhow!("Missing drag target tab {index}"))
+        };
+        let start = center(source)?;
+        let target = center(destination)?;
+        let edge = if auto_scroll {
+            let right = destination > source;
+            let hidden = if right {
+                target.x > strip.right()
+            } else {
+                target.x < strip.left()
+            };
+            anyhow::ensure!(
+                hidden,
+                "Expected offscreen tab {destination} before dragging: {target:?} in {strip:?}"
+            );
+            Some(point(
+                if right {
+                    strip.right() - px(6.)
+                } else {
+                    strip.left() + px(6.)
+                },
+                start.y,
+            ))
+        } else {
+            None
+        };
+        let end = edge.unwrap_or(target);
+        anyhow::ensure!(
+            strip.contains(&start) && strip.contains(&end),
+            "Tab drag {source} to {destination} outside strip: {start:?} -> {end:?} in {strip:?}"
+        );
+        Ok::<_, anyhow::Error>((start, end, offset.x, view.tabs[view.active].id()))
+    })??;
+    begin_tab_drag(cx, start, end).await?;
+    if auto_scroll {
+        // No wheel events or programmatic scrolling: hold the pointer still
+        // until the destination can be hit outside both edge zones.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            painted(cx).await?;
+            let (strip, offset, position) = cx.update(|_, cx| {
+                let scroll = &workspace.read(cx).tab_scroll;
+                let tab = scroll
+                    .bounds_for_item(destination)
+                    .ok_or_else(|| anyhow::anyhow!("Missing offscreen target {destination}"))?;
+                Ok::<_, anyhow::Error>((
+                    scroll.bounds(),
+                    scroll.offset().x,
+                    tab.center() + scroll.offset(),
+                ))
+            })??;
+            let progressed = if destination > source {
+                offset < initial_offset
+            } else {
+                offset > initial_offset
+            };
+            if progressed
+                && position.x > strip.left() + px(32.)
+                && position.x < strip.right() - px(32.)
+            {
+                end = position;
+                break;
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "Edge drag {source} -> {destination} failed to reveal target: offset {initial_offset:?} -> {offset:?}, target {position:?}, strip {strip:?}"
+            );
+        }
+        move_held_tab(cx, end).await?;
+    }
+    release_tab(cx, end)?;
+    // Let the slide finish before hit-testing the next drag.
+    cx.background_executor()
+        .timer(Duration::from_millis(220))
+        .await;
+    painted(cx).await?;
+    if source < destination {
+        ids[source..=destination].rotate_left(1);
+    } else {
+        ids[destination..=source].rotate_right(1);
+    }
+    let active = ids
+        .iter()
+        .position(|id| *id == selected)
+        .ok_or_else(|| anyhow::anyhow!("Selected terminal missing from drag fixture"))?;
+    cx.update(|window, cx| check_tab_strip(workspace.read(cx), window, ids, active))??;
+    Ok(())
+}
+
+async fn check_overflow_drag(
+    workspace: &Entity<Workspace>,
+    ids: &[EntityId],
+    first: usize,
+    last: usize,
+    narrow: Size<Pixels>,
+    wide: Size<Pixels>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let mut expected = ids.to_vec();
+    // Move the selected terminal left, then verify its identity after widening.
+    drag_overflow_tab(workspace, &mut expected, last, last - 1, cx).await?;
+    resize_and_paint(cx, wide).await?;
+    cx.update(|window, cx| check_tab_strip(workspace.read(cx), window, &expected, last - 1))??;
+    // Reveal the right edge again and move the same terminal back while inactive.
+    cx.update(|window, cx| workspace.update(cx, |view, cx| view.select_tab(last, window, cx)))?;
+    resize_and_paint(cx, narrow).await?;
+    cx.update(|window, cx| check_tab_strip(workspace.read(cx), window, &expected, last))??;
+    drag_overflow_tab(workspace, &mut expected, last - 1, last, cx).await?;
+    resize_and_paint(cx, wide).await?;
+    cx.update(|window, cx| check_tab_strip(workspace.read(cx), window, ids, last - 1))??;
+    resize_and_paint(cx, narrow).await?;
+    // Move the same selected terminal across the overflow and back.
+    cx.update(|window, cx| workspace.update(cx, |view, cx| view.select_tab(last, window, cx)))?;
+    painted(cx).await?;
+    drag_overflow_tab(workspace, &mut expected, last, first, cx).await?;
+    drag_overflow_tab(workspace, &mut expected, first, last, cx).await?;
+    cx.update(|window, cx| check_tab_strip(workspace.read(cx), window, ids, last))??;
+    check_tab_drag_cancel(workspace, ids, last, cx).await?;
+    println!("GPUI narrow tab bar auto-scrolled left and right to hidden drop targets");
+    println!("GPUI narrow overflow tab drags passed in both directions");
+    Ok(())
+}
+
+async fn check_crowded_tab_bar(
+    workspace: &Entity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    // Reuse the local terminal tabs opened by the overflow and keyboard fixtures.
+    let (original, selected, ids, terminals) = cx.update(|window, cx| {
+        let view = workspace.read(cx);
+        let ids = view.tabs.iter().map(WorkspaceTab::id).collect::<Vec<_>>();
+        let terminals = view
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| tab.terminal().map(|_| index))
+            .collect::<Vec<_>>();
+        (window.viewport_size(), view.active, ids, terminals)
+    })?;
+    anyhow::ensure!(
+        terminals.len() >= 10,
+        "Crowded tab test requires at least ten terminal tabs"
+    );
+    let first = terminals[0];
+    let middle = terminals[terminals.len() / 2];
+    let last = terminals[terminals.len() - 1];
+    let wide = size(WIDE_WIDTH, original.height);
+    let narrow = size(px(620.), original.height);
+    resize_and_paint(cx, wide).await?;
+    let mut current = wide;
+    let mut baseline = None;
+    for (target, index) in [
+        (wide, last),
+        (narrow, last),
+        (narrow, first),
+        (narrow, middle),
+        (wide, middle),
+        (wide, first),
+        (wide, last),
+    ] {
+        // Resize with the current selection intact so selecting a tab cannot mask a scroll regression.
+        if current != target {
+            resize_and_paint(cx, target).await?;
+            current = target;
+        } else {
+            cx.update(|window, cx| {
+                workspace.update(cx, |view, cx| view.select_tab(index, window, cx))
+            })?;
+            painted(cx).await?;
+        }
+        let width =
+            cx.update(|window, cx| check_tab_strip(workspace.read(cx), window, &ids, index))??;
+        if target == narrow && index == last {
+            check_overflow_drag(workspace, &ids, first, last, narrow, wide, cx).await?;
+        }
+        let initial = *baseline.get_or_insert(width);
+        anyhow::ensure!(
+            if target == wide {
+                (width - initial).abs() <= px(2.)
+            } else {
+                width < initial
+            },
+            "Unexpected tab strip width {width:?} at {target:?}, initial width {initial:?}"
+        );
+    }
+    cx.update(|window, cx| workspace.update(cx, |view, cx| view.select_tab(selected, window, cx)))?;
+    resize_and_paint(cx, original).await?;
+    println!(
+        "GPUI crowded tab bar passed with {} terminals at {:?}, 620px and back",
+        terminals.len(),
+        wide.width
+    );
+    Ok(())
+}
+
 fn check_visible_active_tab(
     workspace: &Workspace,
     window: &Window,
@@ -1604,7 +2182,10 @@ fn resize_and_check_tab_layout(
 }
 
 #[cfg(windows)]
-fn resize_smoke_window(cx: &mut AsyncWindowContext, target: Size<Pixels>) -> anyhow::Result<()> {
+pub(super) fn resize_smoke_window(
+    cx: &mut AsyncWindowContext,
+    target: Size<Pixels>,
+) -> anyhow::Result<()> {
     use anyhow::Context as _;
     use windows::Win32::{
         Foundation::{HWND, RECT},
@@ -1641,7 +2222,10 @@ fn resize_smoke_window(cx: &mut AsyncWindowContext, target: Size<Pixels>) -> any
 }
 
 #[cfg(not(windows))]
-fn resize_smoke_window(cx: &mut AsyncWindowContext, target: Size<Pixels>) -> anyhow::Result<()> {
+pub(super) fn resize_smoke_window(
+    cx: &mut AsyncWindowContext,
+    target: Size<Pixels>,
+) -> anyhow::Result<()> {
     cx.update(|window, _| window.resize(target))?;
     Ok(())
 }

@@ -22,18 +22,6 @@ pub(crate) struct KubernetesRunLog {
 pub(crate) struct KubernetesRunRow {
     pub(crate) context: String,
     pub(crate) checks: Option<Vec<kubernetes::CheckResult>>,
-    pub(crate) single_output_expanded: bool,
-    pub(crate) compare_output_expanded: bool,
-}
-
-impl KubernetesRunRow {
-    pub(crate) fn output_expanded(&self, compare: bool) -> bool {
-        if compare {
-            self.compare_output_expanded
-        } else {
-            self.single_output_expanded
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -49,7 +37,6 @@ impl Render for KubernetesSidebarDrag {
 }
 
 pub(crate) const MIN_KUBERNETES_COLUMN_WIDTH: Pixels = px(320.);
-pub(crate) const COLLAPSED_KUBERNETES_COLUMN_WIDTH: Pixels = px(180.);
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -93,6 +80,15 @@ impl Render for KubernetesColumnDrag {
 }
 
 impl KubernetesRun {
+    pub(super) fn check_progress(&self) -> (usize, usize) {
+        let finished = self
+            .rows
+            .iter()
+            .map(|row| row.checks.as_ref().map_or(0, Vec::len))
+            .sum();
+        (finished, self.rows.len() * self.plan.check_count())
+    }
+
     pub(crate) fn running(&self) -> bool {
         self.elapsed.is_none()
     }

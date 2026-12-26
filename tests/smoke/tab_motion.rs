@@ -29,6 +29,7 @@ pub(crate) async fn verify(
         controls.update(cx, |view, _| view.path = Some(path.clone()));
         Ok::<_, anyhow::Error>((tab, controls))
     })??;
+    settings::tab::smoke::verify_plain_rows(workspace, &tab, cx).await?;
     settings::tab::smoke::verify_search(&tab, cx).await?;
     for (control, apply, effect, selection_keys) in [
         (

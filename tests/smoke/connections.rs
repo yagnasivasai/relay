@@ -7,6 +7,8 @@ const LOGIN: &str = "connections-smoke";
 #[derive(Default)]
 pub(super) struct Probe {
     points: RefCell<HashMap<&'static str, Point<Pixels>>>,
+    columns: RefCell<Vec<Bounds<Pixels>>>,
+    ssh_fields: RefCell<[Option<Bounds<Pixels>>; 4]>,
     toolbar_edges: Cell<Option<(Pixels, Pixels)>>,
     folder_row_edges: Cell<Option<(Pixels, Pixels)>>,
     default_visible: Cell<bool>,
@@ -54,6 +56,162 @@ pub(super) fn track(element: Div, control: &'static str, child: usize, cx: &App)
             }
         }
     })
+}
+
+pub(super) fn track_columns(element: Div, cx: &App) -> Div {
+    if !cx.has_global::<Probe>() {
+        return element;
+    }
+    element.on_children_prepainted(|bounds, _, cx| {
+        cx.global::<Probe>().columns.replace(bounds);
+    })
+}
+
+fn reset_layout(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
+    cx.update(|window, cx| {
+        let probe = cx.global::<Probe>();
+        probe.columns.borrow_mut().clear();
+        probe.ssh_fields.replace([None; 4]);
+        probe.toolbar_edges.set(None);
+        probe.folder_row_edges.set(None);
+        window.refresh();
+    })?;
+    Ok(())
+}
+
+pub(super) fn track_ssh_field(element: Div, index: usize, cx: &App) -> Div {
+    if !cx.has_global::<Probe>() {
+        return element;
+    }
+    element.on_children_prepainted(move |bounds, _, cx| {
+        cx.global::<Probe>().ssh_fields.borrow_mut()[index] = bounds.get(1).copied();
+    })
+}
+
+fn check_toolbar(probe: &Probe, list: Option<Bounds<Pixels>>) -> anyhow::Result<()> {
+    let toolbar = probe
+        .toolbar_edges
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("Connections toolbar did not render"))?;
+    if let Some(list) = list {
+        // The SSH fixture hides both empty folders before opening the editor.
+        anyhow::ensure!(
+            toolbar.0 >= list.left() - px(1.)
+                && toolbar.1 > toolbar.0
+                && toolbar.1 <= list.right() + px(1.),
+            "Connections toolbar {toolbar:?} does not fit the saved list {list:?}"
+        );
+        return Ok(());
+    }
+    let folder = probe
+        .folder_row_edges
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("Connections folder row did not render"))?;
+    anyhow::ensure!(
+        (toolbar.0 - folder.0).abs() <= px(1.) && toolbar.1 <= folder.1 + px(1.),
+        "Connections toolbar {toolbar:?} does not fit the folder row {folder:?}"
+    );
+    Ok(())
+}
+
+fn check_editor(cx: &App, split: bool) -> anyhow::Result<Bounds<Pixels>> {
+    let probe = cx.global::<Probe>();
+    let columns = probe.columns.borrow();
+    let close = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
+    let editor = match (split, columns.as_slice()) {
+        (true, [list, divider, editor]) => {
+            anyhow::ensure!(
+                divider.size.width > px(0.)
+                    && close(list.right(), divider.left())
+                    && close(divider.right(), editor.left())
+                    && close(list.top(), editor.top()),
+                "Connections list and editor do not meet at the divider: {columns:?}"
+            );
+            check_toolbar(probe, Some(*list))?;
+            *editor
+        }
+        (false, [editor]) => *editor,
+        _ => anyhow::bail!("Unexpected Connections columns for split={split}: {columns:?}"),
+    };
+    let fields = probe.ssh_fields.borrow();
+    let [Some(first), Some(host), Some(user), Some(port)] = *fields else {
+        anyhow::bail!("Missing SSH editor inputs: {fields:?}");
+    };
+    let inputs = [first, host, user, port];
+    anyhow::ensure!(
+        first.left() >= editor.left()
+            && first.right() <= editor.right() + px(1.)
+            && inputs.iter().all(|field| field.size.width > px(0.)
+                && field.size.height > px(0.)
+                && close(field.left(), first.left())
+                && close(field.right(), first.right()))
+            && inputs
+                .windows(2)
+                .all(|pair| pair[0].bottom() < pair[1].top()),
+        "SSH inputs overlap, clip or have uneven edges: {fields:?} in {editor:?}"
+    );
+    Ok(first)
+}
+
+async fn check_editor_resize(
+    workspace: &Entity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let (original, list) = cx.update(|_, cx| {
+        let view = workspace.read(cx);
+        (view.connection_drawer_width, view.connection_list_width)
+    })?;
+    let viewport = cx.update(|window, _| window.viewport_size())?;
+    let wide = size(workspace_smoke::WIDE_WIDTH, viewport.height);
+    cx.update(|_, cx| {
+        workspace.update(cx, |view, cx| {
+            view.connection_drawer_width = Some(px(880.));
+            // Leave room for the divider drag even at the 976px comparison width.
+            view.connection_list_width = px(260.);
+            cx.notify();
+        })
+    })?;
+    reset_layout(cx)?;
+    workspace_smoke::resize_and_paint(cx, wide).await?;
+    let (before, start) = cx.update(|_, cx| {
+        let before = check_editor(cx, true)?;
+        let start = cx.global::<Probe>().columns.borrow()[1].center();
+        Ok::<_, anyhow::Error>((before, start))
+    })??;
+    reset_layout(cx)?;
+    crate::settings_sidebar_smoke::drag(cx, start)?;
+    workspace_smoke::painted(cx).await?;
+    let resized = cx.update(|_, cx| check_editor(cx, true))??;
+    anyhow::ensure!(
+        resized.left() > before.left() + px(16.)
+            && (resized.right() - before.right()).abs() <= px(2.),
+        "SSH fields did not follow the list divider: {before:?} -> {resized:?}"
+    );
+    reset_layout(cx)?;
+    workspace_smoke::resize_and_paint(cx, size(px(620.), viewport.height)).await?;
+    let narrow = cx.update(|_, cx| check_editor(cx, false))??;
+    anyhow::ensure!(
+        narrow.size.width < resized.size.width,
+        "SSH editor did not shrink"
+    );
+    reset_layout(cx)?;
+    workspace_smoke::resize_and_paint(cx, wide).await?;
+    let restored = cx.update(|_, cx| check_editor(cx, true))??;
+    anyhow::ensure!(
+        (restored.left() - resized.left()).abs() <= px(2.)
+            && (restored.right() - resized.right()).abs() <= px(2.),
+        "SSH editor did not recover its split layout"
+    );
+    cx.update(|_, cx| {
+        workspace.update(cx, |view, cx| {
+            view.connection_drawer_width = original;
+            view.connection_list_width = list;
+            cx.notify();
+        })
+    })?;
+    workspace_smoke::resize_and_paint(cx, viewport).await?;
+    println!("GPUI Connections divider, narrow SSH editor and restored split passed");
+    Ok(())
 }
 
 pub(super) fn run(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
@@ -173,16 +331,7 @@ connections-smoke = "Connections smoke folder"
     workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         let probe = cx.global::<Probe>();
-        let (toolbar, folder) = probe
-            .toolbar_edges
-            .get()
-            .zip(probe.folder_row_edges.get())
-            .ok_or_else(|| anyhow::anyhow!("Connections toolbar or folder row did not render"))?;
-        anyhow::ensure!(
-            (toolbar.0 - folder.0).abs() <= px(1.) && toolbar.1 <= folder.1 + px(1.),
-            "Connections toolbar {toolbar:?} does not fit the folder row {folder:?}"
-        );
-        Ok::<_, anyhow::Error>(())
+        check_toolbar(probe, None)
     })??;
     println!("GPUI Connections divider resizes and toolbar fits the saved list");
     for (query, expected) in [("unknown fixture", 0), ("FIXTURE.INVALID", 1), ("", 1)] {
@@ -360,6 +509,7 @@ connections-smoke = "Connections smoke folder"
     })??;
     click(cx, "add connection").await?;
     press(cx, &["down", "enter"]).await?;
+    check_editor_resize(&workspace, cx).await?;
     cx.update(|window, cx| {
         let editor = workspace
             .read(cx)

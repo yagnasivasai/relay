@@ -1,6 +1,9 @@
 use crate::terminal_core::ssh::{CommandOutput, SshConnection};
 use crate::*;
 
+#[path = "../../../tests/smoke/plain_rows.rs"]
+pub(crate) mod plain_rows;
+
 const TARGET_LIMIT: usize = 16;
 const PARALLEL_RUNS: usize = 4;
 
@@ -223,22 +226,83 @@ impl Workspace {
             .filter(|t| panel.selected.contains(&t.id))
             .count();
         let running = panel.task.is_some();
-        let border = cx.theme().border;
+        let muted = cx.theme().muted_foreground;
+        let mut outputs = div().flex().gap_4().flex_1().min_h_0().overflow_hidden();
+        for (index, row) in panel.rows.iter().enumerate() {
+            let (status, text) = row
+                .result
+                .clone()
+                .unwrap_or_else(|| ("Waiting for output".into(), SharedString::default()));
+            let header = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(row.label.clone()),
+                )
+                .child(div().text_xs().text_color(muted).child(status));
+            let mut column = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(300.))
+                .min_h_0()
+                .gap_2()
+                .child(plain_rows::track(
+                    header,
+                    plain_rows::Part::BroadcastHeader(index),
+                    cx,
+                ));
+            if row.result.is_some() {
+                // Create the text area on completion so its initial value is the result.
+                let area = window.use_keyed_state(
+                    format!("broadcast-output-{}-{index}", panel.run),
+                    cx,
+                    |window, cx| {
+                        TextareaState::new(window, cx)
+                            .soft_wrap(false)
+                            .default_value(text)
+                    },
+                );
+                column = column.child(
+                    div().flex_1().min_h_0().child(
+                        Textarea::new(&area)
+                            .readonly(true)
+                            .appearance(false)
+                            .h_full()
+                            .font_family("Cascadia Mono"),
+                    ),
+                );
+            }
+            outputs = outputs.child(plain_rows::track(
+                column,
+                plain_rows::Part::BroadcastOutput(index),
+                cx,
+            ));
+        }
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .p_2()
-            .gap_2()
+            .p_4()
+            .gap_4()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .flex_wrap()
+                    .gap_2()
                     .child(
                         div()
+                            .flex_1()
+                            .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("SSH broadcast"),
                     )
@@ -268,7 +332,12 @@ impl Workspace {
                     .max_h(px(108.))
                     .overflow_y_scroll()
                     .when(targets.is_empty(), |list| {
-                        list.child("Open an SSH session to add a target.")
+                        list.child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child("Open an SSH session to add a target."),
+                        )
                     })
                     .children(targets.into_iter().enumerate().map(|(index, target)| {
                         let checked = panel.selected.contains(&target.id);
@@ -311,48 +380,8 @@ impl Workspace {
                     .map(|notice| div().text_sm().text_color(cx.theme().danger).child(notice)),
             )
             .child(
-                div()
+                plain_rows::track(outputs, plain_rows::Part::BroadcastColumns, cx)
                     .id("broadcast-outputs")
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .children(panel.rows.iter().enumerate().map(|(index, row)| {
-                        let (status, text) = row.result.clone().unwrap_or_else(|| {
-                            ("Waiting for output".into(), SharedString::default())
-                        });
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(300.))
-                            .min_h_0()
-                            .border_1()
-                            .border_color(border)
-                            .p_1()
-                            .child(div().truncate().child(row.label.clone()))
-                            .child(div().text_xs().child(status))
-                            .when(row.result.is_some(), |column| {
-                                // Create the text area on completion so its initial value is the result.
-                                let area = window.use_keyed_state(
-                                    format!("broadcast-output-{}-{index}", panel.run),
-                                    cx,
-                                    |window, cx| {
-                                        TextareaState::new(window, cx)
-                                            .soft_wrap(false)
-                                            .default_value(text)
-                                    },
-                                );
-                                column.child(
-                                    div().flex_1().min_h_0().child(
-                                        Textarea::new(&area)
-                                            .readonly(true)
-                                            .h_full()
-                                            .font_family("Cascadia Mono"),
-                                    ),
-                                )
-                            })
-                    }))
                     .overflow_x_scrollbar(),
             )
             .into_any_element()

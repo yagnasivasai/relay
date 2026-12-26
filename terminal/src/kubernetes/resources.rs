@@ -220,9 +220,7 @@ impl Workspace {
         Some(
             div()
                 .flex_none()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .px_2()
+                .px_4()
                 .py_1()
                 .child(
                     div()

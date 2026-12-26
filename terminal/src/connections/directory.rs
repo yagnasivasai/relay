@@ -232,8 +232,9 @@ impl Workspace {
                 .w_full()
                 .items_center()
                 .gap_1()
-                .rounded_md()
-                .bg(cx.theme().muted.opacity(0.55))
+                .when(self.profiles_open, |header| {
+                    header.rounded_md().bg(cx.theme().muted.opacity(0.55))
+                })
                 .child(
                     Button::new(SharedString::from(format!("connection-folder-{folder}")))
                         .small()
@@ -310,6 +311,9 @@ impl Workspace {
                         }),
                     )
                 });
+            let header = header.when(!self.profiles_open && builtin, |row| {
+                broadcast::plain_rows::track(row, broadcast::plain_rows::Part::ConnectionFolder, cx)
+            });
             let section = div().flex().flex_col().gap_1().child(header).when(
                 !collapsed && !rows.is_empty(),
                 |section| {

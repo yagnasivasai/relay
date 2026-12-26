@@ -77,11 +77,7 @@ impl Workspace {
                     let Some(run) = &workspace.kubernetes_run else {
                         return;
                     };
-                    let Some(row) = run
-                        .rows
-                        .get(drag.index)
-                        .filter(|row| row.compare_output_expanded)
-                    else {
+                    let Some(row) = run.rows.get(drag.index) else {
                         return;
                     };
                     let widths = &mut workspace.kubernetes_column_widths;
@@ -94,7 +90,10 @@ impl Workspace {
                                 return;
                             };
                             for (item, rect) in run.rows.iter().zip(bounds.iter()) {
-                                if item.compare_output_expanded {
+                                if !workspace
+                                    .kubernetes_collapsed_contexts
+                                    .contains(&item.context)
+                                {
                                     widths.insert(item.context.clone(), rect.size.width);
                                 }
                             }

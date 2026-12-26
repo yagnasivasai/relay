@@ -1,6 +1,11 @@
 //! Settings navigation and preference controls in a workspace tab.
 
-use super::tab_motion::TabMotionSliders;
+use super::{
+    command_library::CommandLibrary,
+    tab_motion::TabMotionSliders,
+    toolbox::{Tool, Toolbox},
+};
+use crate::broadcast::plain_rows::{self, Part};
 use crate::*;
 use gpui_component::switch::Switch;
 
@@ -13,21 +18,30 @@ enum Category {
     Appearance,
     Terminal,
     Connections,
+    CommandLibrary,
     Broadcast,
     SshTunnels,
+    KubernetesDashboard,
     KubernetesForwards,
+    Tool(Tool),
     SessionLogs,
     Windows,
 }
 
 impl Category {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 14] = [
         Self::Appearance,
         Self::Terminal,
         Self::Connections,
+        Self::CommandLibrary,
         Self::Broadcast,
         Self::SshTunnels,
+        Self::KubernetesDashboard,
         Self::KubernetesForwards,
+        Self::Tool(Tool::Network),
+        Self::Tool(Tool::Subnet),
+        Self::Tool(Tool::Api),
+        Self::Tool(Tool::Cron),
         Self::SessionLogs,
         Self::Windows,
     ];
@@ -37,9 +51,12 @@ impl Category {
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
             Self::Connections => "Connections",
+            Self::CommandLibrary => "Command library",
             Self::Broadcast => "SSH broadcast",
             Self::SshTunnels => forwards::title(false),
+            Self::KubernetesDashboard => "Kubernetes dashboard",
             Self::KubernetesForwards => forwards::title(true),
+            Self::Tool(tool) => tool.label(),
             Self::SessionLogs => "Session logs",
             Self::Windows => "Windows integration",
         }
@@ -51,6 +68,8 @@ pub(crate) struct SettingsTab {
     pub(crate) focus: FocusHandle,
     pub(crate) motion: Entity<TabMotionSliders>,
     search: Entity<InputState>,
+    toolbox: Entity<Toolbox>,
+    command_library: Entity<CommandLibrary>,
     jump: Option<&'static str>,
     pending_jump: Rc<Cell<bool>>,
     scroll: ScrollHandle,
@@ -78,11 +97,41 @@ const OPTIONS: &[(Category, &str, &str)] = &[
         "Saved connections",
         "ssh ec2 login add edit jump host folder import",
     ),
+    (
+        Category::CommandLibrary,
+        "Command library",
+        "saved snippets presets templates docker git shell",
+    ),
     (Category::Broadcast, "SSH broadcast", "send command"),
+    (
+        Category::Tool(Tool::Network),
+        Tool::Network.label(),
+        "host diagnostics latency route",
+    ),
+    (
+        Category::Tool(Tool::Subnet),
+        Tool::Subnet.label(),
+        "ipv4 cidr netmask network",
+    ),
+    (
+        Category::Tool(Tool::Api),
+        Tool::Api.label(),
+        "http https curl request",
+    ),
+    (
+        Category::Tool(Tool::Cron),
+        Tool::Cron.label(),
+        "crontab schedule next runs",
+    ),
     (
         Category::SshTunnels,
         "SSH tunnels",
         "port forwards remote host local port",
+    ),
+    (
+        Category::KubernetesDashboard,
+        "Kubernetes dashboard",
+        "open dashboard clusters kubectl",
     ),
     (
         Category::KubernetesForwards,
@@ -126,10 +175,10 @@ impl SettingsTab {
         self.scroll.set_offset(point(px(0.), px(0.)));
     }
 
-    fn option(&self, label: &str, element: impl IntoElement, cx: &App) -> Div {
+    fn option(&self, label: &'static str, element: impl IntoElement, cx: &App) -> Div {
         let row = div().child(element);
         if self.jump != Some(label) {
-            return row;
+            return plain_rows::track(row, Part::SettingsOption(label), cx);
         }
         let scroll = self.scroll.clone();
         let pending = self.pending_jump.clone();
@@ -248,8 +297,16 @@ impl Workspace {
         match category {
             Category::Broadcast => self.toggle_broadcast(window, cx),
             Category::SshTunnels => self.toggle_forwards(false, window, cx),
+            Category::KubernetesDashboard => self.open_kubernetes(window, cx),
             Category::KubernetesForwards => self.toggle_forwards(true, window, cx),
-            _ => tab.update(cx, |state, _| state.navigate(category, jump)),
+            _ => tab.update(cx, |state, cx| {
+                if let Category::Tool(tool) = category {
+                    state
+                        .toolbox
+                        .update(cx, |toolbox, cx| toolbox.select(tool, cx));
+                }
+                state.navigate(category, jump);
+            }),
         }
         cx.notify();
     }
@@ -269,8 +326,11 @@ impl Workspace {
             return;
         }
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let workspace = cx.entity().downgrade();
         let tab = cx.new(|cx| SettingsTab {
             search: search.clone(),
+            toolbox: cx.new(|cx| Toolbox::new(window, cx)),
+            command_library: cx.new(|cx| CommandLibrary::new(workspace, window, cx)),
             category: Category::default(),
             focus: cx.focus_handle(),
             motion: cx.new(TabMotionSliders::new),
@@ -312,8 +372,9 @@ impl Workspace {
         let search = state.search.clone();
         let query = search.read(cx).value().trim().to_lowercase();
         let scroll = state.scroll.clone();
-        let option =
-            |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
+        let option = |label: &'static str, element: AnyElement, cx: &App| {
+            tab.read(cx).option(label, element, cx)
+        };
         let viewport_width = window.viewport_size().width;
         let narrow = viewport_width < px(720.);
         let min_sidebar = px(preferences::SETTINGS_SIDEBAR_MIN);
@@ -331,6 +392,7 @@ impl Workspace {
             let workspace = cx.entity().downgrade();
             let tab = tab.clone();
             div()
+                .id("settings-sidebar")
                 .px_4()
                 .py_2()
                 .border_b_1()
@@ -352,7 +414,10 @@ impl Workspace {
                 ))
         } else {
             div()
+                .id("settings-sidebar")
                 .w(navigation_width)
+                .min_h_0()
+                .overflow_y_scroll()
                 .flex_none()
                 .bg(cx.theme().secondary.opacity(0.30))
                 .flex()
@@ -360,9 +425,9 @@ impl Workspace {
                 .gap_1()
                 .p_3()
                 .child(div().pb_3().child(search_box()))
-                .children(Category::ALL.map(|item| {
+                .children(Category::ALL.into_iter().enumerate().map(|(index, item)| {
                     let tab = tab.clone();
-                    Button::new(("settings-category", item as usize))
+                    Button::new(("settings-category", index))
                         .ghost()
                         .small()
                         .w_full()
@@ -446,28 +511,38 @@ impl Workspace {
                     ))
             }
             Category::Terminal => self.terminal_settings(tab, cx),
-            Category::Connections => div().flex().flex_col().flex_1().min_h_0().child(
+            Category::Connections => {
+                let highlighted = tab.read(cx).jump == Some("Saved connections");
+                let available = content_width - px(32.);
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .border_1()
-                    .rounded_md()
-                    .border_color(if tab.read(cx).jump == Some("Saved connections") {
-                        cx.theme().ring
-                    } else {
-                        border
+                    .when(highlighted, |panel| {
+                        panel.rounded_md().border_1().border_color(cx.theme().ring)
                     })
-                    .child(self.connection_panel(content_width - px(34.), cx)),
-            ),
-            Category::Broadcast | Category::SshTunnels | Category::KubernetesForwards => {
+                    .child(self.connection_panel(
+                        if highlighted {
+                            available - px(2.)
+                        } else {
+                            available
+                        },
+                        cx,
+                    ))
+            }
+            Category::Broadcast
+            | Category::SshTunnels
+            | Category::KubernetesDashboard
+            | Category::KubernetesForwards => {
                 unreachable!("Tools open in workspace tabs")
             }
+            Category::CommandLibrary => div().child(tab.read(cx).command_library.clone()),
+            Category::Tool(_) => div().child(tab.read(cx).toolbox.clone()),
             Category::SessionLogs => div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_4()
                 .child(option(
                     "Record new sessions",
                     (toggle(
@@ -511,6 +586,15 @@ impl Workspace {
                 ));
                 panel
             }
+        };
+        let panel = match category {
+            Category::Appearance | Category::Terminal | Category::SessionLogs => {
+                plain_rows::track(panel, Part::SettingsStack(category.label()), cx)
+            }
+            Category::Connections if tab.read(cx).jump.is_none() => {
+                plain_rows::track(panel, Part::SettingsOption("Saved connections"), cx)
+            }
+            _ => panel,
         };
         settings_sidebar_smoke::track(div(), cx)
             .id("settings-tab")
@@ -593,7 +677,14 @@ impl Workspace {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(category.label()),
                                 )
-                                .child(panel),
+                                .child(panel)
+                                .map(|page| {
+                                    plain_rows::track(
+                                        page,
+                                        Part::SettingsPage(category.label()),
+                                        cx,
+                                    )
+                                }),
                         )
                         .into_any_element()
                 },
@@ -601,8 +692,9 @@ impl Workspace {
     }
 
     fn terminal_settings(&self, tab: &Entity<SettingsTab>, cx: &mut Context<Self>) -> Div {
-        let option =
-            |label: &str, element: AnyElement, cx: &App| tab.read(cx).option(label, element, cx);
+        let option = |label: &'static str, element: AnyElement, cx: &App| {
+            tab.read(cx).option(label, element, cx)
+        };
         use terminal_font::{TerminalFont, TerminalLayout, TerminalTypography};
         let typography = TerminalTypography::current(cx);
         let layout = typography.layout;

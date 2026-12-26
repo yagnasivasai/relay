@@ -289,7 +289,6 @@ impl Workspace {
             })
             .take(PICKER_LIMIT + 1)
             .collect();
-        let border = cx.theme().border;
         // Containers for the Pods drop-down. A container that is already followed, or any
         // container once the stream limit is reached, is shown but cannot be chosen again.
         let menu_items: Vec<(Pod, String, bool)> = matching
@@ -402,7 +401,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .gap_1()
+                    .gap_4()
                     .when(logs.streams.is_empty(), |row| {
                         row.child(div().text_sm().child(
                             "Choose a container from the Pods menu to follow its log stream.",
@@ -416,9 +415,15 @@ impl Workspace {
                             .flex_1()
                             .min_w(px(305.))
                             .min_h_0()
-                            .border_1()
-                            .border_color(border)
-                            .child(div().px_1().truncate().text_sm().child(stream.pod.label()))
+                            .gap_1()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(stream.pod.label()),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -477,6 +482,7 @@ impl Workspace {
                                 div().flex_1().min_h_0().child(
                                     Textarea::new(&stream.output)
                                         .readonly(true)
+                                        .appearance(false)
                                         .aria_label(format!("Logs for {}", stream.pod.label()))
                                         .h_full()
                                         .font_family("Cascadia Mono")

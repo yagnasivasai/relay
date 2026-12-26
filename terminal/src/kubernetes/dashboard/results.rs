@@ -1,5 +1,6 @@
 //! Kubernetes result tabs, comparison layouts, and output cards.
 
+use crate::broadcast::plain_rows;
 use crate::*;
 
 impl Workspace {
@@ -51,11 +52,7 @@ impl Workspace {
                 let Some(run) = &workspace.kubernetes_run else {
                     return;
                 };
-                let Some(row) = run
-                    .rows
-                    .get(index)
-                    .filter(|row| row.compare_output_expanded)
-                else {
+                let Some(row) = run.rows.get(index) else {
                     return;
                 };
                 let bounds = workspace.kubernetes_column_bounds.borrow();
@@ -63,7 +60,10 @@ impl Workspace {
                     return;
                 };
                 for (item, rect) in run.rows.iter().zip(bounds.iter()) {
-                    if item.compare_output_expanded {
+                    if !workspace
+                        .kubernetes_collapsed_contexts
+                        .contains(&item.context)
+                    {
                         workspace
                             .kubernetes_column_widths
                             .insert(item.context.clone(), rect.size.width);
@@ -102,58 +102,31 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let Some(run) = &self.kubernetes_run else {
             return div()
                 .flex_1()
-                .border_t_1()
-                .border_color(border)
-                .p_2()
+                .px_4()
+                .py_2()
                 .text_sm()
                 .text_color(muted)
                 .child("Select clusters and run a check to see results here.")
                 .into_any_element();
         };
-        let finished = run
-            .rows
-            .iter()
-            .map(|row| row.checks.as_ref().map_or(0, Vec::len))
-            .sum::<usize>();
-        let total = run.rows.len() * run.plan.check_count();
-        let mut timing = run.elapsed.map_or_else(
-            || format!("{finished}/{total} checks"),
-            |duration| {
-                if finished < total {
-                    format!("Stopped · {finished}/{total} checks")
-                } else {
-                    format!(
-                        "{} clusters · {:.1}s",
-                        run.rows.len(),
-                        duration.as_secs_f64()
-                    )
-                }
-            },
-        );
-        if self.kubernetes_view.auto_refresh {
-            if self.kube_refresh.is_some() {
-                timing.push_str(&format!(
-                    " | Auto {}s",
-                    self.kubernetes_view.refresh_interval.seconds()
-                ));
-            } else {
-                timing.push_str(" | Auto paused");
-            }
-        }
+        let (finished, total) = run.check_progress();
         let layout = if run.rows.len() > 1 {
             self.kubernetes_view.layout
         } else {
             KubernetesResultLayout::Single
         };
         let compare = layout != KubernetesResultLayout::Single;
+        let active_collapsed = self
+            .kubernetes_collapsed_contexts
+            .contains(&run.rows[run.active].context);
         let body = match layout {
+            KubernetesResultLayout::Single if active_collapsed => div().flex_1().into_any_element(),
             KubernetesResultLayout::Single => self
-                .kubernetes_context_result(run, run.active, false, window, cx)
+                .kubernetes_context_result(run, run.active, window, cx)
                 .into_any_element(),
             KubernetesResultLayout::SideBySide => {
                 let column_bounds = self.kubernetes_column_bounds.clone();
@@ -167,27 +140,28 @@ impl Workspace {
                     .min_w_0()
                     .min_h_0()
                     .children(run.rows.iter().enumerate().map(|(index, row)| {
-                        let expanded = row.compare_output_expanded;
-                        let can_resize = expanded && self.kubernetes_view.resize_columns;
+                        let collapsed = self.kubernetes_collapsed_contexts.contains(&row.context);
+                        let can_resize = !collapsed && self.kubernetes_view.resize_columns;
                         div()
                             .relative()
                             .flex()
                             .min_h_0()
-                            .when(expanded, |column| {
-                                column.flex_1().min_w(MIN_KUBERNETES_COLUMN_WIDTH)
+                            .when(collapsed, |column| {
+                                column.flex_none().w(px(180.)).items_start()
                             })
-                            .when(!expanded, |column| {
-                                column.flex_none().w(COLLAPSED_KUBERNETES_COLUMN_WIDTH)
+                            .when(!collapsed, |column| {
+                                column.flex_1().min_w(MIN_KUBERNETES_COLUMN_WIDTH)
                             })
                             .when_some(
                                 self.kubernetes_column_widths
                                     .get(&row.context)
                                     .copied()
-                                    .filter(|_| expanded && self.kubernetes_view.resize_columns),
+                                    .filter(|_| can_resize),
                                 |column, width| column.flex_none().w(width),
                             )
-                            .border_r_1()
-                            .border_color(border)
+                            .when(can_resize, |column| {
+                                column.border_r_1().border_color(cx.theme().border)
+                            })
                             .child(
                                 self.kubernetes_comparison_card(run, index, window, cx)
                                     .flex_1(),
@@ -213,27 +187,23 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .border_t_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .min_w_0()
-                    .border_b_1()
-                    .border_color(border)
-                    .gap_1()
-                    .px_2()
-                    .when(!compare, |header| {
-                        header.child(self.kubernetes_result_tabs(run, cx))
-                    })
-                    .when(compare, |header| header.child(div().flex_1()))
-                    .child(div().text_xs().text_color(muted).flex_none().child(timing))
-                    .when(!compare, |header| {
-                        header.child(Self::open_kubernetes_log(run, run.active))
-                    }),
-            )
+            .gap_2()
+            .when(!compare, |results| {
+                results.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .min_w_0()
+                        .gap_2()
+                        .px_4()
+                        .child(self.kubernetes_result_tabs(run, cx))
+                        .child(self.kubernetes_context_panel_toggle(run, run.active, cx))
+                        .when(!active_collapsed, |header| {
+                            header.child(Self::open_kubernetes_log(run, run.active))
+                        }),
+                )
+            })
             .child(
                 workspace_smoke::track_kubernetes_run_bar(div(), cx)
                     .flex()
@@ -241,11 +211,9 @@ impl Workspace {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_1()
-                    .px_2()
+                    .gap_2()
+                    .px_4()
                     .py_1()
-                    .border_b_1()
-                    .border_color(border)
                     .child(div().text_xs().text_color(muted).child(format!(
                         "{} · {}",
                         run.plan.label(),
@@ -305,27 +273,32 @@ impl Workspace {
             .gap_2()
             .p_2()
             .children(run.rows.chunks(columns).enumerate().map(|(row, contexts)| {
+                let any_expanded = contexts
+                    .iter()
+                    .any(|item| !self.kubernetes_collapsed_contexts.contains(&item.context));
                 workspace_smoke::track_kubernetes_grid_row(div(), cx, row)
                     .flex()
-                    .flex_1()
-                    .min_h(px(238.))
+                    .when(any_expanded, |row| row.flex_1().min_h(px(238.)))
+                    .when(!any_expanded, |row| row.flex_none())
                     .gap_2()
-                    .children(contexts.iter().enumerate().map(|(column, context)| {
-                        let expanded = context.compare_output_expanded;
-                        div().flex().flex_1().min_w_0().child(
-                            self.kubernetes_comparison_card(
-                                run,
-                                row * columns + column,
-                                window,
-                                cx,
+                    .children(contexts.iter().enumerate().map(|(column, item)| {
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .when(
+                                self.kubernetes_collapsed_contexts.contains(&item.context),
+                                |cell| cell.items_start(),
                             )
-                            .when(expanded, |card| card.flex_1().border_1())
-                            .when(!expanded, |card| {
-                                card.w(COLLAPSED_KUBERNETES_COLUMN_WIDTH).max_w_full()
-                            })
-                            .rounded_md()
-                            .border_color(cx.theme().border),
-                        )
+                            .child(
+                                self.kubernetes_comparison_card(
+                                    run,
+                                    row * columns + column,
+                                    window,
+                                    cx,
+                                )
+                                .flex_1(),
+                            )
                     }))
                     .when(contexts.len() < columns, |row| row.child(div().flex_1()))
             }))
@@ -340,18 +313,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let row = &run.rows[index];
+        let collapsed = self.kubernetes_collapsed_contexts.contains(&row.context);
         let color = Self::kubernetes_status_color(run.status(row), cx);
-        let expanded = row.compare_output_expanded;
-        let header = workspace_smoke::track_kubernetes_output_toggle(div(), cx, index)
+        let header = div()
             .flex()
             .items_center()
             .gap_1()
             .px_2()
             .py_1()
-            .bg(cx.theme().muted)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(Self::kubernetes_output_toggle(row, index, true, cx))
+            .font_weight(FontWeight::SEMIBOLD)
             .child(div().size(px(7.)).flex_none().rounded_full().bg(color))
             .child(
                 div()
@@ -361,42 +331,26 @@ impl Workspace {
                     .truncate()
                     .child(row.context.clone()),
             )
-            .when(expanded, |header| {
+            .child(self.kubernetes_context_panel_toggle(run, index, cx))
+            .when(!collapsed, |header| {
                 header.child(Self::open_kubernetes_log(run, index))
             });
-        let content = if expanded {
-            self.kubernetes_context_result(run, index, true, window, cx)
-        } else {
-            let summary = row
-                .checks
-                .as_ref()
-                .and_then(|checks| checks.first())
-                .map_or_else(
-                    || {
-                        SharedString::from(if run.running() {
-                            "Waiting for checks…"
-                        } else {
-                            "No completed checks"
-                        })
-                    },
-                    |check| check.summary.clone().into(),
-                );
-            div()
-                .p_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(div().truncate().child(summary))
-                .child(Self::open_kubernetes_log(run, index).xsmall())
-        };
-        div()
-            .id(("kube-context-column", index))
+        let card = div()
             .flex()
             .flex_col()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .child(header)
-            .child(content)
+            .child(plain_rows::track(
+                header,
+                plain_rows::Part::ContextHeader(index),
+                cx,
+            ))
+            .when(!collapsed, |card| {
+                card.child(self.kubernetes_context_result(run, index, window, cx))
+            });
+        plain_rows::track(card, plain_rows::Part::ContextCard(index), cx)
+            .id(("kube-context-column", index))
     }
 
     fn kubernetes_result_tabs(

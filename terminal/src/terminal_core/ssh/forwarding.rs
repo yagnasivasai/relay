@@ -1,17 +1,163 @@
-use super::{Connection, DEADLINE};
+use super::{Connection, DEADLINE, runtime};
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::{HashMap, hash_map::Entry},
     io,
     net::{Ipv4Addr, Ipv6Addr},
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{Semaphore, watch},
     task::JoinSet,
     time::timeout,
 };
+
+#[derive(Default, Clone)]
+pub(super) struct RemoteRoutes(Arc<Mutex<HashMap<u16, RemoteRoute>>>);
+
+struct RemoteRoute {
+    bind: &'static str,
+    host: String,
+    target_port: u16,
+    ready: bool,
+    cancel: watch::Sender<bool>,
+}
+
+pub(super) fn remote_target(
+    routes: &RemoteRoutes,
+    address: &str,
+    port: u32,
+) -> Option<(String, u16, watch::Receiver<bool>)> {
+    let port = u16::try_from(port).ok()?;
+    let routes = routes.0.lock().unwrap();
+    let route = routes.get(&port)?;
+    (route.ready && !*route.cancel.borrow() && (route.bind == "0.0.0.0" || route.bind == address))
+        .then(|| {
+            (
+                route.host.clone(),
+                route.target_port,
+                route.cancel.subscribe(),
+            )
+        })
+}
+
+pub(super) async fn request_remote(
+    connection: &Connection,
+    port: u16,
+    host: String,
+    target_port: u16,
+    exposed: bool,
+) -> Result<()> {
+    ensure!(
+        port != 0 && target_port != 0,
+        "Remote forward ports must be nonzero"
+    );
+    ensure!(
+        !host.is_empty() && !host.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "Enter a destination host"
+    );
+    ensure!(
+        !*connection.cancel.borrow() && !connection.peer.is_closed(),
+        "SSH connection is closed"
+    );
+    let bind = if exposed { "0.0.0.0" } else { "127.0.0.1" };
+    {
+        let mut routes = connection.remote.0.lock().unwrap();
+        let Entry::Vacant(slot) = routes.entry(port) else {
+            anyhow::bail!("Remote port {port} is already forwarded by this SSH connection");
+        };
+        slot.insert(RemoteRoute {
+            bind,
+            host,
+            target_port,
+            ready: false,
+            cancel: watch::channel(false).0,
+        });
+    }
+    match timeout(
+        DEADLINE,
+        connection.peer.tcpip_forward(bind, u32::from(port)),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {
+            if let Some(route) = connection.remote.0.lock().unwrap().get_mut(&port) {
+                route.ready = true;
+            }
+            Ok(())
+        }
+        Ok(Err(error)) => {
+            connection.remote.0.lock().unwrap().remove(&port);
+            Err(error).context("SSH server rejected remote forwarding")
+        }
+        Err(error) => {
+            let _ = cancel_remote(connection, port).await;
+            Err(error).context("SSH remote forward request timed out")
+        }
+    }
+}
+
+async fn cancel_remote(connection: &Connection, port: u16) -> Result<()> {
+    let bind = {
+        let routes = connection.remote.0.lock().unwrap();
+        let Some(route) = routes.get(&port) else {
+            return Ok(());
+        };
+        route.cancel.send_replace(true);
+        route.bind
+    };
+    let result = timeout(
+        DEADLINE,
+        connection.peer.cancel_tcpip_forward(bind, u32::from(port)),
+    )
+    .await;
+    connection.remote.0.lock().unwrap().remove(&port);
+    result
+        .context("SSH remote forward cancellation timed out")?
+        .context("SSH server rejected remote forward cancellation")
+}
+
+pub struct SshRemoteForward {
+    connection: Weak<Connection>,
+    port: Option<u16>,
+}
+
+impl SshRemoteForward {
+    pub(super) fn new(connection: &Arc<Connection>, port: u16) -> Self {
+        Self {
+            connection: Arc::downgrade(connection),
+            port: Some(port),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.port.is_some()
+            && self.connection.upgrade().is_some_and(|connection| {
+                !*connection.cancel.borrow() && !connection.peer.is_closed()
+            })
+    }
+
+    pub fn stop(mut self) -> Result<()> {
+        if let (Some(connection), Some(port)) = (self.connection.upgrade(), self.port.take()) {
+            runtime()?.block_on(cancel_remote(&connection, port))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SshRemoteForward {
+    fn drop(&mut self) {
+        if let (Some(connection), Some(port), Ok(runtime)) =
+            (self.connection.upgrade(), self.port.take(), runtime())
+        {
+            runtime.spawn(async move {
+                let _ = cancel_remote(&connection, port).await;
+            });
+        }
+    }
+}
 
 pub(super) enum Target {
     Fixed(String, u16),
