@@ -162,11 +162,12 @@ async fn check_editor_resize(
         (view.connection_drawer_width, view.connection_list_width)
     })?;
     let viewport = cx.update(|window, _| window.viewport_size())?;
-    let wide = size(px(1100.), viewport.height);
+    let wide = size(workspace_smoke::WIDE_WIDTH, viewport.height);
     cx.update(|_, cx| {
         workspace.update(cx, |view, cx| {
             view.connection_drawer_width = Some(px(880.));
-            view.connection_list_width = px(320.);
+            // Leave room for the divider drag even at the 976px comparison width.
+            view.connection_list_width = px(260.);
             cx.notify();
         })
     })?;

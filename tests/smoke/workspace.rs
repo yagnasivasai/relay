@@ -114,8 +114,10 @@ pub(super) fn track_kubernetes_run_bar(element: Div, cx: &App) -> Div {
     })
 }
 
-// GPUI runs next-frame callbacks before layout. The second callback observes
-// the first frame's painted controls, including their updated hit targets.
+// Use the same two-column width as the initial comparison. The initial GPUI
+// viewport can exceed the largest client size Windows will allow on resize.
+pub(crate) const WIDE_WIDTH: Pixels = px(976.);
+
 pub(crate) async fn resize_and_paint(
     cx: &mut AsyncWindowContext,
     target: Size<Pixels>,
@@ -136,6 +138,8 @@ pub(crate) async fn resize_and_paint(
     }
 }
 
+// GPUI runs next-frame callbacks before layout. The second callback observes
+// the first frame's painted controls, including their updated hit targets.
 pub(super) async fn painted(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     let (done, ready) = async_channel::bounded(1);
     cx.update(|window, _| {
@@ -442,12 +446,13 @@ async fn check_dashboard_resize(
             workspace.read(cx).kubernetes_sidebar_width,
         )
     })?;
+    let wide = f32::from(WIDE_WIDTH);
     let mut baseline = None;
     for (width, columns, drag) in [
-        (1100., 2, false),
-        (1100., 2, true),
+        (wide, 2, false),
+        (wide, 2, true),
         (620., 1, false),
-        (1100., 2, false),
+        (wide, 2, false),
     ] {
         cx.update(|window, cx| {
             let probe = cx.global::<KubernetesCompareProbe>();
@@ -592,13 +597,8 @@ async fn verify_kubernetes_comparison(
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
     // Exercise horizontal overflow even on desktops wider than the CI runner.
-    let original = cx.update(|window, _| {
-        let original = window.viewport_size();
-        if original.width > px(976.) {
-            window.resize(size(px(976.), original.height));
-        }
-        original
-    })?;
+    let height = cx.update(|window, _| window.viewport_size().height)?;
+    resize_and_paint(cx, size(WIDE_WIDTH, height)).await?;
     let fixture = tempfile::tempdir()?;
     let path = fixture.path().join("kubernetes-view.json");
     cx.update(|_, cx| {
@@ -854,10 +854,6 @@ async fn verify_kubernetes_comparison(
             })
         })??;
         println!("GPUI Kubernetes auto-refresh replaced fixture results without changing history");
-    }
-    if original.width > px(976.) {
-        cx.update(|window, _| window.resize(original))?;
-        painted(cx).await?;
     }
     Ok(())
 }
@@ -1129,7 +1125,7 @@ async fn check_terminal_splits(
         });
         window.viewport_size()
     })?;
-    let wide = px(1100.);
+    let wide = WIDE_WIDTH;
     let initial = terminal_geometry(cx, wide).await?;
     cx.update(|window, cx| {
         let start = point(
@@ -2079,7 +2075,7 @@ async fn check_crowded_tab_bar(
     let first = terminals[0];
     let middle = terminals[terminals.len() / 2];
     let last = terminals[terminals.len() - 1];
-    let wide = size(px(1100.), original.height);
+    let wide = size(WIDE_WIDTH, original.height);
     let narrow = size(px(620.), original.height);
     resize_and_paint(cx, wide).await?;
     let mut current = wide;
@@ -2121,8 +2117,9 @@ async fn check_crowded_tab_bar(
     cx.update(|window, cx| workspace.update(cx, |view, cx| view.select_tab(selected, window, cx)))?;
     resize_and_paint(cx, original).await?;
     println!(
-        "GPUI crowded tab bar passed with {} terminals at 1100px, 620px and back",
-        terminals.len()
+        "GPUI crowded tab bar passed with {} terminals at {:?}, 620px and back",
+        terminals.len(),
+        wide.width
     );
     Ok(())
 }

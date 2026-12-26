@@ -871,6 +871,7 @@ impl SftpBrowser {
         let row = gui_test::track_entry(row, index, cx);
         row.id(("sftp-row", index))
             .group("sftp-entry")
+            .w_full()
             .relative()
             .h(px(30.))
             .px_1()
@@ -1397,7 +1398,10 @@ impl Render for SftpBrowser {
                                     None => item,
                                 };
                                 let entry = directory.entries.get(index)?;
-                                Some(browser.entry_row(index, entry, &directory.path, cx))
+                                let row = browser.entry_row(index, entry, &directory.path, cx);
+                                #[cfg(all(test, windows))]
+                                let row = gui_test::track_row(row, index, cx);
+                                Some(row)
                             })
                             .collect()
                     })

@@ -266,6 +266,7 @@ fn windows_sftp_opens_inside_terminal_view() -> anyhow::Result<()> {
 struct Layout {
     split: std::cell::Cell<Option<[Bounds<Pixels>; 2]>>,
     entries: std::cell::RefCell<[Option<Bounds<Pixels>>; 2]>,
+    fields_aligned: std::cell::RefCell<[bool; 2]>,
 }
 
 impl Global for Layout {}
@@ -281,21 +282,33 @@ pub(crate) fn track_split(row: Div, cx: &App) -> Div {
     })
 }
 
+pub(super) fn track_row(row: gpui_kit::AnyElement, index: usize, cx: &App) -> gpui_kit::AnyElement {
+    use crate::{IntoElement, ParentElement, Styled, div};
+
+    if !cx.has_global::<Layout>() || index >= 2 {
+        return row;
+    }
+    // Measure the row itself. Its labels and hover actions have intrinsic widths.
+    div()
+        .w_full()
+        .child(row)
+        .on_children_prepainted(move |bounds, _, cx| {
+            cx.global::<Layout>().entries.borrow_mut()[index] = bounds.first().copied();
+        })
+        .into_any_element()
+}
+
 pub(super) fn track_entry(row: Div, index: usize, cx: &App) -> Div {
     if !cx.has_global::<Layout>() || index >= 2 {
         return row;
     }
     row.on_children_prepainted(move |bounds, _, cx| {
-        // The last child is the absolute hover toolbar, overlaid on the metadata.
+        // Exclude the absolute hover actions, which intentionally overlay the fields.
         let fields = &bounds[..bounds.len().saturating_sub(1)];
-        let aligned = fields
-            .windows(2)
-            .all(|pair| pair[0].right() <= pair[1].left() + px(1.));
-        let mut span = fields.first().copied().filter(|_| aligned);
-        if let (Some(rect), Some(last)) = (&mut span, fields.last()) {
-            rect.size.width = last.right() - rect.left();
-        }
-        cx.global::<Layout>().entries.borrow_mut()[index] = span;
+        cx.global::<Layout>().fields_aligned.borrow_mut()[index] = !fields.is_empty()
+            && fields
+                .windows(2)
+                .all(|pair| pair[0].right() <= pair[1].left() + px(1.));
     })
 }
 
@@ -322,18 +335,23 @@ async fn measure(cx: &mut AsyncWindowContext, width: Pixels) -> anyhow::Result<B
             "Invalid SFTP split: {terminal:?} {drawer:?}"
         );
         let [Some(a), Some(b)] = *probe.entries.borrow() else {
-            anyhow::bail!("Missing or overlapping SFTP fields at {width:?}");
+            anyhow::bail!("Missing SFTP rows at {width:?}");
         };
         anyhow::ensure!(
-            a.size.height > px(0.)
-                && b.size.height > px(0.)
-                && a.size.width > px(0.)
+            probe.fields_aligned.borrow().iter().all(|aligned| *aligned)
+                && close(a.size.height, px(30.))
+                && close(b.size.height, px(30.))
+                && a.size.width > drawer.size.width * 0.8
+                && b.size.width > drawer.size.width * 0.8
                 && close(a.left(), b.left())
                 && close(a.right(), b.right())
                 && a.left() >= drawer.left()
+                && b.left() >= drawer.left()
                 && a.right() <= drawer.right() + px(1.)
+                && b.right() <= drawer.right() + px(1.)
                 && (a.bottom() <= b.top() + px(1.) || b.bottom() <= a.top() + px(1.)),
-            "Misaligned SFTP rows at {width:?}: {a:?} {b:?}"
+            "Misaligned SFTP rows at {width:?}: {a:?} {b:?}, fields aligned: {:?}",
+            probe.fields_aligned.borrow()
         );
         Ok::<_, anyhow::Error>(drawer)
     })?
@@ -341,10 +359,7 @@ async fn measure(cx: &mut AsyncWindowContext, width: Pixels) -> anyhow::Result<B
 
 async fn check_resize(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     use crate::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
-    let original = cx.update(|window, _| window.viewport_size())?;
-    // Windows can cap the client width below 1100 logical pixels on scaled displays.
-    // At 800px the 55% drawer limit still allows the full 84px drag from 350px.
-    let wide_width = original.width.clamp(px(800.), px(1100.));
+    let wide_width = crate::workspace_smoke::WIDE_WIDTH;
     let wide = measure(cx, wide_width).await?;
     cx.update(|window, cx| {
         let start = point(wide.left() + px(2.), wide.center().y);
@@ -392,7 +407,7 @@ async fn check_resize(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
             && (restored.right() - dragged.right()).abs() <= px(2.),
         "SFTP divider position was lost after widening"
     );
-    crate::workspace_smoke::resize_and_paint(cx, original).await
+    Ok(())
 }
 
 struct FixtureView(gpui_kit::AnyView);

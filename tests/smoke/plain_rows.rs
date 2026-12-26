@@ -201,7 +201,8 @@ pub(crate) async fn verify_responsive(
 ) -> anyhow::Result<()> {
     let original = cx.update(|window, _| window.viewport_size())?;
     let mut wide = None;
-    for width in [1100., 620., 1100.] {
+    let wide_width = f32::from(crate::workspace_smoke::WIDE_WIDTH);
+    for width in [wide_width, 620., wide_width] {
         cx.update(|window, cx| {
             begin(cx);
             window.refresh();
@@ -244,7 +245,7 @@ pub(crate) async fn verify_responsive(
             };
             let initial = *wide.get_or_insert(metric);
             anyhow::ensure!(
-                if width < 1100. {
+                if width < wide_width {
                     metric < initial
                 } else {
                     (metric - initial).abs() <= px(2.)
