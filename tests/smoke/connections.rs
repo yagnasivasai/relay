@@ -88,12 +88,25 @@ pub(super) fn track_ssh_field(element: Div, index: usize, cx: &App) -> Div {
     })
 }
 
-fn check_toolbar(probe: &Probe) -> anyhow::Result<()> {
-    let (toolbar, folder) = probe
+fn check_toolbar(probe: &Probe, list: Option<Bounds<Pixels>>) -> anyhow::Result<()> {
+    let toolbar = probe
         .toolbar_edges
         .get()
-        .zip(probe.folder_row_edges.get())
-        .ok_or_else(|| anyhow::anyhow!("Connections toolbar or folder row did not render"))?;
+        .ok_or_else(|| anyhow::anyhow!("Connections toolbar did not render"))?;
+    if let Some(list) = list {
+        // The SSH fixture hides both empty folders before opening the editor.
+        anyhow::ensure!(
+            toolbar.0 >= list.left() - px(1.)
+                && toolbar.1 > toolbar.0
+                && toolbar.1 <= list.right() + px(1.),
+            "Connections toolbar {toolbar:?} does not fit the saved list {list:?}"
+        );
+        return Ok(());
+    }
+    let folder = probe
+        .folder_row_edges
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("Connections folder row did not render"))?;
     anyhow::ensure!(
         (toolbar.0 - folder.0).abs() <= px(1.) && toolbar.1 <= folder.1 + px(1.),
         "Connections toolbar {toolbar:?} does not fit the folder row {folder:?}"
@@ -114,7 +127,7 @@ fn check_editor(cx: &App, split: bool) -> anyhow::Result<Bounds<Pixels>> {
                     && close(list.top(), editor.top()),
                 "Connections list and editor do not meet at the divider: {columns:?}"
             );
-            check_toolbar(probe)?;
+            check_toolbar(probe, Some(*list))?;
             *editor
         }
         (false, [editor]) => *editor,
@@ -317,7 +330,7 @@ connections-smoke = "Connections smoke folder"
     workspace_smoke::painted(cx).await?;
     cx.update(|_, cx| {
         let probe = cx.global::<Probe>();
-        check_toolbar(probe)
+        check_toolbar(probe, None)
     })??;
     println!("GPUI Connections divider resizes and toolbar fits the saved list");
     for (query, expected) in [("unknown fixture", 0), ("FIXTURE.INVALID", 1), ("", 1)] {
