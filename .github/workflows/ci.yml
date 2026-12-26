@@ -68,7 +68,7 @@ jobs:
     timeout-minutes: 65
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &windows_matrix
         include:
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
@@ -105,16 +105,25 @@ jobs:
           path: target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe
           if-no-files-found: error
           retention-days: 14
+
   smoke:
-    name: Windows Smoke Tests
-    needs: [windows]
-    runs-on: windows-latest
-    timeout-minutes: 3
+    name: Windows smoke tests (${{ matrix.target }})
+    needs: windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: *windows_matrix
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: smoke-bin
       - name: Windows release smoke tests
         timeout-minutes: 3
         shell: pwsh
-        run: ./tests/windows-smoke.ps1 -Executable ./target/${{ matrix.target }}/release/${{ matrix.artifact }}.exe
+        run: ./tests/windows-smoke.ps1 -Executable ./smoke-bin/${{ matrix.artifact }}.exe
 
   publish:
     name: Publish Release
