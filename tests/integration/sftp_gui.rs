@@ -342,7 +342,10 @@ async fn measure(cx: &mut AsyncWindowContext, width: Pixels) -> anyhow::Result<B
 async fn check_resize(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
     use crate::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
     let original = cx.update(|window, _| window.viewport_size())?;
-    let wide = measure(cx, px(1100.)).await?;
+    // Windows can cap the client width below 1100 logical pixels on scaled displays.
+    // At 800px the 55% drawer limit still allows the full 84px drag from 350px.
+    let wide_width = original.width.clamp(px(800.), px(1100.));
+    let wide = measure(cx, wide_width).await?;
     cx.update(|window, cx| {
         let start = point(wide.left() + px(2.), wide.center().y);
         window.dispatch_event(
@@ -372,7 +375,7 @@ async fn check_resize(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
             cx,
         );
     })?;
-    let dragged = measure(cx, px(1100.)).await?;
+    let dragged = measure(cx, wide_width).await?;
     anyhow::ensure!(
         dragged.size.width > wide.size.width + px(16.)
             && (dragged.right() - wide.right()).abs() <= px(2.),
@@ -383,7 +386,7 @@ async fn check_resize(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
         narrow.size.width < dragged.size.width,
         "SFTP drawer failed to shrink"
     );
-    let restored = measure(cx, px(1100.)).await?;
+    let restored = measure(cx, wide_width).await?;
     anyhow::ensure!(
         (restored.left() - dragged.left()).abs() <= px(2.)
             && (restored.right() - dragged.right()).abs() <= px(2.),
