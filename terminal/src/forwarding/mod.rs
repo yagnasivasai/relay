@@ -649,17 +649,9 @@ impl Workspace {
                         ),
                     ),
             )
-            .child(Self::ssh_tunnel_field(
-                listen_label,
-                &manager.local,
-                px(142.),
-            ))
+            .child(ui::field(listen_label, &manager.local).w(px(142.)))
             .when(mode != TunnelMode::Dynamic, |form| {
-                form.child(Self::ssh_tunnel_field(
-                    destination_label,
-                    &manager.destination,
-                    px(212.),
-                ))
+                form.child(ui::field(destination_label, &manager.destination).w(px(212.)))
             })
             .child(
                 div()
@@ -668,11 +660,7 @@ impl Workspace {
                     .gap(ui::density(cx).control_gap())
                     .max_w_full()
                     .when(mode != TunnelMode::Dynamic, |actions| {
-                        actions.child(Self::ssh_tunnel_field(
-                            "Destination port",
-                            &manager.remote,
-                            px(142.),
-                        ))
+                        actions.child(ui::field("Destination port", &manager.remote).w(px(142.)))
                     })
                     .child(Self::forward_start_button(false, !has_selection, cx)),
             )
@@ -681,10 +669,6 @@ impl Workspace {
             .child(ui::setting_row(cx, "SSH session", "", session))
             .child(ui::setting_row(cx, "Tunnel endpoints", help, fields))
             .map(|form| panel_layout::track(form, Part::TunnelForm, cx))
-    }
-
-    fn ssh_tunnel_field(label: &'static str, input: &Entity<InputState>, width: Pixels) -> Div {
-        ui::field(label, input).w(width)
     }
 }
 
@@ -833,27 +817,40 @@ impl Job {
     }
 }
 
-fn run_kube(
+pub(crate) fn spawn_kubectl(
     mut command: Command,
-    port: u16,
-    stop: &mpsc::Receiver<()>,
-    events: &async_channel::Sender<Status>,
-) -> anyhow::Result<()> {
+    start_error: &'static str,
+    manage_error: &'static str,
+) -> anyhow::Result<(Child, io::PipeReader, Job)> {
     let (reader, writer) = io::pipe()?;
     command
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer);
-    let mut child = command.spawn().context("Could not start kubectl")?;
+    let mut child = command.spawn().context(start_error)?;
     drop(command);
     let job = match Job::attach(&child) {
         Ok(job) => job,
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(error).context("Could not manage kubectl process");
+            return Err(error).context(manage_error);
         }
     };
+    Ok((child, reader, job))
+}
+
+fn run_kube(
+    command: Command,
+    port: u16,
+    stop: &mpsc::Receiver<()>,
+    events: &async_channel::Sender<Status>,
+) -> anyhow::Result<()> {
+    let (mut child, reader, job) = spawn_kubectl(
+        command,
+        "Could not start kubectl",
+        "Could not manage kubectl process",
+    )?;
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let detail = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let report = thread::Builder::new()

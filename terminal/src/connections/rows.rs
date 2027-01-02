@@ -259,7 +259,7 @@ impl Workspace {
         let focus = input.focus_handle(cx);
         self.connection_folder_input = Some(ConnectionFolderEditor { original, input });
         self.login_status = None;
-        window.on_next_frame(move |window, cx| focus.focus(window, cx));
+        ui::focus_next_frame(window, focus);
         cx.notify();
     }
 

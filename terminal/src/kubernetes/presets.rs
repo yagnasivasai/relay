@@ -112,13 +112,13 @@ impl Preset {
             .as_array()
             .context("kubectl response has no item list")?;
         let total = items.len();
-        let ready = |item: &Value| {
+        let has_condition = |item: &Value, kind: &str| {
             item.pointer("/status/conditions")
                 .and_then(Value::as_array)
                 .is_some_and(|conditions| {
-                    conditions.iter().any(|condition| {
-                        condition["type"] == "Ready" && condition["status"] == "True"
-                    })
+                    conditions
+                        .iter()
+                        .any(|condition| condition["type"] == kind && condition["status"] == "True")
                 })
         };
         let (summary, issues) = match self {
@@ -172,20 +172,15 @@ impl Preset {
             Self::Jobs => {
                 let issues = items
                     .iter()
-                    .filter(|job| {
-                        job.pointer("/status/conditions")
-                            .and_then(Value::as_array)
-                            .is_some_and(|conditions| {
-                                conditions.iter().any(|condition| {
-                                    condition["type"] == "Failed" && condition["status"] == "True"
-                                })
-                            })
-                    })
+                    .filter(|job| has_condition(job, "Failed"))
                     .count();
                 (format!("{issues}/{total} jobs failed"), issues)
             }
             Self::Nodes => {
-                let ready = items.iter().filter(|item| ready(item)).count();
+                let ready = items
+                    .iter()
+                    .filter(|item| has_condition(item, "Ready"))
+                    .count();
                 (format!("{ready}/{total} nodes ready"), total - ready)
             }
             Self::Deployments => {
@@ -212,7 +207,7 @@ impl Preset {
                     .filter(
                         |item| match item.pointer("/status/phase").and_then(Value::as_str) {
                             Some("Succeeded") => false,
-                            Some("Running") => !ready(item),
+                            Some("Running") => !has_condition(item, "Ready"),
                             _ => true,
                         },
                     )

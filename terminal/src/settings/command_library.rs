@@ -360,7 +360,7 @@ impl CommandLibrary {
 
     fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.search.focus_handle(cx);
-        window.on_next_frame(move |window, cx| focus.focus(window, cx));
+        ui::focus_next_frame(window, focus);
     }
 
     pub(super) fn choose(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -395,7 +395,7 @@ impl CommandLibrary {
         self.editing = Some(edit);
         self.status = None;
         let focus = self.editor.focus_handle(cx);
-        window.on_next_frame(move |window, cx| focus.focus(window, cx));
+        ui::focus_next_frame(window, focus);
         cx.notify();
     }
 
@@ -413,12 +413,16 @@ impl CommandLibrary {
         }
     }
 
+    fn clear_selection(&mut self) {
+        self.selected = None;
+        self.fields.clear();
+    }
+
     fn switch_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
         self.tab_action = None;
-        self.selected = None;
+        self.clear_selection();
         self.editing = None;
-        self.fields.clear();
         self.status = None;
         cx.notify();
     }
@@ -435,7 +439,7 @@ impl CommandLibrary {
             .update(cx, |input, cx| input.set_value(name, window, cx));
         if action != TabAction::Delete {
             let focus = self.tab_name.focus_handle(cx);
-            window.on_next_frame(move |window, cx| focus.focus(window, cx));
+            ui::focus_next_frame(window, focus);
         }
         cx.notify();
     }
@@ -508,8 +512,7 @@ impl CommandLibrary {
         match result {
             Ok(saved) => {
                 publish_snippets(saved, cx);
-                self.selected = None;
-                self.fields.clear();
+                self.clear_selection();
                 let mut tabs = cx.global::<CommandTabs>().clone();
                 self.status = Some(
                     if tabs.assignments.remove(command).is_some()
@@ -751,6 +754,263 @@ impl CommandLibrary {
                     }),
             )
     }
+    fn tab_toolbar(
+        &self,
+        target: Option<Entity<TerminalView>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tabs = cx.global::<CommandTabs>();
+        let ordered = tabs
+            .ordered_tabs()
+            .into_iter()
+            .map(|(section, label)| (section, label.to_owned()))
+            .collect::<Vec<_>>();
+        let recent = self.section == Section::Recent;
+        let tab_button =
+            |id: &'static str, label: &'static str, action: TabAction| {
+                ui::button(id)
+                    .when(action == TabAction::Delete, |button| button.ghost())
+                    .when(action != TabAction::Delete, |button| button.outline())
+                    .label(label)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.start_tab_action(action, window, cx)
+                    }))
+            };
+        ui::toolbar(cx)
+            .children(
+                ordered
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (section, label))| {
+                        let destination = label.clone();
+                        div()
+                            .when(
+                                section == Section::Group("Docker") && cx.has_global::<TabSmoke>(),
+                                |row| {
+                                    row.on_children_prepainted(|children, _, cx| {
+                                        cx.global::<TabSmoke>()
+                                            .docker
+                                            .set(children.first().map(Bounds::center));
+                                    })
+                                },
+                            )
+                            .id(("library-tab-drag", index))
+                            .cursor_grab()
+                            .rounded(ui::tokens::CONTROL_RADIUS)
+                            .on_drag(TabDrag(label.clone()), |drag, _, _, cx| {
+                                cx.new(|_| drag.clone())
+                            })
+                            .drag_over::<TabDrag>(|style, _, _, cx| {
+                                style.bg(cx.theme().ring.opacity(0.3))
+                            })
+                            .on_drop(cx.listener(move |view, drag: &TabDrag, _, cx| {
+                                let mut tabs = cx.global::<CommandTabs>().clone();
+                                if tabs.reorder(&drag.0, &destination) {
+                                    view.status =
+                                        tabs.store(cx).err().map(|error| error.to_string().into());
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                ui::button(("library-tab", index))
+                                    .outline()
+                                    .selected(self.section == section)
+                                    .label(label)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.select_tab(section, cx);
+                                    })),
+                            )
+                    }),
+            )
+            .child(tab_button(
+                "library-add-tab",
+                "+ New tab",
+                TabAction::Create,
+            ))
+            .when(matches!(self.section, Section::Custom(_)), |row| {
+                row.child(tab_button("rename-tab", "Rename tab", TabAction::Rename))
+                    .child(tab_button("delete-tab", "Delete tab", TabAction::Delete))
+            })
+            .when(recent, |row| {
+                row.child(
+                    ui::button("library-clear")
+                        .ghost()
+                        .label("Clear history")
+                        .disabled(target.is_none())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(terminal) = &target {
+                                terminal.read(cx).clear_recent_commands();
+                                view.clear_selection();
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .when(
+                matches!(self.section, Section::Saved | Section::Custom(_)),
+                |row| {
+                    row.child(
+                        ui::button("command-library-new")
+                            .outline()
+                            .label("New command")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.begin_edit(Edit::New, window, cx);
+                            })),
+                    )
+                },
+            )
+    }
+
+    fn tab_editor(&self, action: TabAction, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::toolbar(cx)
+            .when(action == TabAction::Delete, |row| {
+                row.child("Delete this tab and move its commands back to Saved?")
+            })
+            .when(action != TabAction::Delete, |row| {
+                row.child(div().flex_1().min_w_0().child(ui::input(&self.tab_name)))
+            })
+            .child(
+                ui::button("confirm-tab-action")
+                    .primary()
+                    .label(match action {
+                        TabAction::Create => "Create tab",
+                        TabAction::Rename => "Save name",
+                        TabAction::Delete => "Delete tab",
+                    })
+                    .on_click(cx.listener(|view, _, window, cx| view.apply_tab_action(window, cx))),
+            )
+            .child(
+                ui::button("cancel-tab")
+                    .ghost()
+                    .label("Cancel")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.tab_action = None;
+                        view.status = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn command_list(
+        &self,
+        entries: Vec<Entry>,
+        target: Option<Entity<TerminalView>>,
+        empty_message: &'static str,
+        names: &[String],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let recent = self.section == Section::Recent;
+        let muted = cx.theme().muted_foreground;
+        div()
+            .flex_1()
+            .min_h(px(132.))
+            .flex()
+            .flex_col()
+            .gap(ui::space::XS)
+            .when(entries.is_empty(), |list| {
+                list.child(ui::empty_state(cx).child(empty_message))
+            })
+            .children(entries.into_iter().enumerate().map(|(index, entry)| {
+                let selected = self.selected.as_ref() == Some(&entry);
+                let caption = if recent {
+                    target
+                        .as_ref()
+                        .and_then(|terminal| terminal.read(cx).recent_timestamp(&entry.template))
+                        .unwrap_or_else(|| "Recent".into())
+                } else {
+                    match self.section {
+                        Section::Custom(index) => names[index].clone(),
+                        _ => entry.group.to_owned(),
+                    }
+                };
+                ui::settings_card(cx)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui::space::SM)
+                    .py(ui::density(cx).control_gap())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().secondary_hover))
+                    .when(selected, |row| {
+                        row.bg(cx.theme().ring.opacity(0.14))
+                            .border_color(cx.theme().ring)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .section_heading(cx)
+                                    .child(entry.name.clone()),
+                            )
+                            .when(entry.name != entry.template, |label| {
+                                label.child(
+                                    div()
+                                        .truncate()
+                                        .body_text(cx)
+                                        .text_color(muted)
+                                        .font_family(ui::tokens::CODE_FONT)
+                                        .child(entry.template.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .body_text(cx)
+                            .text_color(muted)
+                            .flex_none()
+                            .child(caption.clone()),
+                    )
+                    .when(!selected && index == 1, |row| {
+                        panel_layout::track(row, Part::CommandEntry, cx)
+                    })
+                    .map(|row| {
+                        crate::terminal_view::commands::smoke::track_suggestion(
+                            row,
+                            &entry.template,
+                            !recent,
+                            recent.then_some(&caption),
+                            cx,
+                        )
+                    })
+                    .id(("command-library-entry", index))
+                    .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                        view.editing = None;
+                        if event.click_count() != 2 || view.selected.as_ref() != Some(&entry) {
+                            view.choose(entry.clone(), window, cx);
+                            return;
+                        }
+                        let Ok(command) = view.expanded_command(&entry, cx) else {
+                            if let Some((_, input)) = view
+                                .fields
+                                .iter()
+                                .find(|(_, input)| input.read(cx).value().is_empty())
+                            {
+                                input.focus_handle(cx).focus(window, cx);
+                            }
+                            return;
+                        };
+                        if view
+                            .terminal(window, cx)
+                            .is_some_and(|terminal| terminal.read(cx).accepts_library_command())
+                        {
+                            view.send_to_terminal(&command, true, window, cx);
+                        } else {
+                            view.status =
+                                Some("Open a connected terminal to run this command.".into());
+                            cx.notify();
+                        }
+                    }))
+            }))
+            .map(|list| panel_layout::track(list, Part::CommandList, cx))
+            .id("command-library-list")
+            .overflow_y_scroll()
+    }
 }
 
 impl Render for CommandLibrary {
@@ -758,7 +1018,6 @@ impl Render for CommandLibrary {
         let tabs = cx.global::<CommandTabs>();
         let query = self.search.read(cx).value();
         let target = self.terminal(window, cx);
-        let clear_target = target.clone();
         let empty_message = if self.section == Section::Recent && target.is_none() {
             "Open the library from a terminal to see its history."
         } else if query.trim().is_empty() && matches!(self.section, Section::Custom(_)) {
@@ -768,7 +1027,6 @@ impl Render for CommandLibrary {
         } else {
             "No matching commands"
         };
-        let recent = self.section == Section::Recent;
         let mut search = catalog::Search::new(&query);
         let entries: Vec<_> = match self.section {
             Section::Recent => target
@@ -804,11 +1062,6 @@ impl Render for CommandLibrary {
                 .map(catalog::EntryRef::into_owned)
                 .collect(),
         };
-        let ordered = tabs
-            .ordered_tabs()
-            .into_iter()
-            .map(|(section, label)| (section, label.to_owned()))
-            .collect::<Vec<_>>();
         let names = tabs.names.clone();
         let movable = self.selected.as_ref().filter(|entry| {
             entries.contains(entry)
@@ -848,257 +1101,11 @@ impl Render for CommandLibrary {
                     ui::preference_control(ui::search(&self.search, "Search commands")),
                 ))
             })
-            .child(
-                ui::toolbar(cx)
-                    .children(
-                        ordered
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (section, label))| {
-                                let destination = label.clone();
-                                div()
-                                    .when(
-                                        section == Section::Group("Docker")
-                                            && cx.has_global::<TabSmoke>(),
-                                        |row| {
-                                            row.on_children_prepainted(|children, _, cx| {
-                                                cx.global::<TabSmoke>()
-                                                    .docker
-                                                    .set(children.first().map(Bounds::center));
-                                            })
-                                        },
-                                    )
-                                    .id(("library-tab-drag", index))
-                                    .cursor_grab()
-                                    .rounded(ui::tokens::CONTROL_RADIUS)
-                                    .on_drag(TabDrag(label.clone()), |drag, _, _, cx| {
-                                        cx.new(|_| drag.clone())
-                                    })
-                                    .drag_over::<TabDrag>(|style, _, _, cx| {
-                                        style.bg(cx.theme().ring.opacity(0.3))
-                                    })
-                                    .on_drop(cx.listener(move |view, drag: &TabDrag, _, cx| {
-                                        let mut tabs = cx.global::<CommandTabs>().clone();
-                                        if tabs.reorder(&drag.0, &destination) {
-                                            view.status = tabs
-                                                .store(cx)
-                                                .err()
-                                                .map(|error| error.to_string().into());
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(
-                                        ui::button(("library-tab", index))
-                                            .outline()
-                                            .selected(self.section == section)
-                                            .label(label)
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.select_tab(section, cx);
-                                            })),
-                                    )
-                            }),
-                    )
-                    .child(
-                        ui::button("library-add-tab")
-                            .outline()
-                            .label("+ New tab")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.start_tab_action(TabAction::Create, window, cx);
-                            })),
-                    )
-                    .when(matches!(self.section, Section::Custom(_)), |row| {
-                        row.child(
-                            ui::button("rename-tab")
-                                .outline()
-                                .label("Rename tab")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.start_tab_action(TabAction::Rename, window, cx)
-                                })),
-                        )
-                        .child(
-                            ui::button("delete-tab")
-                                .ghost()
-                                .label("Delete tab")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.start_tab_action(TabAction::Delete, window, cx)
-                                })),
-                        )
-                    })
-                    .when(recent, |row| {
-                        row.child(
-                            ui::button("library-clear")
-                                .ghost()
-                                .label("Clear history")
-                                .disabled(target.is_none())
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if let Some(terminal) = &clear_target {
-                                        terminal.read(cx).clear_recent_commands();
-                                        view.selected = None;
-                                        view.fields.clear();
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    })
-                    .when(
-                        matches!(self.section, Section::Saved | Section::Custom(_)),
-                        |row| {
-                            row.child(
-                                ui::button("command-library-new")
-                                    .outline()
-                                    .label("New command")
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.begin_edit(Edit::New, window, cx);
-                                    })),
-                            )
-                        },
-                    ),
-            )
+            .child(self.tab_toolbar(target.clone(), cx))
             .when_some(self.tab_action, |panel, action| {
-                panel.child(
-                    ui::toolbar(cx)
-                        .when(action == TabAction::Delete, |row| {
-                            row.child("Delete this tab and move its commands back to Saved?")
-                        })
-                        .when(action != TabAction::Delete, |row| {
-                            row.child(div().flex_1().min_w_0().child(ui::input(&self.tab_name)))
-                        })
-                        .child(
-                            ui::button("confirm-tab-action")
-                                .primary()
-                                .label(match action {
-                                    TabAction::Create => "Create tab",
-                                    TabAction::Rename => "Save name",
-                                    TabAction::Delete => "Delete tab",
-                                })
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.apply_tab_action(window, cx)
-                                })),
-                        )
-                        .child(ui::button("cancel-tab").ghost().label("Cancel").on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.tab_action = None;
-                                view.status = None;
-                                cx.notify();
-                            }),
-                        )),
-                )
+                panel.child(self.tab_editor(action, cx))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(132.))
-                    .flex()
-                    .flex_col()
-                    .gap(ui::space::XS)
-                    .when(entries.is_empty(), |list| {
-                        list.child(ui::empty_state(cx).child(empty_message))
-                    })
-                    .children(entries.into_iter().enumerate().map(|(index, entry)| {
-                        let selected = self.selected.as_ref() == Some(&entry);
-                        let caption = if recent {
-                            target
-                                .as_ref()
-                                .and_then(|terminal| {
-                                    terminal.read(cx).recent_timestamp(&entry.template)
-                                })
-                                .unwrap_or_else(|| "Recent".into())
-                        } else {
-                            match self.section {
-                                Section::Custom(index) => names[index].clone(),
-                                _ => entry.group.to_owned(),
-                            }
-                        };
-                        ui::settings_card(cx)
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(ui::space::SM)
-                            .py(ui::density(cx).control_gap())
-                            .cursor_pointer()
-                            .hover(|style| style.bg(cx.theme().secondary_hover))
-                            .when(selected, |row| {
-                                row.bg(cx.theme().ring.opacity(0.14))
-                                    .border_color(cx.theme().ring)
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .section_heading(cx)
-                                            .child(entry.name.clone()),
-                                    )
-                                    .when(entry.name != entry.template, |label| {
-                                        label.child(
-                                            div()
-                                                .truncate()
-                                                .body_text(cx)
-                                                .text_color(muted)
-                                                .font_family(ui::tokens::CODE_FONT)
-                                                .child(entry.template.clone()),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .body_text(cx)
-                                    .text_color(muted)
-                                    .flex_none()
-                                    .child(caption.clone()),
-                            )
-                            .when(!selected && index == 1, |row| {
-                                panel_layout::track(row, Part::CommandEntry, cx)
-                            })
-                            .map(|row| {
-                                crate::terminal_view::commands::smoke::track_suggestion(
-                                    row,
-                                    &entry.template,
-                                    !recent,
-                                    recent.then_some(&caption),
-                                    cx,
-                                )
-                            })
-                            .id(("command-library-entry", index))
-                            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                                view.editing = None;
-                                if event.click_count() != 2
-                                    || view.selected.as_ref() != Some(&entry)
-                                {
-                                    view.choose(entry.clone(), window, cx);
-                                    return;
-                                }
-                                let Ok(command) = view.expanded_command(&entry, cx) else {
-                                    if let Some((_, input)) = view
-                                        .fields
-                                        .iter()
-                                        .find(|(_, input)| input.read(cx).value().is_empty())
-                                    {
-                                        input.focus_handle(cx).focus(window, cx);
-                                    }
-                                    return;
-                                };
-                                if view.terminal(window, cx).is_some_and(|terminal| {
-                                    terminal.read(cx).accepts_library_command()
-                                }) {
-                                    view.send_to_terminal(&command, true, window, cx);
-                                } else {
-                                    view.status = Some(
-                                        "Open a connected terminal to run this command.".into(),
-                                    );
-                                    cx.notify();
-                                }
-                            }))
-                    }))
-                    .map(|list| panel_layout::track(list, Part::CommandList, cx))
-                    .id("command-library-list")
-                    .overflow_y_scroll(),
-            )
+            .child(self.command_list(entries, target, empty_message, &names, cx))
             .when_some(movable, |panel, entry| {
                 panel.child(
                     ui::toolbar(cx).child("Move to").children(

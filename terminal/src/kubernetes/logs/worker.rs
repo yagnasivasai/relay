@@ -1,12 +1,11 @@
 //! Child process lifetime and bounded output for live log streams.
 
 use super::TAIL_BYTES;
-use anyhow::Context as _;
 use gpui_kit::SharedString;
 use std::{
     collections::VecDeque,
     io::{self, Read},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
@@ -56,25 +55,15 @@ pub(super) enum Update {
 }
 
 pub(super) fn follow(
-    mut command: Command,
+    command: Command,
     stop: &mpsc::Receiver<()>,
     send: &async_channel::Sender<Update>,
 ) -> anyhow::Result<()> {
-    let (mut reader, writer) = io::pipe()?;
-    command
-        .stdin(Stdio::null())
-        .stdout(writer.try_clone()?)
-        .stderr(writer);
-    let mut child = command.spawn().context("Could not start kubectl logs")?;
-    drop(command);
-    let job = match crate::forwards::Job::attach(&child) {
-        Ok(job) => job,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error).context("Could not manage kubectl logs");
-        }
-    };
+    let (mut child, mut reader, job) = crate::forwards::spawn_kubectl(
+        command,
+        "Could not start kubectl logs",
+        "Could not manage kubectl logs",
+    )?;
     let tail = Arc::new(Mutex::new(Tail::default()));
     let buffer = tail.clone();
     let read = thread::Builder::new()

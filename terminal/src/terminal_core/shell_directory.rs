@@ -1,10 +1,27 @@
 use alacritty_terminal::vte::Perform;
 
 #[derive(Default)]
-pub(super) struct DirectoryReport(pub Option<String>);
+pub(super) struct DirectoryReport(pub Option<String>, pub(super) bool);
 
 impl Perform for DirectoryReport {
     fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
+        if let [b"9", b"9", parts @ ..] = params
+            && self.1
+        {
+            let path = parts.join(&b';');
+            let path = path
+                .strip_prefix(b"\"")
+                .and_then(|path| path.strip_suffix(b"\""))
+                .unwrap_or(&path);
+            if !path.is_empty()
+                && path.len() <= 4096
+                && !path.iter().any(u8::is_ascii_control)
+                && let Ok(path) = std::str::from_utf8(path)
+            {
+                self.0 = Some(path.to_owned());
+            }
+            return;
+        }
         let [b"7", uri] = params else { return };
         let Some(uri) = uri.strip_prefix(b"file://") else {
             return;

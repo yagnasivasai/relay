@@ -84,19 +84,33 @@ fn main() -> Result<()> {
                 if view.history_size != 25_000 {
                     bail!("Unexpected history size: {}", view.history_size);
                 }
-                let found_in_scrollback = |query| {
-                    SearchPattern::new(query, Default::default())
-                        .ok()
-                        .and_then(|pattern| session.search_scrollback(&pattern, || false, true))
-                        .is_some_and(|results| results.current().is_some())
+                let search = |query, first_only| -> Result<_> {
+                    let pattern = SearchPattern::new(query, Default::default())?;
+                    session
+                        .search_scrollback(&pattern, || false, first_only)
+                        .context("Scrollback search cancelled")
                 };
-                if !found_in_scrollback("INFO RECORD") {
-                    bail!("Case-insensitive history search missed a known record");
+                let mut matches = search("INFO RECORD", false)?;
+                if matches.revision < view.content_revision {
+                    bail!("Search results predate the final marker");
+                }
+                let (latest, _) = matches
+                    .visible_match(view)
+                    .context("Missing latest record")?;
+                matches.step(true);
+                if !matches
+                    .visible_match(view)
+                    .is_some_and(|(row, _)| row < latest)
+                {
+                    bail!("Search failed to select an older visible record");
                 }
                 let mut scans = [0.0; 9];
                 for elapsed in &mut scans {
                     let started = Instant::now();
-                    if found_in_scrollback("missing scrollback benchmark pattern") {
+                    if search("missing scrollback benchmark pattern", true)?
+                        .current()
+                        .is_some()
+                    {
                         bail!("Unexpected history match");
                     }
                     *elapsed = started.elapsed().as_secs_f64() * 1000.0;

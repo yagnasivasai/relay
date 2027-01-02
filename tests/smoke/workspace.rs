@@ -1,6 +1,55 @@
 use super::*;
 use crate::panel_layout;
 
+pub(crate) fn click_at(
+    window: &mut Window,
+    cx: &mut App,
+    position: Point<Pixels>,
+    click_count: usize,
+) {
+    for event in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            click_count,
+            ..Default::default()
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            click_count,
+            ..Default::default()
+        }),
+    ] {
+        window.dispatch_event(event, cx);
+    }
+}
+
+pub(crate) fn key_down(window: &mut Window, cx: &mut App, keystroke: Keystroke) {
+    window.dispatch_event(
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        }),
+        cx,
+    );
+}
+
+pub(crate) fn track_control<P: Global>(
+    element: Div,
+    child: usize,
+    cx: &App,
+    record: impl Fn(&P, Option<Bounds<Pixels>>) + 'static,
+) -> Div {
+    if !cx.has_global::<P>() {
+        return element;
+    }
+    element.on_children_prepainted(move |bounds, _, cx| {
+        if let Some(probe) = cx.try_global::<P>() {
+            record(probe, bounds.get(child).copied());
+        }
+    })
+}
+
 #[cfg(windows)]
 #[path = "screen.rs"]
 mod screen;
@@ -2041,7 +2090,7 @@ fn workspace_smoke_test(
     workspace.toggle_tab_pin(second, cx);
     workspace.set_tab_title(first, "  Daily shell  ", cx);
     write_json(&path, &workspace.snapshot(cx))?;
-    workspace.restore(serde_json::from_slice(&std::fs::read(&path)?)?, window, cx)?;
+    anyhow::ensure!(workspace.restore_file(&path, window, cx)?);
     if workspace.active != 0 || shape(workspace, cx) != expected {
         return Err(
             std::io::Error::other("Tab selection or split geometry failed to restore").into(),
@@ -2102,11 +2151,7 @@ fn workspace_smoke_test(
     workspace.move_tab(kubernetes, 0, cx);
     anyhow::ensure!(workspace.active == 0);
     write_json(&path, &workspace.snapshot(cx))?;
-    workspace.restore(
-        read_json::<Option<SavedWorkspace>>(&path)?.unwrap(),
-        window,
-        cx,
-    )?;
+    anyhow::ensure!(workspace.restore_file(&path, window, cx)?);
     anyhow::ensure!(matches!(
         workspace.tabs[workspace.active],
         WorkspaceTab::Kubernetes(_)

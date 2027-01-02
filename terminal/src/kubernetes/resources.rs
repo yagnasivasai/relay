@@ -151,7 +151,7 @@ impl Workspace {
                 .map(|input| input.focus_handle(cx))
         };
         if let Some(focus) = focus {
-            window.on_next_frame(move |window, cx| focus.focus(window, cx));
+            ui::focus_next_frame(window, focus);
         }
         cx.notify();
     }

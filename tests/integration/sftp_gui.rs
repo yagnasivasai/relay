@@ -6,7 +6,7 @@ use gpui_kit::{AppContext, WindowOptions};
 
 use russh::{
     Channel, ChannelId, Pty,
-    keys::{Algorithm, HashAlg, PrivateKey, PublicKey},
+    keys::PublicKey,
     server::{self, Auth, VerifiedPublicKey},
 };
 use russh_sftp::{
@@ -741,11 +741,8 @@ impl LoopbackSftp {
         let listener =
             runtime.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })?;
         let port = listener.local_addr()?.port();
-        let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
-        let pin = host.public_key().fingerprint(HashAlg::Sha256).to_string();
-        let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
         let key = directory.join("key");
-        std::fs::write(&key, identity.to_openssh(Default::default())?.as_bytes())?;
+        let (host, identity, pin) = crate::terminal_core::ssh::loopback_keys(&key)?;
         let received = Received::default();
         let server_received = received.clone();
         runtime.spawn(async move {

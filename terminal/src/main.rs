@@ -109,7 +109,9 @@ use kubernetes_dashboard::{
     KubernetesSidebarDrag, KubernetesView, MIN_KUBERNETES_COLUMN_WIDTH,
 };
 use launcher::quick_shells;
-use panes::{SavedWorkspace, WorkspaceTab, legacy_workspace, terminal_target};
+#[cfg(test)]
+use panes::{SavedWorkspace, legacy_workspace};
+use panes::{WorkspaceTab, terminal_target};
 use preferences::{preference_path, read_json, write_json};
 use workspace::Workspace;
 

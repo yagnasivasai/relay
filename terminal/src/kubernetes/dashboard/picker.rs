@@ -48,10 +48,7 @@ impl Workspace {
                     width,
                     start_x: Cell::new(px(0.)),
                 },
-                |drag, _, window, cx| {
-                    drag.start_x.set(window.mouse_position().x);
-                    cx.new(|_| drag.clone())
-                },
+                |drag, _, window, cx| ui::start_horizontal_drag(drag, &drag.start_x, window, cx),
             );
         let toolbar = self.kubernetes_toolbar(running, can_run, cx);
         div()

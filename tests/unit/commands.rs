@@ -94,6 +94,19 @@ fn highlights_log_tokens_without_rewriting_text_or_custom_colors() {
     );
 }
 
+fn prompt_cells(text: &str, padding: usize) -> Vec<DisplayCell> {
+    text.chars()
+        .chain(std::iter::repeat_n(' ', padding))
+        .map(|character| DisplayCell {
+            character,
+            foreground: 0,
+            background: 0,
+            flags: CellFlags::empty(),
+            combining: ['\0'; 4],
+        })
+        .collect()
+}
+
 #[test]
 fn inline_prefix_requires_prompt_and_empty_tail() {
     for (line, expected) in [
@@ -104,17 +117,7 @@ fn inline_prefix_requires_prompt_and_empty_tail() {
         ("Password: kub", None),
         ("$ ", None),
     ] {
-        let cells: Vec<_> = line
-            .chars()
-            .chain([' ', ' '])
-            .map(|character| DisplayCell {
-                character,
-                foreground: 0,
-                background: 0,
-                flags: CellFlags::empty(),
-                combining: ['\0'; 4],
-            })
-            .collect();
+        let cells = prompt_cells(line, 2);
         assert_eq!(
             super::prompt_prefix(&cells, line.len()).as_deref(),
             expected
@@ -174,17 +177,7 @@ fn learning_only_starts_at_empty_shell_prompts() {
         ("login: ", false),
         ("$ echo ", false),
     ] {
-        let cells = text
-            .chars()
-            .chain([' '; 4])
-            .map(|character| DisplayCell {
-                character,
-                foreground: 0,
-                background: 0,
-                flags: CellFlags::empty(),
-                combining: ['\0'; 4],
-            })
-            .collect::<Vec<_>>();
+        let cells = prompt_cells(text, 4);
         assert_eq!(super::at_prompt(&cells, text.len()), expected);
     }
 }

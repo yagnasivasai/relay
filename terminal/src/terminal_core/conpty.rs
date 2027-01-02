@@ -1,4 +1,4 @@
-use super::{Session, Size, input, native_error, output, process_wait};
+use super::{InitialScrollback, Session, Size, input, native_error, output, process_wait};
 use bytes::Bytes;
 use portable_pty::{CommandBuilder, win::conpty::ConPtySystem};
 use std::{
@@ -25,16 +25,16 @@ use windows_sys::Win32::{
 pub(super) fn open(
     command: CommandBuilder,
     size: Size,
-    history: u32,
+    scrollback: InitialScrollback<'_>,
     transcript: Option<File>,
 ) -> anyhow::Result<Session> {
     let runtime = runtime()?;
     let (reader, output_handle) = output_pipe(runtime)?;
     let pair = ConPtySystem::default().openpty_with_output(size.pty(), output_handle)?;
 
-    let (mut session, input_queue) = Session::new(size, history);
+    let (mut session, input_queue) = Session::new(size, scrollback);
     let (pending, incoming) = async_channel::bounded(8);
-    let output = output::Output::new(&session, transcript, false);
+    let output = output::Output::new(&session, transcript, output::DirectoryTracking::Local);
     runtime.spawn(output::run_async(output, incoming));
     runtime.spawn(read_output(reader, pending));
 

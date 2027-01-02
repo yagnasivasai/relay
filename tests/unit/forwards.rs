@@ -248,7 +248,6 @@ impl russh::server::Handler for DesktopSshFixture {
 #[test]
 #[ignore = "requires the built Windows release and an interactive desktop"]
 fn windows_forward_manager_buttons() -> anyhow::Result<()> {
-    use russh::keys::{Algorithm, HashAlg, PrivateKey};
     use std::{path::Path, process::Command, sync::Arc};
     let app = Path::new(env!("CARGO_MANIFEST_DIR"));
     let exe = match std::env::var_os("RELAY_FORWARD_SMOKE_EXE") {
@@ -267,11 +266,8 @@ fn windows_forward_manager_buttons() -> anyhow::Result<()> {
             .success(),
         "Could not compile kubectl fixture"
     );
-    let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
-    let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
     let key = fixture.path().join("identity");
-    std::fs::write(&key, identity.to_openssh(Default::default())?.as_bytes())?;
-    let pin = host.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let (host, identity, pin) = crate::terminal_core::ssh::loopback_keys(&key)?;
     let runtime = tokio::runtime::Runtime::new()?;
     let listener =
         runtime.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })?;

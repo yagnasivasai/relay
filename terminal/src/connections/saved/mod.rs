@@ -25,6 +25,7 @@ pub struct SavedLogins {
     folder_by_login: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     hidden_empty_folders: BTreeSet<String>,
+    // Desktop smoke checks run in the release binary with a disposable login store.
     #[serde(skip)]
     path_override: Option<PathBuf>,
 }

@@ -9,8 +9,8 @@ pub(crate) use tokens::{Density, density, space};
 pub(crate) use typography::RelayStyle;
 
 use gpui_kit::{
-    Anchor, Animation, AnimationExt, AnyElement, App, Context, ElementId, Entity, IntoElement,
-    Keystroke, Pixels, Styled, Window,
+    Anchor, Animation, AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity,
+    FocusHandle, IntoElement, Keystroke, Pixels, Styled, Window,
     component::{
         WindowExt,
         input::{InputEvent, InputState},
@@ -18,6 +18,29 @@ use gpui_kit::{
     },
     px,
 };
+
+pub(crate) fn file_prompt(prompt: &'static str, multiple: bool) -> gpui_kit::PathPromptOptions {
+    gpui_kit::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple,
+        prompt: Some(prompt.into()),
+    }
+}
+
+pub(crate) fn start_horizontal_drag<T: Clone + 'static>(
+    drag: &T,
+    start_x: &std::cell::Cell<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Entity<T> {
+    start_x.set(window.mouse_position().x);
+    cx.new(|_| drag.clone())
+}
+
+pub(crate) fn focus_next_frame(window: &mut Window, focus: FocusHandle) {
+    window.on_next_frame(move |window, cx| focus.focus(window, cx));
+}
 
 pub(crate) fn toast(window: &mut Window, cx: &mut App, kind: NotificationType, message: &str) {
     window.push_notification(

@@ -22,6 +22,13 @@ pub(crate) enum SwitcherAction {
     SaveWorkspace,
 }
 
+struct ActionMetadata {
+    key: &'static str,
+    title: &'static str,
+    keywords: &'static str,
+    icon: IconName,
+}
+
 impl SwitcherAction {
     pub(crate) const ALL: [Self; 6] = [
         Self::CommandLibrary,
@@ -32,15 +39,49 @@ impl SwitcherAction {
         Self::Open(WorkspaceTool::Tunnels),
     ];
 
-    pub(crate) fn key(self) -> &'static str {
+    fn metadata(self) -> ActionMetadata {
         match self {
-            Self::CommandLibrary => "commands",
-            Self::Open(WorkspaceTool::Kubernetes) => "kubernetes",
-            Self::Open(WorkspaceTool::KubernetesForwards) => "kubernetes-forwards",
-            Self::Open(WorkspaceTool::Broadcast) => "ssh-broadcast",
-            Self::Open(WorkspaceTool::Tunnels) => "ssh-tunnels",
-            Self::SaveWorkspace => "save",
+            Self::CommandLibrary => ActionMetadata {
+                key: "commands",
+                title: "Open command library",
+                keywords: "snippets history",
+                icon: IconName::BookOpen,
+            },
+            Self::Open(WorkspaceTool::Kubernetes) => ActionMetadata {
+                key: "kubernetes",
+                title: "Open Kubernetes dashboard",
+                keywords: "kubectl clusters",
+                icon: IconName::LayoutDashboard,
+            },
+            Self::Open(WorkspaceTool::KubernetesForwards) => ActionMetadata {
+                key: "kubernetes-forwards",
+                title: "Open Kubernetes port forwarding",
+                keywords: "kubectl service pod forwards",
+                icon: IconName::LayoutDashboard,
+            },
+            Self::Open(WorkspaceTool::Broadcast) => ActionMetadata {
+                key: "ssh-broadcast",
+                title: "Open SSH broadcast",
+                keywords: "broadcasting send command",
+                icon: IconName::HardDrive,
+            },
+            Self::Open(WorkspaceTool::Tunnels) => ActionMetadata {
+                key: "ssh-tunnels",
+                title: "Open SSH tunnels",
+                keywords: "tunneling port forwarding local remote socks",
+                icon: IconName::HardDrive,
+            },
+            Self::SaveWorkspace => ActionMetadata {
+                key: "save",
+                title: "Save workspace",
+                keywords: "layout",
+                icon: IconName::HardDrive,
+            },
         }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        self.metadata().key
     }
 
     fn available(self, workspace: &Workspace) -> bool {
@@ -53,37 +94,19 @@ impl SwitcherAction {
     }
 
     pub(crate) fn title(self) -> &'static str {
-        match self {
-            Self::CommandLibrary => "Open command library",
-            Self::Open(WorkspaceTool::Kubernetes) => "Open Kubernetes dashboard",
-            Self::Open(WorkspaceTool::KubernetesForwards) => "Open Kubernetes port forwarding",
-            Self::Open(WorkspaceTool::Broadcast) => "Open SSH broadcast",
-            Self::Open(WorkspaceTool::Tunnels) => "Open SSH tunnels",
-            Self::SaveWorkspace => "Save workspace",
-        }
+        self.metadata().title
     }
 
     fn entry(self) -> Entry {
-        let (keywords, icon) = match self {
-            Self::CommandLibrary => ("snippets history", IconName::BookOpen),
-            Self::Open(WorkspaceTool::Kubernetes) => {
-                ("kubectl clusters", IconName::LayoutDashboard)
-            }
-            Self::Open(WorkspaceTool::KubernetesForwards) => {
-                ("kubectl service pod forwards", IconName::LayoutDashboard)
-            }
-            Self::Open(WorkspaceTool::Broadcast) => {
-                ("broadcasting send command", IconName::HardDrive)
-            }
-            Self::Open(WorkspaceTool::Tunnels) => (
-                "tunneling port forwarding local remote socks",
-                IconName::HardDrive,
-            ),
-            Self::SaveWorkspace => ("layout", IconName::HardDrive),
-        };
+        let ActionMetadata {
+            title,
+            keywords,
+            icon,
+            ..
+        } = self.metadata();
         Entry::new(
             Destination::Action(self),
-            self.title(),
+            title,
             "Action",
             keywords,
             Icon::new(icon),

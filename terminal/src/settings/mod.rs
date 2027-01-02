@@ -7,6 +7,7 @@ mod updates;
 #[cfg(windows)]
 pub(crate) mod explorer;
 pub(crate) mod preferences;
+pub(crate) mod scrollback;
 pub(crate) mod storage;
 pub(crate) mod tab;
 pub(crate) mod tab_motion;

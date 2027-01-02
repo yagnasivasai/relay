@@ -12,13 +12,8 @@ struct Probe {
 impl Global for Probe {}
 
 pub(super) fn track_menu(element: Div, terminal: EntityId, cx: &App) -> Div {
-    if !cx.has_global::<Probe>() {
-        return element;
-    }
-    element.on_children_prepainted(move |bounds, _, cx| {
-        if let Some(probe) = cx.try_global::<Probe>()
-            && let Some(button) = bounds.first()
-        {
+    workspace_smoke::track_control(element, 0, cx, move |probe: &Probe, button| {
+        if let Some(button) = button {
             probe.menus.borrow_mut().insert(terminal, button.center());
         }
     })
@@ -59,39 +54,61 @@ async fn click_menu(
             .get(&terminal.entity_id())
             .copied()
             .context("Missing pane actions button")?;
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
+        workspace_smoke::click_at(window, cx, position, 1);
         Ok(())
     })?
 }
 
-fn expect_focus(
+#[derive(Debug, Clone, Copy)]
+enum FocusStep {
+    LeftTerminal,
+    RightMenu,
+    RightFind,
+}
+
+// Opening a menu and focusing Find can invalidate different panes on different frames.
+// Compare the rendered markers with the intended focus target in the same UI update.
+async fn wait_for_focus(
+    step: FocusStep,
+    workspace: &Entity<Workspace>,
     left: &Entity<TerminalView>,
     right: &Entity<TerminalView>,
-    right_focused: bool,
-    cx: &App,
+    cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
-    let marks = cx.global::<Probe>().focus.borrow();
-    anyhow::ensure!(
-        marks.get(&left.entity_id()) == Some(&!right_focused)
-            && marks.get(&right.entity_id()) == Some(&right_focused),
-        "The focus marker did not follow the target pane"
-    );
-    Ok(())
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let expected = match step {
+        FocusStep::LeftTerminal => (Some(true), Some(false)),
+        FocusStep::RightMenu | FocusStep::RightFind => (Some(false), Some(true)),
+    };
+    loop {
+        workspace_smoke::painted(cx).await?;
+        let (markers, ready) = cx.update(|window, cx| {
+            let marks = cx.global::<Probe>().focus.borrow();
+            let markers = (
+                marks.get(&left.entity_id()).copied(),
+                marks.get(&right.entity_id()).copied(),
+            );
+            let pane = right.read(cx);
+            let ready = match step {
+                FocusStep::LeftTerminal => left.focus_handle(cx).is_focused(window),
+                FocusStep::RightMenu => pane.pane_menu_open,
+                FocusStep::RightFind => {
+                    pane.search_open
+                        && pane.search.focus_handle(cx).is_focused(window)
+                        && active_pane(workspace.read(cx), window, cx)?.entity_id()
+                            == right.entity_id()
+                }
+            };
+            Ok::<_, anyhow::Error>((markers, ready))
+        })??;
+        if ready && markers == expected {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "Pane focus timed out at {step:?}: target ready={ready}, left/right markers={markers:?}, expected={expected:?}"
+        );
+    }
 }
 
 pub(crate) async fn verify(
@@ -107,32 +124,21 @@ pub(crate) async fn verify(
             view.open_default_profile(Some(crate::Placement::Right), window, cx)
         });
         let right = active_pane(workspace.read(cx), window, cx)?;
-        left.focus_handle(cx).focus(window, cx);
+        anyhow::ensure!(
+            left.entity_id() != right.entity_id(),
+            "Split did not create a distinct right pane"
+        );
         Ok::<_, anyhow::Error>((left, right))
     })??;
+    // Let the dock mount the new pane before moving focus back to the left.
     workspace_smoke::painted(cx).await?;
-    cx.update(|_, cx| expect_focus(&left, &right, false, cx))??;
+    cx.update(|window, cx| left.focus_handle(cx).focus(window, cx))?;
+    wait_for_focus(FocusStep::LeftTerminal, workspace, &left, &right, cx).await?;
 
     click_menu(&right, cx).await?;
-    workspace_smoke::painted(cx).await?;
-    cx.update(|_, cx| {
-        anyhow::ensure!(
-            right.read(cx).pane_menu_open,
-            "Pane actions menu could not open"
-        );
-        expect_focus(&left, &right, true, cx)
-    })??;
+    wait_for_focus(FocusStep::RightMenu, workspace, &left, &right, cx).await?;
     press(cx, &["down", "enter"]).await?;
-    workspace_smoke::painted(cx).await?;
-    cx.update(|window, cx| {
-        anyhow::ensure!(
-            right.read(cx).search_open
-                && right.read(cx).search.focus_handle(cx).is_focused(window)
-                && active_pane(workspace.read(cx), window, cx)?.entity_id() == right.entity_id(),
-            "Find did not target the pane that opened the menu"
-        );
-        expect_focus(&left, &right, true, cx)
-    })??;
+    wait_for_focus(FocusStep::RightFind, workspace, &left, &right, cx).await?;
     press(cx, &["escape"]).await?;
 
     click_menu(&right, cx).await?;

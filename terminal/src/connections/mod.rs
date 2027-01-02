@@ -159,12 +159,10 @@ impl Workspace {
     pub(crate) fn import_openssh_config(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.clear_import_notice();
         let generation = self.import_generation;
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose a trusted OpenSSH config file".into()),
-        });
+        let selection = cx.prompt_for_paths(ui::file_prompt(
+            "Choose a trusted OpenSSH config file",
+            false,
+        ));
         let executor = cx.background_executor().clone();
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {

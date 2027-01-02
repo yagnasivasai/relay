@@ -14,6 +14,13 @@ pub(super) const CHUNK_BYTES: usize = 8192;
 const BATCH_BYTES: usize = 64 * 1024;
 const BATCH_PACKETS: usize = 32;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectoryTracking {
+    Disabled,
+    Remote,
+    Local,
+}
+
 pub(super) struct Output {
     state: Arc<Mutex<State>>,
     updates: async_channel::Sender<()>,
@@ -24,13 +31,17 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub(super) fn new(session: &Session, transcript: Option<File>, track_directory: bool) -> Self {
+    pub(super) fn new(
+        session: &Session,
+        transcript: Option<File>,
+        tracking: DirectoryTracking,
+    ) -> Self {
         Self {
             state: session.state.clone(),
             updates: session.updates.clone(),
             parser: Processor::new(),
-            directory_parser: track_directory.then(Parser::new),
-            directory: DirectoryReport::default(),
+            directory_parser: (tracking != DirectoryTracking::Disabled).then(Parser::new),
+            directory: DirectoryReport(None, tracking == DirectoryTracking::Local),
             transcript: transcript.map(Transcript::new),
         }
     }

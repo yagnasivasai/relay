@@ -75,12 +75,8 @@ pub(crate) async fn check_forward_layout(
 }
 
 pub(super) fn track_button(element: Div, kind: ButtonKind, cx: &App) -> Div {
-    if !cx.has_global::<Probe>() {
-        return element;
-    }
-    element.on_children_prepainted(move |bounds, _, cx| {
-        let probe = cx.global::<Probe>();
-        if let Some(bounds) = bounds.first() {
+    crate::workspace_smoke::track_control(element, 0, cx, move |probe: &Probe, bounds| {
+        if let Some(bounds) = bounds {
             match kind {
                 ButtonKind::Mode => probe.mode.set(Some(bounds.center())),
                 ButtonKind::Start => probe.start.set(Some(bounds.center())),
@@ -258,7 +254,14 @@ async fn check_forward(
     );
     cx.background_executor()
         .spawn(async move {
-            let mut wire = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+            let address = (Ipv4Addr::LOCALHOST, port);
+            // kubectl must keep accepting traffic while a previous connection is idle.
+            let _idle_probe = kubernetes
+                .then(|| TcpStream::connect(address))
+                .transpose()
+                .context("Connecting the idle Kubernetes probe")?;
+            let mut wire =
+                TcpStream::connect(address).context("Connecting to the active forward")?;
             wire.set_read_timeout(Some(Duration::from_secs(3)))?;
             wire.set_write_timeout(Some(Duration::from_secs(3)))?;
             if mode == Some(TunnelMode::Dynamic) {
@@ -277,7 +280,8 @@ async fn check_forward(
                     "SOCKS5 CONNECT failed"
                 );
             }
-            wire.write_all(b"ping")?;
+            wire.write_all(b"ping")
+                .context("Sending the forwarding fixture ping")?;
             let mut data = [0; 4];
             if let Some(endpoint) = remote {
                 endpoint.set_nonblocking(true)?;
@@ -303,7 +307,8 @@ async fn check_forward(
                 anyhow::ensure!(&data == b"ping", "Remote forwarding dropped the request");
                 local.write_all(&data)?;
             }
-            wire.read_exact(&mut data)?;
+            wire.read_exact(&mut data)
+                .context("Waiting for the forwarding fixture echo")?;
             anyhow::ensure!(&data == b"ping", "Fixture response was not forwarded");
             Ok::<_, anyhow::Error>(())
         })
@@ -334,24 +339,14 @@ fn click(cx: &mut AsyncWindowContext, kind: ButtonKind) -> anyhow::Result<()> {
                 .map(|(_, position)| position),
         }
         .context("Forward button not painted")?;
-        for event in [
+        window.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent {
                 position,
                 ..Default::default()
             }),
-            PlatformInput::MouseDown(MouseDownEvent {
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-        ] {
-            window.dispatch_event(event, cx);
-        }
+            cx,
+        );
+        crate::workspace_smoke::click_at(window, cx, position, 1);
         Ok::<_, anyhow::Error>(())
     })?
 }

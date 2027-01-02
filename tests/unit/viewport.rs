@@ -7,9 +7,13 @@ fn async_output_drains_queued_batches_in_order() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (session, _input) = Session::new(Size::checked(80, 24)?, 5000);
+    let (session, _input) = Session::new(Size::checked(80, 24)?, 5000.into());
     let transcript = tempfile::NamedTempFile::new()?;
-    let parser = output::Output::new(&session, Some(transcript.reopen()?), true);
+    let parser = output::Output::new(
+        &session,
+        Some(transcript.reopen()?),
+        output::DirectoryTracking::Remote,
+    );
     let (send, inbound) = async_channel::bounded(128);
     let mut expected = String::new();
     // Prequeue more than one worker batch, including split VT sequences
@@ -65,7 +69,7 @@ fn async_session_input_preserves_backpressure_and_terminal_replies() -> Result<(
     let (mut session, input, output) = Session::start_async(
         &runtime,
         Size::checked(80, 24)?,
-        100,
+        100.into(),
         None,
         Box::new(|_| Ok(())),
         Box::new(move || {
@@ -118,7 +122,7 @@ fn session_from_output(output: &str, history: u32) -> Session {
 fn session_from_output_sized(output: &str, history: u32, size: Size) -> Session {
     let session = Session::start(
         size,
-        history,
+        history.into(),
         TransportIo {
             reader: Box::new(std::io::Cursor::new(output.as_bytes().to_vec())),
             writer: Box::new(std::io::sink()),
@@ -137,7 +141,7 @@ fn session_from_output_sized(output: &str, history: u32, size: Size) -> Session 
 
 #[test]
 fn synchronized_updates_render_atomically_and_flush_on_session_close() {
-    let (session, _input) = Session::new(Size::checked(16, 2).unwrap(), 0);
+    let (session, _input) = Session::new(Size::checked(16, 2).unwrap(), 0.into());
     let mut parser = Processor::<StdSyncHandler>::new();
     {
         let mut state = session.state.lock().unwrap();
@@ -604,4 +608,72 @@ fn pasted_commands_copy_individually_without_stripping_shell_variables() {
         session.command_result(1, None, true).as_deref(),
         Some("echo $HOME\na\n/home/test")
     );
+}
+
+#[test]
+fn archived_scrollback_is_text_above_the_fresh_grid() -> Result<()> {
+    let size = Size::checked(24, 3)?;
+    let (previous, _) = Session::new(size, 100.into());
+    let mut output = output::Output::new(&previous, None, output::DirectoryTracking::Disabled);
+    output.advance(
+        "old wide 界\r\n\x1b[8mhidden content\x1b[28m\r\nlast result".as_bytes(),
+        #[cfg(feature = "terminal-diagnostics")]
+        Duration::ZERO,
+    );
+    let archive = previous.saved_scrollback(10_000).unwrap();
+    assert!(archive.contains("old wide 界"));
+    assert!(archive.contains("last result"));
+    assert!(!archive.contains("hidden content"));
+    assert_eq!(
+        previous.saved_scrollback(12).as_deref(),
+        Some("last result\n")
+    );
+
+    // A modified workspace must not be able to replay control sequences into the new shell.
+    let text = archive + "\x1b[?1049h\n";
+    let (restored, input) = Session::new(
+        size,
+        InitialScrollback {
+            limit: 100,
+            text: Some(&text),
+        },
+    );
+    let mut visible = Vec::new();
+    let view = restored.snapshot(None, &mut visible)?;
+    assert!(!view.mode.contains(TermMode::ALT_SCREEN));
+    assert!(view.history_size >= 3);
+    assert!(visible.iter().all(|cell| cell.character == ' '));
+    assert!(input.is_empty());
+    assert!(
+        restored
+            .find_latest("old wide 界")
+            .is_some_and(|row| row > 0)
+    );
+    assert!(
+        restored
+            .find_latest("last result")
+            .is_some_and(|row| row > 0)
+    );
+
+    let mut output = output::Output::new(&restored, None, output::DirectoryTracking::Disabled);
+    output.advance(
+        b"new shell prompt",
+        #[cfg(feature = "terminal-diagnostics")]
+        Duration::ZERO,
+    );
+    assert_eq!(restored.find_latest("new shell prompt"), Some(0));
+    assert!(
+        restored
+            .find_latest("last result")
+            .is_some_and(|row| row > 0)
+    );
+    let (disabled, _) = Session::new(
+        size,
+        InitialScrollback {
+            limit: 0,
+            text: Some(&text),
+        },
+    );
+    assert_eq!(disabled.history_size(), 0);
+    Ok(())
 }

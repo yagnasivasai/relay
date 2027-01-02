@@ -1,5 +1,36 @@
 use super::*;
 
+pub(crate) fn loopback_keys(path: &Path) -> Result<(PrivateKey, PrivateKey, String)> {
+    let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
+    let pin = host.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
+    std::fs::write(path, identity.to_openssh(Default::default())?.as_bytes())?;
+    Ok((host, identity, pin))
+}
+
+#[test]
+fn ssh_starting_directory_is_encoded_as_literal_data() {
+    let path = "/a'b;$(echo injected)/界";
+    let command = shell_directory_command(path).unwrap();
+    let (_, encoded) = command.rsplit_once(" relay '").unwrap();
+    let encoded = encoded.strip_suffix('\'').unwrap();
+    let decoded: Vec<_> = encoded
+        .split("\\0")
+        .skip(1)
+        .map(|octal| u8::from_str_radix(octal, 8).unwrap())
+        .collect();
+    assert_eq!(decoded, path.as_bytes());
+    assert!(!command.contains("injected"));
+    for invalid in [
+        "home/fixture",
+        "/C:/local",
+        "/home/\nfixture",
+        "/home/\0fixture",
+    ] {
+        assert!(shell_directory_command(invalid).is_none());
+    }
+}
+
 #[test]
 fn ssh_pool_reuses_live_slots_and_bounds_expired_entries() {
     let mut pool = ConnectionPool::default();
@@ -316,6 +347,18 @@ impl server::Handler for Fixture {
         command: &[u8],
         session: &mut server::Session,
     ) -> Result<()> {
+        if command
+            == shell_directory_command("/files/with spaces")
+                .unwrap()
+                .as_bytes()
+        {
+            session.channel_success(channel)?;
+            session.data(
+                channel,
+                b"\x1b]7;file://fixture/files/with%20spaces\x07".to_vec(),
+            )?;
+            return Ok(());
+        }
         if command == b"printf relay-broadcast-fixture" {
             session.channel_success(channel)?;
             session.data(channel, b"hello world".to_vec())?;
@@ -722,18 +765,9 @@ impl SftpHandler for FileServer {
 
 #[test]
 fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
-    let identity = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
-    let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
-    let fingerprint = host_key
-        .public_key()
-        .fingerprint(HashAlg::Sha256)
-        .to_string();
     let directory = tempfile::tempdir()?;
     let identity_path = directory.path().join("identity");
-    std::fs::write(
-        &identity_path,
-        identity.to_openssh(Default::default())?.as_bytes(),
-    )?;
+    let (host_key, identity, fingerprint) = loopback_keys(&identity_path)?;
     let files = Arc::new(Mutex::new(HashMap::from([(
         "/files/demo.txt".into(),
         b"fixture".to_vec(),
@@ -1207,6 +1241,44 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    let remote_directory = terminal.shell_directory().unwrap();
+    let size = Size::checked(80, 24)?;
+    let (restored, _) = connection.open_shell_at(
+        size,
+        InitialScrollback {
+            limit: 200,
+            text: Some("Previous SSH output\n"),
+        },
+        None,
+        false,
+        Some(&remote_directory),
+    )?;
+    assert!(
+        restored
+            .find_latest("Previous SSH output")
+            .is_some_and(|row| row > 0)
+    );
+    let report_deadline = Instant::now() + Duration::from_secs(3);
+    while restored.try_shell_directory(None).as_deref() != Some(remote_directory.as_str()) {
+        ensure!(
+            Instant::now() < report_deadline,
+            "Restored SSH shell did not start in its saved directory"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // The fixture denies exec for this path. Relay must still open an interactive shell.
+    let (fallback, _) =
+        connection.open_shell_at(size, 200.into(), None, false, Some("/refused"))?;
+    assert!(fallback.input("\x1b]7;file://fixture/home/fixture\x07".into())?);
+    let report_deadline = Instant::now() + Duration::from_secs(3);
+    while fallback.try_shell_directory(None).as_deref() != Some("/home/fixture") {
+        ensure!(
+            Instant::now() < report_deadline,
+            "SSH shell did not open after exec was refused"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     let health = connection.linux_health()?;
     assert_eq!(health.uptime_seconds, 3602);
     assert_eq!(health.memory_used_percent, Some(75));
@@ -1451,6 +1523,49 @@ fn loopback_ssh_shell_forwards_and_sftp() -> Result<()> {
         thread::sleep(Duration::from_millis(5));
     }
     server.abort();
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn forwarding_checks_permissions_and_cancellation_before_capacity() -> Result<()> {
+    let (cancel, cancellation) = watch::channel(false);
+    let handler = Handler {
+        session_forwarding: SessionForwarding::new(&loopback_options(
+            22,
+            String::new(),
+            PathBuf::new(),
+        ))?,
+        trust: HostTrust::Pin(String::new()),
+        host_prompts: None,
+        remote: forwarding::RemoteRoutes::default(),
+        cancellation,
+        capacity: Arc::new(Semaphore::new(1)),
+    };
+    let denied = || {
+        assert!(matches!(
+            handler.forwarding_permit(true),
+            Err(ChannelOpenFailure::AdministrativelyProhibited)
+        ))
+    };
+    denied();
+    handler
+        .session_forwarding
+        .requested
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(matches!(
+        handler.forwarding_permit(false),
+        Err(ChannelOpenFailure::AdministrativelyProhibited)
+    ));
+    let permit = handler.forwarding_permit(true).unwrap();
+    assert!(matches!(
+        handler.forwarding_permit(true),
+        Err(ChannelOpenFailure::ResourceShortage)
+    ));
+    cancel.send(true)?;
+    denied();
+    drop(permit);
+    assert_eq!(handler.capacity.available_permits(), 1);
     Ok(())
 }
 

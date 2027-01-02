@@ -129,20 +129,7 @@ async fn click_library_row(count: usize, cx: &mut AsyncWindowContext) -> anyhow:
             .point
             .get()
             .ok_or_else(|| anyhow::anyhow!("Missing command library row"))?;
-        for event in [
-            PlatformInput::MouseDown(MouseDownEvent {
-                position,
-                click_count: count,
-                ..Default::default()
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                position,
-                click_count: count,
-                ..Default::default()
-            }),
-        ] {
-            window.dispatch_event(event, cx);
-        }
+        crate::workspace_smoke::click_at(window, cx, position, count);
         Ok::<_, anyhow::Error>(())
     })??;
     crate::workspace_smoke::painted(cx).await
@@ -804,6 +791,43 @@ impl TerminalView {
     }
 
     #[cfg(all(test, windows))]
+    pub(crate) async fn verify_restart_scrollback(
+        terminal: &Entity<Self>,
+        restored: bool,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<()> {
+        const MARKER: &str = "relay previous pane output";
+        if restored {
+            return wait_for_terminal(
+                terminal,
+                cx,
+                "Previous output was missing from scrollback",
+                |view| {
+                    view.session
+                        .as_ref()
+                        .and_then(|session| session.find_latest(MARKER))
+                        .is_some_and(|row| row > 0)
+                },
+            )
+            .await;
+        }
+        wait_for_terminal(terminal, cx, "Fixture shell did not start", |view| {
+            at_end(view, ">")
+        })
+        .await?;
+        cx.update(|_, cx| {
+            terminal.update(cx, |view, cx| view.send(format!("echo {MARKER}\r"), cx))
+        })?;
+        wait_for_terminal(
+            terminal,
+            cx,
+            "Fixture shell did not print old output",
+            |view| output_lines(view, MARKER) == 1,
+        )
+        .await
+    }
+
+    #[cfg(all(test, windows))]
     pub(crate) async fn verify_ssh_lifecycle(
         terminal: &Entity<Self>,
         cx: &mut AsyncWindowContext,
@@ -1137,20 +1161,7 @@ impl TerminalView {
                 .docker
                 .get()
                 .ok_or_else(|| anyhow::anyhow!("Docker tab not painted"))?;
-            for event in [
-                PlatformInput::MouseDown(MouseDownEvent {
-                    position,
-                    click_count: 1,
-                    ..Default::default()
-                }),
-                PlatformInput::MouseUp(MouseUpEvent {
-                    position,
-                    click_count: 1,
-                    ..Default::default()
-                }),
-            ] {
-                window.dispatch_event(event, cx);
-            }
+            crate::workspace_smoke::click_at(window, cx, position, 1);
             Ok::<_, anyhow::Error>(())
         })??;
         crate::workspace_smoke::painted(cx).await?;
@@ -1165,14 +1176,7 @@ impl TerminalView {
                     .docker_selected(),
                 "Docker tab click failed"
             );
-            window.dispatch_event(
-                PlatformInput::KeyDown(KeyDownEvent {
-                    keystroke: Keystroke::parse("escape").unwrap(),
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            );
+            crate::workspace_smoke::key_down(window, cx, Keystroke::parse("escape").unwrap());
             Ok::<_, anyhow::Error>(())
         })??;
         crate::workspace_smoke::painted(cx).await?;
@@ -1303,14 +1307,7 @@ fn type_letters(
             if key != "enter" {
                 keystroke.key_char = Some(key.to_owned());
             }
-            window.dispatch_event(
-                PlatformInput::KeyDown(KeyDownEvent {
-                    keystroke,
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            );
+            crate::workspace_smoke::key_down(window, cx, keystroke);
         }
     })
 }

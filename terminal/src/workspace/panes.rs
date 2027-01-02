@@ -153,7 +153,7 @@ fn panel_contains_focus(
 pub(crate) fn legacy_workspace(mut dock: DockAreaState, default: &str) -> SavedWorkspace {
     pub(crate) fn profile(state: &PanelState) -> Option<&str> {
         match &state.info {
-            PanelInfo::Panel(value) => value.as_str(),
+            PanelInfo::Panel(value) => terminal_view::local_directory::panel_profile(value),
             _ => state.children.iter().find_map(profile),
         }
     }
@@ -244,6 +244,14 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn snapshot_for_restart(&self, cx: &mut App) -> SavedWorkspace {
+        // Bound the automatic workspace's output even when many panes are open.
+        cx.set_global(terminal_view::ScrollbackCapture(Cell::new(4 * 1024 * 1024)));
+        let snapshot = self.snapshot(cx);
+        cx.remove_global::<terminal_view::ScrollbackCapture>();
+        snapshot
+    }
+
     pub(crate) fn snapshot(&self, cx: &App) -> SavedWorkspace {
         let mut tabs = Vec::with_capacity(self.tabs.len());
         let mut before_active = 0;
@@ -272,6 +280,29 @@ impl Workspace {
             active: before_active.min(tabs.len().saturating_sub(1)),
             tabs,
         }
+    }
+
+    pub(crate) fn restore_file(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Result<bool> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let saved = serde_json::from_slice::<SavedWorkspace>(&bytes).or_else(|_| {
+            serde_json::from_slice::<DockAreaState>(&bytes)
+                .map(|dock| legacy_workspace(dock, &self.profiles.default_profile().id))
+        })?;
+        // Closing every terminal deliberately leaves no previous tabs to reopen.
+        if saved.tabs.is_empty() {
+            return Ok(false);
+        }
+        self.restore(saved, window, cx)?;
+        Ok(true)
     }
 
     pub(crate) fn restore(
@@ -439,6 +470,21 @@ impl Workspace {
         cx.notify();
     }
 
+    fn append_tab(&mut self, tab: WorkspaceTab, cx: &App) {
+        self.tabs.push(tab);
+        self.new_tab_ripple = appearance::TabAnimation::motion_allowed(cx).then(Instant::now);
+    }
+
+    pub(crate) fn append_and_select_tab(
+        &mut self,
+        tab: WorkspaceTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.append_tab(tab, cx);
+        self.select_tab(self.tabs.len() - 1, window, cx);
+    }
+
     /// Adds a broadcast or forwarding tab next to the others and switches to it.
     pub(crate) fn open_tool_tab(
         &mut self,
@@ -449,9 +495,7 @@ impl Workspace {
         if let Some(current) = self.tabs.get(self.active) {
             self.tool_returns.insert(tab.id(), current.id());
         }
-        self.tabs.push(tab);
-        self.new_tab_ripple = appearance::TabAnimation::motion_allowed(cx).then(Instant::now);
-        self.select_tab(self.tabs.len() - 1, window, cx);
+        self.append_and_select_tab(tab, window, cx);
     }
 
     pub(crate) fn move_tab(
@@ -729,13 +773,15 @@ impl Workspace {
         dock.update(cx, |dock, cx| dock.set_center(layout, window, cx));
         self.close_active_health(cx);
         self.active = self.tabs.len();
-        self.tabs.push(WorkspaceTab::Terminal(Box::new(TerminalTab {
-            dock,
-            profile,
-            last_focus: Some(focus.clone()),
-            organization: TabOrganization::default(),
-        })));
-        self.new_tab_ripple = appearance::TabAnimation::motion_allowed(cx).then(Instant::now);
+        self.append_tab(
+            WorkspaceTab::Terminal(Box::new(TerminalTab {
+                dock,
+                profile,
+                last_focus: Some(focus.clone()),
+                organization: TabOrganization::default(),
+            })),
+            cx,
+        );
         self.reveal_active_tab();
         focus.focus(window, cx);
         cx.notify();

@@ -10,9 +10,7 @@ impl Workspace {
             return;
         }
         let tab = self.kubernetes_tab(window, cx);
-        self.tabs.push(tab);
-        self.new_tab_ripple = appearance::TabAnimation::motion_allowed(cx).then(Instant::now);
-        self.select_tab(self.tabs.len() - 1, window, cx);
+        self.append_and_select_tab(tab, window, cx);
         self.load_kubernetes_contexts(cx);
     }
 
@@ -95,12 +93,8 @@ impl Workspace {
     }
 
     pub(crate) fn choose_kubectl(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose your kubectl executable".into()),
-        });
+        let selection =
+            cx.prompt_for_paths(ui::file_prompt("Choose your kubectl executable", false));
         cx.spawn_in(window, async move |workspace, cx| {
             let result = async {
                 let Some(path) = selection.await??.and_then(|paths| paths.into_iter().next()) else {
@@ -181,12 +175,8 @@ impl Workspace {
     }
 
     pub(crate) fn add_kubeconfig_files(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Choose kubeconfig files to add".into()),
-        });
+        let selection =
+            cx.prompt_for_paths(ui::file_prompt("Choose kubeconfig files to add", true));
         cx.spawn_in(window, async move |workspace, cx| {
             let chosen = match selection.await {
                 Ok(Ok(Some(paths))) => paths,

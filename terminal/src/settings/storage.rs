@@ -22,6 +22,23 @@ fn migrate_preferences(directory: &std::path::Path) {
     }
 }
 
+pub(crate) fn lock_file(path: &Path) -> io::Result<File> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 pub(crate) fn replace_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> gpui_kit::Result<()>,

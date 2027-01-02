@@ -267,7 +267,7 @@ impl Workspace {
         self.connection_selection_task = None;
         self.login_editor = Some(editor);
         self.login_status = None;
-        window.on_next_frame(move |window, cx| focus.focus(window, cx));
+        ui::focus_next_frame(window, focus);
         cx.notify();
     }
 
@@ -415,6 +415,26 @@ impl Workspace {
         )
     }
 
+    fn login_toggle(
+        id: &'static str,
+        enabled: bool,
+        show: &'static str,
+        hide: &'static str,
+        field: fn(&mut LoginEditor) -> &mut bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        ui::button(id)
+            .ghost()
+            .label(if enabled { hide } else { show })
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if let Some(editor) = &mut view.login_editor {
+                    let value = field(editor);
+                    *value = !*value;
+                    cx.notify();
+                }
+            }))
+    }
+
     pub(super) fn login_form(
         &self,
         editor: &LoginEditor,
@@ -456,21 +476,14 @@ ui::preference_control(ui::input(&editor.password).aria_label("SSH password")),
                 }
                 drawer = drawer.child(self.saved_jump_picker(editor, cx));
                 if editor.fields[6].read(cx).value().trim().is_empty() {
-                    drawer = drawer.child(
-                        ui::button("manual-gateway")
-                            .ghost()
-                            .label(if editor.manual_gateway {
-                                "Hide manual gateway"
-                            } else {
-                                "Enter a gateway manually"
-                            })
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(editor) = &mut view.login_editor {
-                                    editor.manual_gateway = !editor.manual_gateway;
-                                    cx.notify();
-                                }
-                            })),
-                    );
+                    drawer = drawer.child(Self::login_toggle(
+                        "manual-gateway",
+                        editor.manual_gateway,
+                        "Enter a gateway manually",
+                        "Hide manual gateway",
+                        |editor| &mut editor.manual_gateway,
+                        cx,
+                    ));
                     if editor.manual_gateway {
                         let hints = [
                             "Enter the gateway address.",
@@ -493,40 +506,26 @@ ui::preference_control(ui::input(&editor.password).aria_label("SSH password")),
                     }
                 }
                 if !editor.manual_gateway {
-                    drawer = drawer.child(
-                        ui::button("multiple-gateways")
-                            .ghost()
-                            .label(if editor.multiple_gateways {
-                                "Hide jump profile IDs"
-                            } else {
-                                "Use multiple jump hosts"
-                            })
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(editor) = &mut view.login_editor {
-                                    editor.multiple_gateways = !editor.multiple_gateways;
-                                    cx.notify();
-                                }
-                            })),
-                    );
+                    drawer = drawer.child(Self::login_toggle(
+                        "multiple-gateways",
+                        editor.multiple_gateways,
+                        "Use multiple jump hosts",
+                        "Hide jump profile IDs",
+                        |editor| &mut editor.multiple_gateways,
+                        cx,
+                    ));
                     if editor.multiple_gateways {
                         drawer = drawer.child(login_field(editor, LOGIN_FIELDS[6], 6, cx));
                     }
                 }
-                drawer = drawer.child(
-                    ui::button("ssh-proxy-fields")
-                        .ghost()
-                        .label(if editor.show_proxy {
-                            "Hide proxy settings"
-                        } else {
-                            "Use a proxy"
-                        })
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if let Some(editor) = &mut view.login_editor {
-                                editor.show_proxy = !editor.show_proxy;
-                                cx.notify();
-                            }
-                        })),
-                );
+                drawer = drawer.child(Self::login_toggle(
+                    "ssh-proxy-fields",
+                    editor.show_proxy,
+                    "Use a proxy",
+                    "Hide proxy settings",
+                    |editor| &mut editor.show_proxy,
+                    cx,
+                ));
                 if editor.show_proxy {
                     drawer = drawer.child(login_field(editor, LOGIN_FIELDS[7], 7, cx));
                     if editor.fields[7..]

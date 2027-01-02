@@ -176,14 +176,18 @@ impl IDropTarget_Impl for ExplorerDropTarget_Impl {
     }
 }
 
-pub fn install(window: &Window, cx: &App) -> Result<IDropTarget> {
+fn window_hwnd(window: &Window, context: &'static str) -> Result<HWND> {
     let handle = HasWindowHandle::window_handle(window)
         .ok()
-        .context("Getting the Windows drop target handle")?;
+        .context(context)?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         anyhow::bail!("Expected a Win32 window");
     };
-    let hwnd = HWND(handle.hwnd.get() as _);
+    Ok(HWND(handle.hwnd.get() as _))
+}
+
+pub fn install(window: &Window, cx: &App) -> Result<IDropTarget> {
+    let hwnd = window_hwnd(window, "Getting the Windows drop target handle")?;
     let (dropped, drops) = async_channel::bounded(8);
     let target: IDropTarget = ExplorerDropTarget {
         window: hwnd,
@@ -299,19 +303,14 @@ pub fn dispatch_fixture_drop(
 ) -> Result<()> {
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     let data = shell_data(parent, files)?;
-    let handle = HasWindowHandle::window_handle(window)
-        .ok()
-        .context("Getting fixture window handle")?;
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        anyhow::bail!("Expected Win32 window");
-    };
+    let hwnd = window_hwnd(window, "Getting fixture window handle")?;
     let scale = window.scale_factor();
     let mut screen = POINT {
         x: (160. * scale) as i32,
         y: (410. * scale) as i32,
     };
     unsafe {
-        anyhow::ensure!(ClientToScreen(HWND(handle.hwnd.get() as _), &mut screen).as_bool());
+        anyhow::ensure!(ClientToScreen(hwnd, &mut screen).as_bool());
         let point = POINTL {
             x: screen.x,
             y: screen.y,

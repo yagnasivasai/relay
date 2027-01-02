@@ -96,11 +96,8 @@ fn reset_layout(cx: &mut AsyncWindowContext) -> anyhow::Result<()> {
 }
 
 pub(super) fn track_ssh_field(element: Div, index: usize, cx: &App) -> Div {
-    if !cx.has_global::<Probe>() {
-        return element;
-    }
-    element.on_children_prepainted(move |bounds, _, cx| {
-        cx.global::<Probe>().ssh_fields.borrow_mut()[index] = bounds.get(1).copied();
+    workspace_smoke::track_control(element, 1, cx, move |probe: &Probe, field| {
+        probe.ssh_fields.borrow_mut()[index] = field;
     })
 }
 
@@ -709,22 +706,7 @@ pub(super) async fn click(cx: &mut AsyncWindowContext, control: &str) -> anyhow:
             .get(control)
             .copied()
             .ok_or_else(|| anyhow::anyhow!("Missing control: {control}"))?;
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
+        workspace_smoke::click_at(window, cx, position, 1);
         Ok(())
     })?
 }
@@ -736,14 +718,7 @@ pub(super) async fn press(
     workspace_smoke::painted(cx).await?;
     cx.update(|window, cx| {
         for key in keys {
-            window.dispatch_event(
-                PlatformInput::KeyDown(KeyDownEvent {
-                    keystroke: Keystroke::parse(key).expect("smoke keystroke"),
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            );
+            workspace_smoke::key_down(window, cx, Keystroke::parse(key).expect("smoke keystroke"));
         }
     })
 }

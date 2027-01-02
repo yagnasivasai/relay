@@ -173,6 +173,16 @@ const OPTIONS: &[(Category, &str, &str)] = &[
         "Command timestamps",
         "terminal show run time ssh shell clock",
     ),
+    (
+        Category::General,
+        "Restore scrollback",
+        "workspace restart previous terminal output history",
+    ),
+    (
+        Category::General,
+        "Clear saved scrollback",
+        "workspace remove old terminal output history",
+    ),
     (Category::General, "Font", "terminal typeface font family"),
     (Category::General, "Font size", "terminal text zoom"),
     (Category::General, "Line spacing", "terminal line height"),
@@ -1054,13 +1064,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let state = tab.read(cx);
-        let show_notice = !state.profile.notes.is_empty() || !state.profile.damaged.is_empty();
-        let category = state.category;
         let focus = state.focus.clone();
-        let jump = state.jump;
         let search = state.search.clone();
         let query = search.read(cx).value().trim().to_lowercase();
-        let scroll = state.scroll.clone();
         let viewport_width = window.viewport_size().width;
         let narrow = viewport_width < px(720.);
         let min_sidebar = px(preferences::SETTINGS_SIDEBAR_MIN);
@@ -1072,9 +1078,50 @@ impl Workspace {
         } else {
             viewport_width - navigation_width - connections::DIVIDER
         };
+        let nav = self.settings_navigation(tab, narrow, navigation_width, cx);
+        let root = div().bg(cx.theme().background);
+        let root =
+            panel_layout::track_panel(root, "Settings background", cx.theme().background, cx);
+        settings_sidebar_smoke::track(root, cx)
+            .id("settings-tab")
+            .track_focus(&focus)
+            .tab_group()
+            .flex()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .when(narrow, |root| root.flex_col())
+            .child(nav)
+            .when(!narrow, |root| {
+                root.child(connections::settings_sidebar_divider(
+                    navigation_width,
+                    min_sidebar,
+                    max_sidebar,
+                    cx,
+                ))
+            })
+            .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(
+                if !query.is_empty() {
+                    self.settings_search_results(tab, &query, cx)
+                } else {
+                    self.settings_page(tab, content_width, cx)
+                },
+            ))
+    }
+
+    fn settings_navigation(
+        &self,
+        tab: &Entity<SettingsTab>,
+        narrow: bool,
+        navigation_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = tab.read(cx);
+        let category = state.category;
+        let search = state.search.clone();
         let search_box = || ui::search(&search, "Search settings");
         let border = cx.theme().border;
-        let nav = if narrow {
+        if narrow {
             let workspace = cx.entity().downgrade();
             let tab = tab.clone();
             div()
@@ -1157,211 +1204,188 @@ impl Workspace {
                 .flex_col()
                 .p(ui::space::SM)
                 .child(list)
-        };
-        let root = div().bg(cx.theme().background);
-        let root =
-            panel_layout::track_panel(root, "Settings background", cx.theme().background, cx);
-        settings_sidebar_smoke::track(root, cx)
-            .id("settings-tab")
-            .track_focus(&focus)
-            .tab_group()
+        }
+        .into_any_element()
+    }
+    fn settings_search_results(
+        &self,
+        tab: &Entity<SettingsTab>,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let results: Vec<_> = matching_options(query).collect();
+        div()
+            .id("settings-search-results")
             .flex()
-            .size_full()
+            .flex_col()
+            .gap(ui::space::XS)
+            .flex_1()
             .min_h_0()
-            .min_w_0()
-            .when(narrow, |root| root.flex_col())
-            .child(nav)
-            .when(!narrow, |root| {
-                root.child(connections::settings_sidebar_divider(
-                    navigation_width,
-                    min_sidebar,
-                    max_sidebar,
-                    cx,
-                ))
+            .overflow_y_scroll()
+            .p(ui::density(cx).page())
+            .when(results.is_empty(), |list| {
+                list.child(ui::empty_state(cx).child("No matching settings"))
             })
-            .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(
-                if !query.is_empty() {
-                    let results: Vec<_> = matching_options(&query).collect();
-                    div()
-                        .id("settings-search-results")
-                        .flex()
-                        .flex_col()
-                        .gap(ui::space::XS)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(ui::density(cx).page())
-                        .when(results.is_empty(), |list| {
-                            list.child(ui::empty_state(cx).child("No matching settings"))
-                        })
-                        .children(results.into_iter().map(|(category, label)| {
-                            let tab = tab.clone();
-                            ui::button(label)
-                                .ghost()
-                                .w_full()
-                                .label(if category.section_label() == label {
-                                    label.to_owned()
-                                } else {
-                                    format!("{} / {label}", category.section_label())
-                                })
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.select_settings_entry(
-                                        &tab,
-                                        category,
-                                        Some(label),
-                                        window,
-                                        cx,
-                                    );
-                                }))
-                        }))
-                        .into_any_element()
-                } else {
-                    let panel = match category {
-                        Category::General => self.general_settings(tab, content_width, cx),
-                        Category::Ssh => {
-                            let highlighted = jump == Some("Saved connections");
-                            let available = content_width - ui::density(cx).page() * 2.;
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h_0()
-                                .when(highlighted, |panel| {
-                                    panel
-                                        .rounded(ui::tokens::CONTROL_RADIUS)
-                                        .border_1()
-                                        .border_color(cx.theme().ring)
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .gap(ui::space::SM)
-                                        .child(tab.read(cx).option(
-                                            "SSH auto-reconnect",
-                                            ssh_controls(cx),
-                                            cx,
-                                        ))
-                                        .child(self.connection_panel(
-                                            if highlighted {
-                                                available - px(2.)
-                                            } else {
-                                                available
-                                            },
-                                            cx,
-                                        )),
-                                )
-                        }
-                        Category::Kubernetes => ui::preference_stack().children(
-                            [
-                                (
-                                    Category::Launch(WorkspaceTool::Kubernetes),
-                                    "Browse clusters and inspect workloads.",
-                                ),
-                                (
-                                    Category::Launch(WorkspaceTool::KubernetesForwards),
-                                    "Forward a local port to a pod, service, or deployment.",
-                                ),
-                            ]
-                            .into_iter()
-                            .map(|(entry, description)| {
-                                let tab = tab.clone();
-                                ui::setting_row(
-                                    cx,
-                                    entry.label(),
-                                    description,
-                                    ui::button(entry.label())
-                                        .outline()
-                                        .label("Open")
-                                        .accessibility_label(entry.label())
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.select_settings_entry(
-                                                &tab, entry, None, window, cx,
-                                            );
-                                        })),
-                                )
-                            }),
-                        ),
-                        Category::Launch(_) => {
-                            unreachable!("Tools open in workspace tabs")
-                        }
-                        Category::CommandLibrary => div()
+            .children(results.into_iter().map(|(category, label)| {
+                let tab = tab.clone();
+                ui::button(label)
+                    .ghost()
+                    .w_full()
+                    .label(if category.section_label() == label {
+                        label.to_owned()
+                    } else {
+                        format!("{} / {label}", category.section_label())
+                    })
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.select_settings_entry(&tab, category, Some(label), window, cx);
+                    }))
+            }))
+            .into_any_element()
+    }
+    fn settings_page(
+        &self,
+        tab: &Entity<SettingsTab>,
+        content_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = tab.read(cx);
+        let show_notice = !state.profile.notes.is_empty() || !state.profile.damaged.is_empty();
+        let category = state.category;
+        let jump = state.jump;
+        let scroll = state.scroll.clone();
+        let panel = match category {
+            Category::General => self.general_settings(tab, content_width, cx),
+            Category::Ssh => {
+                let highlighted = jump == Some("Saved connections");
+                let available = content_width - ui::density(cx).page() * 2.;
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .when(highlighted, |panel| {
+                        panel
+                            .rounded(ui::tokens::CONTROL_RADIUS)
+                            .border_1()
+                            .border_color(cx.theme().ring)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .min_w_0()
-                            .child(tab.read(cx).command_library.clone()),
-                        Category::Tool(tool) => ui::stack(cx)
-                            .child(div().flex().flex_wrap().gap(ui::space::SM).children(
-                                Category::UTILITIES.into_iter().map(|choice| {
-                                    let tab = tab.clone();
-                                    ui::button(choice.label())
-                                        .outline()
-                                        .selected(tool == choice)
-                                        .label(choice.label())
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.select_settings_entry(
-                                                &tab,
-                                                Category::Tool(choice),
-                                                None,
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                }),
-                            ))
-                            .child(tab.read(cx).toolbox.clone()),
-                        Category::About => about_panel(tab, cx),
-                    };
-                    let panel = match category {
-                        Category::General | Category::Kubernetes => panel_layout::track(
-                            panel,
-                            Part::SettingsStack(category.section_label()),
-                            cx,
-                        ),
-                        Category::Ssh if jump.is_none() => panel_layout::track(
-                            panel,
-                            Part::SettingsOption("Saved connections"),
-                            cx,
-                        ),
-                        _ => panel,
-                    };
-                    let connections = category == Category::Ssh;
-                    let fill_height = connections || category == Category::CommandLibrary;
-                    div()
-                        .id("settings-content")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .when(!connections, |content| {
-                            content.overflow_y_scroll().track_scroll(&scroll)
-                        })
-                        .child(
-                            div()
-                                .w_full()
-                                .p(ui::density(cx).page())
-                                .flex()
-                                .flex_col()
-                                .gap(ui::space::SM)
-                                .when(fill_height, |content| content.flex_1().min_h_0())
-                                .when(!fill_height, |content| content.flex_none())
-                                .when(show_notice, |page| page.child(profile_notice(tab, cx)))
-                                .child(self.settings_header(tab, category, cx))
-                                .child(panel)
-                                .map(|page| {
-                                    panel_layout::track(
-                                        page,
-                                        Part::SettingsPage(category.label()),
-                                        cx,
-                                    )
-                                }),
-                        )
-                        .into_any_element()
-                },
-            ))
+                            .gap(ui::space::SM)
+                            .child(
+                                tab.read(cx)
+                                    .option("SSH auto-reconnect", ssh_controls(cx), cx),
+                            )
+                            .child(self.connection_panel(
+                                if highlighted {
+                                    available - px(2.)
+                                } else {
+                                    available
+                                },
+                                cx,
+                            )),
+                    )
+            }
+            Category::Kubernetes => ui::preference_stack().children(
+                [
+                    (
+                        Category::Launch(WorkspaceTool::Kubernetes),
+                        "Browse clusters and inspect workloads.",
+                    ),
+                    (
+                        Category::Launch(WorkspaceTool::KubernetesForwards),
+                        "Forward a local port to a pod, service, or deployment.",
+                    ),
+                ]
+                .into_iter()
+                .map(|(entry, description)| {
+                    let tab = tab.clone();
+                    ui::setting_row(
+                        cx,
+                        entry.label(),
+                        description,
+                        ui::button(entry.label())
+                            .outline()
+                            .label("Open")
+                            .accessibility_label(entry.label())
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.select_settings_entry(&tab, entry, None, window, cx);
+                            })),
+                    )
+                }),
+            ),
+            Category::Launch(_) => {
+                unreachable!("Tools open in workspace tabs")
+            }
+            Category::CommandLibrary => div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(tab.read(cx).command_library.clone()),
+            Category::Tool(tool) => ui::stack(cx)
+                .child(div().flex().flex_wrap().gap(ui::space::SM).children(
+                    Category::UTILITIES.into_iter().map(|choice| {
+                        let tab = tab.clone();
+                        ui::button(choice.label())
+                            .outline()
+                            .selected(tool == choice)
+                            .label(choice.label())
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.select_settings_entry(
+                                    &tab,
+                                    Category::Tool(choice),
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    }),
+                ))
+                .child(tab.read(cx).toolbox.clone()),
+            Category::About => about_panel(tab, cx),
+        };
+        let panel = match category {
+            Category::General | Category::Kubernetes => {
+                panel_layout::track(panel, Part::SettingsStack(category.section_label()), cx)
+            }
+            Category::Ssh if jump.is_none() => {
+                panel_layout::track(panel, Part::SettingsOption("Saved connections"), cx)
+            }
+            _ => panel,
+        };
+        let connections = category == Category::Ssh;
+        let fill_height = connections || category == Category::CommandLibrary;
+        div()
+            .id("settings-content")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(!connections, |content| {
+                content.overflow_y_scroll().track_scroll(&scroll)
+            })
+            .child(
+                div()
+                    .w_full()
+                    .p(ui::density(cx).page())
+                    .flex()
+                    .flex_col()
+                    .gap(ui::space::SM)
+                    .when(fill_height, |content| content.flex_1().min_h_0())
+                    .when(!fill_height, |content| content.flex_none())
+                    .when(show_notice, |page| page.child(profile_notice(tab, cx)))
+                    .child(self.settings_header(tab, category, cx))
+                    .child(panel)
+                    .map(|page| {
+                        panel_layout::track(page, Part::SettingsPage(category.label()), cx)
+                    }),
+            )
+            .into_any_element()
     }
 
     fn settings_header(
@@ -1417,6 +1441,10 @@ impl Workspace {
         );
         let workspace = cx.entity().downgrade();
         let motion = tab.read(cx).motion.clone();
+        use crate::settings::scrollback::ScrollbackSettings;
+        let scrollback = cx.global::<ScrollbackSettings>();
+        let scrollback_available = scrollback.available();
+        let restore_scrollback = scrollback.enabled();
         let recording = tab.read(cx).profile.recording.clone();
         let panel = ui::preference_stack()
             .child(div().section_heading(cx).child("Appearance"))
@@ -1615,6 +1643,49 @@ impl Workspace {
                         )
                     }),
             )
+            .child(
+                div()
+                    .pt(ui::space::SM)
+                    .section_heading(cx)
+                    .child("Scrollback"),
+            )
+            .child(preference(
+                tab,
+                "Restore scrollback",
+                "Save recent terminal output to disk and show it when Relay reopens.",
+                ui::switch("restore-scrollback")
+                    .checked(restore_scrollback)
+                    .disabled(!scrollback_available)
+                    .accessibility_label("Restore scrollback")
+                    .on_change(|enabled, window, cx| {
+                        let result = ScrollbackSettings::set_enabled(*enabled, cx);
+                        report(result, window, cx);
+                    }),
+                cx,
+            ))
+            .child(preference(
+                tab,
+                "Clear saved scrollback",
+                "Remove saved output. Scrollback saving can resume after you reopen Relay.",
+                ui::button("clear-saved-scrollback")
+                    .outline()
+                    .label("Clear")
+                    .accessibility_label("Clear saved scrollback")
+                    .disabled(!scrollback_available)
+                    .on_click(|_, window, cx| {
+                        let result = ScrollbackSettings::clear(cx);
+                        if result.is_ok() {
+                            ui::toast(
+                                window,
+                                cx,
+                                gpui_component::notification::NotificationType::Success,
+                                "Saved scrollback cleared",
+                            );
+                        }
+                        report(result, window, cx);
+                    }),
+                cx,
+            ))
             .child(
                 div()
                     .pt(ui::space::SM)

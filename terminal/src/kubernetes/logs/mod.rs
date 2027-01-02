@@ -24,16 +24,6 @@ pub(crate) struct LiveLogs {
     next_id: usize,
 }
 
-impl LiveLogs {
-    fn is_current_discovery(&self, id: EntityId, cancel: &Arc<AtomicBool>) -> bool {
-        self.id == id
-            && self
-                .load
-                .as_ref()
-                .is_some_and(|load| Arc::ptr_eq(&load.0, cancel))
-    }
-}
-
 struct Discovery(Arc<AtomicBool>);
 impl Drop for Discovery {
     fn drop(&mut self) {
@@ -87,6 +77,20 @@ fn matching_pods(
 }
 
 impl Workspace {
+    fn current_log_discovery(
+        &mut self,
+        id: EntityId,
+        cancel: &Arc<AtomicBool>,
+    ) -> Option<&mut LiveLogs> {
+        self.kube_logs.as_mut().filter(|logs| {
+            logs.id == id
+                && logs
+                    .load
+                    .as_ref()
+                    .is_some_and(|load| Arc::ptr_eq(&load.0, cancel))
+        })
+    }
+
     pub(crate) fn toggle_live_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.kube_logs.take().is_none() {
             let namespace =
@@ -118,7 +122,7 @@ impl Workspace {
                     .map(|input| input.focus_handle(cx))
             });
         if let Some(focus) = focus {
-            window.on_next_frame(move |window, cx| focus.focus(window, cx));
+            ui::focus_next_frame(window, focus);
         }
         cx.notify();
     }
@@ -181,11 +185,7 @@ impl Workspace {
             let _workers = workers;
             while let Ok((context, result)) = receive.recv().await {
                 let _ = view.update(cx, |workspace, cx| {
-                    if let Some(logs) = workspace
-                        .kube_logs
-                        .as_mut()
-                        .filter(|logs| logs.is_current_discovery(id, &supervisor))
-                    {
+                    if let Some(logs) = workspace.current_log_discovery(id, &supervisor) {
                         match result {
                             Ok(mut pods) => {
                                 logs.pods.append(&mut pods);
@@ -205,11 +205,7 @@ impl Workspace {
                 });
             }
             let _ = view.update(cx, |workspace, cx| {
-                if let Some(logs) = workspace
-                    .kube_logs
-                    .as_mut()
-                    .filter(|logs| logs.is_current_discovery(id, &supervisor))
-                {
+                if let Some(logs) = workspace.current_log_discovery(id, &supervisor) {
                     logs.load = None;
                     cx.notify();
                 }

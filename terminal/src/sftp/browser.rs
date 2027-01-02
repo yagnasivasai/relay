@@ -429,7 +429,7 @@ impl SftpBrowser {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
         let focus = input.focus_handle(cx);
         self.rename = Some((name, input));
-        window.on_next_frame(move |window, cx| focus.focus(window, cx));
+        ui::focus_next_frame(window, focus);
         cx.notify();
     }
 
@@ -1169,7 +1169,7 @@ impl Render for SftpBrowser {
                                 cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
                             let focus = input.focus_handle(cx);
                             browser.new_folder = Some(input);
-                            window.on_next_frame(move |window, cx| focus.focus(window, cx));
+                            ui::focus_next_frame(window, focus);
                             cx.notify();
                         })),
                 )
@@ -1338,7 +1338,7 @@ impl Render for SftpBrowser {
                                 browser.edit_path = !browser.edit_path;
                                 if browser.edit_path {
                                     let focus = browser.input.focus_handle(cx);
-                                    window.on_next_frame(move |window, cx| focus.focus(window, cx));
+                                    ui::focus_next_frame(window, focus);
                                 }
                                 cx.notify();
                             }),

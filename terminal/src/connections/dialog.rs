@@ -343,7 +343,7 @@ impl Workspace {
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.connection_details_open = false;
                                 let focus = view.connection_search.focus_handle(cx);
-                                window.on_next_frame(move |window, cx| focus.focus(window, cx));
+                                ui::focus_next_frame(window, focus);
                                 cx.notify();
                             })),
                     )
