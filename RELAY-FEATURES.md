@@ -24,6 +24,8 @@ Close the Relay window with the tabs you want to keep open. The next normal laun
 
 Local and SSH panes reopen with recent output above the new prompt. Scroll up or use **Find** to see it. Relay saves up to 2,000 rows and 128 KiB of text per pane, with a 4 MiB workspace limit. The automatic workspace file contains that text, which may include sensitive output. Exported layouts contain only layout information. Relay saves plain text and starts fresh processes. If a pane is displaying a full-screen application on the alternate screen when Relay closes, that pane is skipped.
 
+Under **Settings > General > Scrollback**, **Restore scrollback** controls saving and restoring that output. **Clear saved scrollback** removes the saved text immediately and leaves open panes, session logs, and the tab layout intact. Relay starts saving again after a restart if restoration is enabled.
+
 Relay also saves the last reported local working directory for each pane. The built-in Command Prompt and PowerShell profiles report directory changes at the prompt. Other local shells can report Windows paths through OSC 7 or OSC 9;9. When a saved folder is unavailable, Relay uses the profile's usual starting directory.
 
 SSH panes can reopen in a remote folder when a POSIX shell reported it through OSC 7. Relay connects and starts a fresh login shell in that folder. If the folder is missing, the shell opens in its default folder. Connections with custom login scripts use their existing startup sequence.

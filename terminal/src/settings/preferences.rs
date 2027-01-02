@@ -51,15 +51,7 @@ pub(crate) fn load_document(path: &Path) -> gpui_kit::Result<Map<String, Value>>
 // Serialize read-modify-write across windows and processes, even when the
 // destination itself is replaced by an atomic rename.
 fn lock_profile(directory: &Path) -> io::Result<fs::File> {
-    fs::create_dir_all(directory)?;
-    let file = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(directory.join(".preferences.lock"))?;
-    file.lock()?;
-    Ok(file)
+    storage::lock_file(&directory.join(".preferences.lock"))
 }
 
 fn save_document(path: &Path, values: &Map<String, Value>) -> gpui_kit::Result<()> {

@@ -403,7 +403,7 @@ second = "Zulu"
 #[cfg(windows)]
 pub(crate) fn restart_path() -> Option<std::path::PathBuf> {
     std::env::var_os("RELAY_TEST_RESTART_DIRECTORY")
-        .map(|dir| std::path::PathBuf::from(dir).join("last-workspace.json"))
+        .map(|dir| std::path::PathBuf::from(dir).join(crate::settings::scrollback::WORKSPACE_FILE))
 }
 
 #[cfg(windows)]
@@ -469,6 +469,9 @@ pub(crate) fn close_after_check(
                     let exported = serde_json::to_string(&workspace.read(cx).snapshot(cx)).unwrap();
                     assert!(!exported.contains("relay previous pane output"));
                     if restored {
+                        crate::settings::scrollback::ScrollbackSettings::clear(cx).unwrap();
+                        let saved = std::fs::read_to_string(restart_path().unwrap()).unwrap();
+                        assert!(!saved.contains("relay previous pane output"));
                         cx.quit();
                     } else {
                         window.remove_window();
@@ -488,7 +491,9 @@ fn windows_restore_four_tabs_on_restart() -> anyhow::Result<()> {
         return Ok(());
     }
     let directory = tempfile::tempdir()?;
-    let path = directory.path().join("last-workspace.json");
+    let path = directory
+        .path()
+        .join(crate::settings::scrollback::WORKSPACE_FILE);
     for expected in [4, 3] {
         let status = std::process::Command::new(std::env::current_exe()?)
             .args([
@@ -501,7 +506,10 @@ fn windows_restore_four_tabs_on_restart() -> anyhow::Result<()> {
             .status()?;
         anyhow::ensure!(status.success(), "Desktop fixture failed");
         let saved_text = std::fs::read_to_string(&path)?;
-        assert!(saved_text.contains("relay previous pane output"));
+        assert_eq!(
+            saved_text.contains("relay previous pane output"),
+            expected == 4
+        );
         let saved: SavedWorkspace = serde_json::from_str(&saved_text)?;
         assert_eq!(saved.tabs.len(), expected);
         assert_eq!(saved.active, 2);

@@ -173,6 +173,16 @@ const OPTIONS: &[(Category, &str, &str)] = &[
         "Command timestamps",
         "terminal show run time ssh shell clock",
     ),
+    (
+        Category::General,
+        "Restore scrollback",
+        "workspace restart previous terminal output history",
+    ),
+    (
+        Category::General,
+        "Clear saved scrollback",
+        "workspace remove old terminal output history",
+    ),
     (Category::General, "Font", "terminal typeface font family"),
     (Category::General, "Font size", "terminal text zoom"),
     (Category::General, "Line spacing", "terminal line height"),
@@ -1431,6 +1441,10 @@ impl Workspace {
         );
         let workspace = cx.entity().downgrade();
         let motion = tab.read(cx).motion.clone();
+        use crate::settings::scrollback::ScrollbackSettings;
+        let scrollback = cx.global::<ScrollbackSettings>();
+        let scrollback_available = scrollback.available();
+        let restore_scrollback = scrollback.enabled();
         let recording = tab.read(cx).profile.recording.clone();
         let panel = ui::preference_stack()
             .child(div().section_heading(cx).child("Appearance"))
@@ -1629,6 +1643,49 @@ impl Workspace {
                         )
                     }),
             )
+            .child(
+                div()
+                    .pt(ui::space::SM)
+                    .section_heading(cx)
+                    .child("Scrollback"),
+            )
+            .child(preference(
+                tab,
+                "Restore scrollback",
+                "Save recent terminal output to disk and show it when Relay reopens.",
+                ui::switch("restore-scrollback")
+                    .checked(restore_scrollback)
+                    .disabled(!scrollback_available)
+                    .accessibility_label("Restore scrollback")
+                    .on_change(|enabled, window, cx| {
+                        let result = ScrollbackSettings::set_enabled(*enabled, cx);
+                        report(result, window, cx);
+                    }),
+                cx,
+            ))
+            .child(preference(
+                tab,
+                "Clear saved scrollback",
+                "Remove saved output. Scrollback saving can resume after you reopen Relay.",
+                ui::button("clear-saved-scrollback")
+                    .outline()
+                    .label("Clear")
+                    .accessibility_label("Clear saved scrollback")
+                    .disabled(!scrollback_available)
+                    .on_click(|_, window, cx| {
+                        let result = ScrollbackSettings::clear(cx);
+                        if result.is_ok() {
+                            ui::toast(
+                                window,
+                                cx,
+                                gpui_component::notification::NotificationType::Success,
+                                "Saved scrollback cleared",
+                            );
+                        }
+                        report(result, window, cx);
+                    }),
+                cx,
+            ))
             .child(
                 div()
                     .pt(ui::space::SM)

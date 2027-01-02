@@ -241,18 +241,19 @@ pub(super) fn run_with_args(
             ),
         }
     };
+    let profile_workspace = if smoke || workspace_smoke {
+        None
+    } else {
+        storage::directory()
+            .ok()
+            .map(|dir| dir.join(settings::scrollback::WORKSPACE_FILE))
+    };
     // Explicit launches and diagnostics must never replace the last normal window.
     let last_workspace =
         if !logins_writable || split || directory.is_some() || layout_path.is_some() {
             None
         } else {
-            storage::directory()
-                .and_then(|dir| {
-                    std::fs::create_dir_all(&dir)?;
-                    Ok(dir.join("last-workspace.json"))
-                })
-                .inspect_err(|error| eprintln!("Last workspace unavailable: {error}"))
-                .ok()
+            profile_workspace.clone()
         };
     #[cfg(all(test, windows))]
     let last_workspace = if workspace_smoke {
@@ -260,6 +261,9 @@ pub(super) fn run_with_args(
     } else {
         last_workspace
     };
+    let scrollback_settings = settings::scrollback::ScrollbackSettings::load(
+        last_workspace.clone().or(profile_workspace),
+    );
     let startup_profile_path = if smoke || workspace_smoke {
         None
     } else {
@@ -305,6 +309,7 @@ pub(super) fn run_with_args(
         .with_assets(appearance::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
+            cx.set_global(scrollback_settings);
             if smoke || workspace_smoke {
                 crate::settings::tab::smoke_features(cx);
             } else {
@@ -448,7 +453,7 @@ pub(super) fn run_with_args(
                 options.low_power_frame_interval = None;
             }
             // Kit wraps the workspace in gpui-base's Root, shared by the components.
-            let restore_scrollback = last_workspace.is_some();
+            let restore_scrollback = last_workspace.is_some() && cx.global::<settings::scrollback::ScrollbackSettings>().enabled();
             gpui_kit::open_window(options, cx, move |window, cx| {
                 #[cfg(windows)]
                 if smoke || workspace_smoke {
@@ -602,8 +607,7 @@ pub(super) fn run_with_args(
                     {
                         cx.on_release(move |workspace, cx| {
                             // Complete the atomic replacement before the last window exits.
-                            let snapshot = workspace.snapshot_for_restart(cx);
-                            if let Err(error) = write_json(&path, &snapshot) {
+                            if let Err(error) = settings::scrollback::save_workspace(&path, workspace, cx) {
                                 eprintln!("Could not save the last workspace: {error:#}");
                             }
                         })
