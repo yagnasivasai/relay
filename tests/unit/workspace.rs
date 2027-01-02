@@ -399,3 +399,224 @@ second = "Zulu"
     assert!(std::ptr::eq(groups[0].1[1].1, &first));
     Ok(())
 }
+
+#[cfg(windows)]
+pub(crate) fn restart_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("RELAY_TEST_RESTART_DIRECTORY")
+        .map(|dir| std::path::PathBuf::from(dir).join("last-workspace.json"))
+}
+
+#[cfg(windows)]
+pub(crate) fn close_after_check(
+    workspace: &crate::Entity<crate::Workspace>,
+    window: &mut crate::Window,
+) {
+    use gpui_kit::TaskExt as _;
+
+    let workspace = workspace.clone();
+    let directory = restart_path().unwrap();
+    let root = directory.parent().unwrap().to_path_buf();
+    window.on_next_frame(move |window, cx| {
+        let restored = workspace.read(cx).tabs.len() == 4;
+        workspace.update(cx, |view, cx| {
+            assert!(view.layout_status.is_none());
+            if view.tabs.len() == 1 {
+                for index in 1..4 {
+                    let mut profile = view.default_launch_profile();
+                    let directory = root.join(format!("work {index}"));
+                    std::fs::create_dir(&directory).unwrap();
+                    profile.cwd = Some(directory);
+                    view.open(profile, None, window, cx);
+                }
+                let id = view.tabs[1].id();
+                view.set_tab_title(id, "Second shell", cx);
+                view.select_tab(2, window, cx);
+            } else {
+                assert_eq!(view.tabs.len(), 4);
+                assert_eq!(view.active, 2);
+                assert_eq!(view.tabs[1].title(), "Second shell");
+                for (index, tab) in view.tabs.iter().enumerate().skip(1) {
+                    let (pane, _) = tab.terminal().unwrap().target_view(window, cx).unwrap();
+                    let actual = pane
+                        .read(cx)
+                        .working_directory()
+                        .unwrap()
+                        .canonicalize()
+                        .unwrap();
+                    assert_eq!(
+                        actual,
+                        root.join(format!("work {index}")).canonicalize().unwrap()
+                    );
+                }
+                view.close_tab(3, window, cx);
+            }
+        });
+        let active = workspace.read(cx).tabs[2]
+            .terminal()
+            .unwrap()
+            .target_view(window, cx)
+            .unwrap()
+            .0;
+        window
+            .spawn(cx, async move |cx| {
+                let result =
+                    crate::TerminalView::verify_restart_scrollback(&active, restored, cx).await;
+                if let Err(error) = result {
+                    eprintln!("Workspace restart check failed: {error:#}");
+                    std::process::exit(1);
+                }
+                cx.update(|window, cx| {
+                    let exported = serde_json::to_string(&workspace.read(cx).snapshot(cx)).unwrap();
+                    assert!(!exported.contains("relay previous pane output"));
+                    if restored {
+                        cx.quit();
+                    } else {
+                        window.remove_window();
+                    }
+                })
+            })
+            .detach_and_log_err(cx);
+    });
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn windows_restore_four_tabs_on_restart() -> anyhow::Result<()> {
+    if restart_path().is_some() {
+        crate::app::run_with_args(["--workspace-smoke".into()].into_iter(), None);
+        return Ok(());
+    }
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("last-workspace.json");
+    for expected in [4, 3] {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--ignored",
+                "--exact",
+                "workspace_tests::windows_restore_four_tabs_on_restart",
+                "--test-threads=1",
+            ])
+            .env("RELAY_TEST_RESTART_DIRECTORY", directory.path())
+            .status()?;
+        anyhow::ensure!(status.success(), "Desktop fixture failed");
+        let saved_text = std::fs::read_to_string(&path)?;
+        assert!(saved_text.contains("relay previous pane output"));
+        let saved: SavedWorkspace = serde_json::from_str(&saved_text)?;
+        assert_eq!(saved.tabs.len(), expected);
+        assert_eq!(saved.active, 2);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn local_shell_reports_directory_and_restores_it_from_panel_info() -> anyhow::Result<()> {
+    use crate::{
+        terminal_core::{Session, Size},
+        terminal_view::local_directory,
+    };
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let folder = tempfile::tempdir()?;
+    let start = folder.path().join("start");
+    let project = folder.path().join("project with spaces; 50%");
+    std::fs::create_dir(&start)?;
+    std::fs::create_dir(&project)?;
+    let same_directory = |left: &std::path::Path, right: &std::path::Path| {
+        left.canonicalize()
+            .ok()
+            .zip(right.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+    };
+    let wait_for_directory = |session: &Session, expected: &std::path::Path| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let reported = session.try_shell_directory(None);
+            if reported
+                .as_deref()
+                .and_then(local_directory::absolute_path)
+                .as_deref()
+                .is_some_and(|actual| same_directory(actual, expected))
+            {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "Shell did not report its working directory. Expected {expected:?}, reported {reported:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let powershell_cd = format!(
+        "Set-Location -LiteralPath '{}'\r",
+        project.display().to_string().replace('\'', "''")
+    );
+    let mut shells = vec![
+        (
+            "cmd.exe".to_owned(),
+            vec!["/d".into()],
+            format!("cd /d \"{}\"\r", project.display()),
+        ),
+        (
+            "powershell.exe".to_owned(),
+            vec!["-NoProfile".into()],
+            powershell_cd.clone(),
+        ),
+    ];
+    if let Some(profile) = crate::quick_shells()
+        .iter()
+        .find(|profile| profile.id == "builtin-pwsh")
+    {
+        let (shell, _) = profile.command()?;
+        shells.push((shell, vec!["-NoProfile".into()], powershell_cd));
+    }
+    for (shell, args, change) in shells {
+        let open = |cwd: &std::path::Path| {
+            let mut args = args.clone();
+            let mut env = std::env::vars().collect();
+            local_directory::configure_shell(&shell, &mut args, &mut env);
+            Session::open_with_transcript(
+                shell.clone(),
+                args,
+                cwd.to_string_lossy().into_owned(),
+                Size::checked(100, 28)?,
+                100,
+                Some(env),
+                None,
+            )
+        };
+        let session = open(&start)?;
+        wait_for_directory(&session, &start)?;
+        session.input(change)?;
+        wait_for_directory(&session, &project)?;
+
+        let mut profile = crate::Profiles::default().default_profile().clone();
+        profile.cwd = Some(start.clone());
+        let report = session
+            .shell_directory()
+            .and_then(|report| local_directory::absolute_path(&report));
+        let info = serde_json::json!({ "profile": profile.id, "cwd": report });
+        assert_eq!(
+            local_directory::panel_profile(&info),
+            Some(profile.id.as_str())
+        );
+        assert_eq!(
+            local_directory::panel_profile(&serde_json::json!(profile.id)),
+            Some(profile.id.as_str())
+        );
+        local_directory::restore_working_directory(&mut profile, &info);
+        assert!(same_directory(profile.cwd.as_deref().unwrap(), &project));
+        let restored = open(profile.cwd.as_ref().unwrap())?;
+        wait_for_directory(&restored, &project)?;
+        local_directory::restore_working_directory(
+            &mut profile,
+            &serde_json::json!({ "cwd": folder.path().join("deleted") }),
+        );
+        assert!(same_directory(profile.cwd.as_deref().unwrap(), &project));
+    }
+    Ok(())
+}

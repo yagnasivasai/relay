@@ -5,6 +5,8 @@ use crate::ui::RelayStyle as _;
 pub(crate) mod commands;
 #[path = "links.rs"]
 mod links;
+#[path = "local_directory.rs"]
+pub(crate) mod local_directory;
 #[path = "pane_menu.rs"]
 mod pane_menu;
 use crate::appearance::{TabAnimation, TerminalTheme};
@@ -13,7 +15,9 @@ use crate::sftp_browser::SftpBrowser;
 use crate::terminal_core::ssh::{
     AuthChallenge, HostKeyDecision, LinuxHealth, LinuxRates, SshConnection,
 };
-use crate::terminal_core::{CellFlags, DisplayCell, GridPoint, Session, TermMode};
+use crate::terminal_core::{
+    CellFlags, DisplayCell, GridPoint, InitialScrollback, Session, TermMode,
+};
 use crate::terminal_core::{SearchOptions, SearchPattern};
 use crate::terminal_element::{Frame, TerminalGrid, TerminalOverlay, grid_size};
 use crate::terminal_font::{DEFAULT_FONT_SIZE, TerminalTypography, set_font_size};
@@ -303,6 +307,8 @@ pub struct TerminalView {
     commands: commands::Commands,
     production: bool,
     profile: Profile,
+    restored_remote_directory: Option<String>,
+    pending_scrollback: Option<Arc<str>>,
     focus: FocusHandle,
     pane_focus: FocusHandle,
     pane_menu_open: bool,
@@ -393,8 +399,33 @@ fn terminal_canvas(production: bool, disconnected: bool, danger: Hsla) -> Div {
     })
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct RestoredPane {
+    pub(crate) remote_directory: Option<String>,
+    pub(crate) scrollback: Option<Arc<str>>,
+}
+
+/// Present only while saving the automatic workspace. Exported layouts omit terminal output.
+pub(crate) struct ScrollbackCapture(pub(crate) Cell<usize>);
+impl Global for ScrollbackCapture {}
+
+enum SessionStart {
+    Open { smoke: bool, restored: RestoredPane },
+    Reconnect { attempt: Option<usize> },
+}
+
 impl TerminalView {
     pub fn new(profile: Profile, smoke: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_state(profile, smoke, RestoredPane::default(), window, cx)
+    }
+
+    pub(crate) fn new_with_state(
+        profile: Profile,
+        smoke: bool,
+        restored: RestoredPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let pane_focus = cx.focus_handle();
         let pane_focus_subscriptions = [
             cx.on_focus_in(&pane_focus, window, |_, _, cx| cx.notify()),
@@ -433,8 +464,16 @@ impl TerminalView {
             App::notify(cx, view.grid.entity_id());
             cx.notify();
         });
-        let (session_task, prompt_task) =
-            Self::start_session(profile.clone(), smoke, false, None, geometry, window, cx);
+        let (session_task, prompt_task) = Self::start_session(
+            profile.clone(),
+            SessionStart::Open {
+                smoke,
+                restored: restored.clone(),
+            },
+            geometry,
+            window,
+            cx,
+        );
         let frame = Rc::new(RefCell::new(Frame::new(TerminalTypography::current(cx))));
         let grid = cx.new(|_| TerminalGrid {
             frame: frame.clone(),
@@ -453,6 +492,8 @@ impl TerminalView {
             commands: commands::Commands::new(&profile, cx),
             production,
             profile,
+            restored_remote_directory: restored.remote_directory,
+            pending_scrollback: restored.scrollback,
             focus: cx.focus_handle(),
             pane_focus,
             pane_menu_open: false,
@@ -508,13 +549,15 @@ impl TerminalView {
 
     fn start_session(
         profile: Profile,
-        smoke: bool,
-        reconnecting: bool,
-        attempt: Option<usize>,
+        start: SessionStart,
         geometry: async_channel::Receiver<crate::terminal_core::Size>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (Task<()>, Task<()>) {
+        let (smoke, reconnecting, attempt, restored) = match start {
+            SessionStart::Open { smoke, restored } => (smoke, false, None, restored),
+            SessionStart::Reconnect { attempt } => (false, true, attempt, RestoredPane::default()),
+        };
         let (send_prompt, prompts) = async_channel::bounded::<AuthChallenge>(1);
         let prompt_task = cx.spawn_in(window, async move |view, cx| {
             while let Ok(challenge) = prompts.recv().await {
@@ -575,6 +618,10 @@ impl TerminalView {
                 ),
             };
             let size = crate::terminal_core::Size::checked(100, 32)?;
+            let scrollback = InitialScrollback {
+                limit: profile.scrollback,
+                text: restored.scrollback.as_deref(),
+            };
             if let Transport::Ssh(ssh) = &profile.transport {
                 let connection = SshConnection::connect_with_keepalive(
                     ssh.connection_options(&profile.id)?,
@@ -588,11 +635,12 @@ impl TerminalView {
                     sizing.timer(Duration::from_millis(150)).await;
                     geometry.try_recv().unwrap_or(initial_fallback)
                 };
-                let (session, shell_ended) = connection.open_shell(
+                let (session, shell_ended) = connection.open_shell_at(
                     size,
-                    profile.scrollback,
+                    scrollback,
                     transcript,
                     attempt.is_some(),
+                    restored.remote_directory.as_deref(),
                 )?;
                 session.set_palette(palette);
                 return gpui_kit::Result::<_>::Ok((
@@ -624,7 +672,7 @@ impl TerminalView {
                     false,
                 ),
                 _ => {
-                    let (shell, args) = profile.command()?;
+                    let (shell, mut args) = profile.command()?;
                     let cwd = match profile.cwd {
                         Some(directory) => directory,
                         None => std::env::current_dir()?,
@@ -645,12 +693,13 @@ impl TerminalView {
                         }
                         env.insert(key, value);
                     }
-                    let session = Session::open_with_transcript(
+                    local_directory::configure_shell(&shell, &mut args, &mut env);
+                    let session = Session::open_with_scrollback(
                         shell,
                         args,
                         cwd.to_string_lossy().into_owned(),
                         size,
-                        profile.scrollback,
+                        scrollback,
                         Some(env),
                         transcript,
                     )?;
@@ -675,6 +724,7 @@ impl TerminalView {
                         view.ssh_prompt = None;
                         let (terminal_queue, scrolled) = TerminalQueue::new(&session, cx);
                         view.terminal_queue = Some(terminal_queue);
+                        view.pending_scrollback = None;
                         view.session = Some(session);
                         view.snapshot_dirty = true;
                         view.status = ssh
@@ -908,9 +958,7 @@ impl TerminalView {
         self.initial_size = initial_size;
         (self._session_task, self._prompt_task) = Self::start_session(
             self.profile.clone(),
-            false,
-            true,
-            attempt,
+            SessionStart::Reconnect { attempt },
             geometry,
             window,
             cx,
@@ -1975,14 +2023,72 @@ impl Drop for TerminalView {
 
 impl EventEmitter<PanelEvent> for TerminalView {}
 
+impl TerminalView {
+    pub(crate) fn working_directory(&self) -> Option<std::path::PathBuf> {
+        if !matches!(&self.profile.transport, Transport::Local { .. }) {
+            return None;
+        }
+        self.session
+            .as_ref()
+            .and_then(|session| session.shell_directory())
+            .as_deref()
+            .and_then(local_directory::absolute_path)
+            .or_else(|| {
+                self.profile
+                    .cwd
+                    .clone()
+                    .or_else(|| std::env::current_dir().ok())
+            })
+    }
+}
+
 impl BasePanel for TerminalView {
     fn panel_name(&self) -> &'static str {
         PANEL_NAME
     }
 
-    fn dump(&self, _: &App) -> PanelState {
+    fn dump(&self, cx: &App) -> PanelState {
         let mut state = PanelState::new(PANEL_NAME);
-        state.info = PanelInfo::panel(serde_json::Value::String(self.profile.id.clone()));
+        let id = &self.profile.id;
+        let mut info = if matches!(&self.profile.transport, Transport::Ssh(ssh) if ssh.login_script.is_empty())
+        {
+            self.session
+                .as_ref()
+                .and_then(|session| session.shell_directory())
+                .or_else(|| self.restored_remote_directory.clone())
+                .filter(|directory| {
+                    crate::terminal_core::ssh::is_posix_working_directory(directory)
+                })
+                .map(|directory| serde_json::json!({ "profile": id, "remote_cwd": directory }))
+        } else {
+            self.working_directory()
+                .map(|directory| serde_json::json!({ "profile": id, "cwd": directory }))
+        };
+        if let Some(capture) = cx.try_global::<ScrollbackCapture>()
+            && self.profile.scrollback != 0
+            && matches!(
+                &self.profile.transport,
+                Transport::Local { .. } | Transport::Ssh(_)
+            )
+        {
+            let remaining = capture.0.get();
+            let text = match &self.session {
+                Some(session) if remaining != 0 => session.saved_scrollback(remaining),
+                None => self
+                    .pending_scrollback
+                    .as_deref()
+                    .filter(|text| text.len() <= remaining)
+                    .map(str::to_owned),
+                Some(_) => None,
+            };
+            if let Some(text) = text {
+                capture.0.set(remaining - text.len());
+                info.get_or_insert_with(|| serde_json::json!({ "profile": id }))["scrollback"] =
+                    serde_json::Value::String(text);
+            }
+        }
+        state.info =
+            PanelInfo::panel(info.unwrap_or_else(|| serde_json::Value::String(id.clone())));
         state
     }
 }

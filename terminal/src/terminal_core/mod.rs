@@ -26,6 +26,8 @@ mod conpty;
 mod input;
 mod output;
 mod process_wait;
+mod scrollback;
+pub use scrollback::{InitialScrollback, MAX_SAVED_SCROLLBACK_BYTES};
 mod shell_directory;
 pub mod ssh;
 mod telnet;
@@ -301,6 +303,26 @@ impl Session {
         environment: Option<HashMap<String, String>>,
         transcript: Option<File>,
     ) -> Result<Self> {
+        Self::open_with_scrollback(
+            executable,
+            args,
+            cwd,
+            size,
+            history.into(),
+            environment,
+            transcript,
+        )
+    }
+
+    pub fn open_with_scrollback(
+        executable: String,
+        args: Vec<String>,
+        cwd: String,
+        size: Size,
+        scrollback: InitialScrollback<'_>,
+        environment: Option<HashMap<String, String>>,
+        transcript: Option<File>,
+    ) -> Result<Self> {
         let mut command = CommandBuilder::new(executable);
         command.args(args);
         command.cwd(cwd);
@@ -314,11 +336,11 @@ impl Session {
         }
         #[cfg(windows)]
         {
-            conpty::open(command, size, history, transcript)
+            conpty::open(command, size, scrollback, transcript)
         }
         #[cfg(not(windows))]
         {
-            Self::open_native_pty(command, size, history, transcript)
+            Self::open_native_pty(command, size, scrollback, transcript)
         }
     }
 
@@ -326,7 +348,7 @@ impl Session {
     fn open_native_pty(
         command: CommandBuilder,
         size: Size,
-        history: u32,
+        scrollback: InitialScrollback<'_>,
         transcript: Option<File>,
     ) -> Result<Self> {
         let pair = native_pty_system()
@@ -339,7 +361,7 @@ impl Session {
         let killer = child.clone_killer();
         let terminal = Self::start(
             size,
-            history,
+            scrollback,
             TransportIo {
                 reader,
                 writer,
@@ -367,7 +389,7 @@ impl Session {
         let writer = reader.try_clone()?;
         Self::start(
             size,
-            history,
+            history.into(),
             TransportIo {
                 reader: Box::new(reader),
                 writer: Box::new(writer),
@@ -392,7 +414,7 @@ impl Session {
         let remote_resize = Some(Box::new(writer.resize_handle()) as RemoteResize);
         Self::start(
             size,
-            history,
+            history.into(),
             TransportIo {
                 reader: Box::new(reader),
                 writer: Box::new(writer),
@@ -405,11 +427,14 @@ impl Session {
         )
     }
 
-    fn new(size: Size, history: u32) -> (Self, async_channel::Receiver<String>) {
+    fn new(
+        size: Size,
+        scrollback: InitialScrollback<'_>,
+    ) -> (Self, async_channel::Receiver<String>) {
         let (input, receiver) = async_channel::bounded(64);
         let input = Arc::new(input);
         let config = Config {
-            scrolling_history: history.min(25_000) as usize,
+            scrolling_history: scrollback.limit.min(25_000) as usize,
             default_cursor_style: CursorStyle {
                 blinking: true,
                 ..CursorStyle::default()
@@ -417,8 +442,10 @@ impl Session {
             ..Config::default()
         };
         let (updates, notifications) = async_channel::bounded(1);
+        let mut term = Term::new(config, &size, Events(Arc::downgrade(&input)));
+        scrollback::seed(&mut term, scrollback);
         let state = Arc::new(Mutex::new(State {
-            term: Term::new(config, &size, Events(Arc::downgrade(&input))),
+            term,
             palette: Palette::default(),
             revision: 0,
             content_revision: 0,
@@ -445,7 +472,12 @@ impl Session {
         )
     }
 
-    fn start(size: Size, history: u32, io: TransportIo, transcript: Option<File>) -> Result<Self> {
+    fn start(
+        size: Size,
+        scrollback: InitialScrollback<'_>,
+        io: TransportIo,
+        transcript: Option<File>,
+    ) -> Result<Self> {
         let TransportIo {
             mut reader,
             writer,
@@ -455,7 +487,7 @@ impl Session {
             shutdown,
         } = io;
         let interrupted_by_timeout = master.is_none();
-        let (mut terminal, receiver) = Self::new(size, history);
+        let (mut terminal, receiver) = Self::new(size, scrollback);
         *terminal.master.lock().unwrap() = master;
         terminal.killer = killer;
         terminal.remote_resize = remote_resize;
@@ -478,7 +510,8 @@ impl Session {
         } else {
             input::start(receiver, writer, writer_closing).map_err(native_error)?;
         }
-        let mut output = output::Output::new(&terminal, transcript, false);
+        let mut output =
+            output::Output::new(&terminal, transcript, output::DirectoryTracking::Disabled);
         let closing = Arc::clone(&terminal.closing);
         thread::Builder::new()
             .name("relay-pty-read".into())
@@ -518,7 +551,7 @@ impl Session {
     fn start_async(
         runtime: &tokio::runtime::Runtime,
         size: Size,
-        history: u32,
+        scrollback: InitialScrollback<'_>,
         transcript: Option<File>,
         remote_resize: RemoteResize,
         shutdown: Box<dyn FnOnce() + Send + Sync>,
@@ -527,11 +560,11 @@ impl Session {
         async_channel::Receiver<String>,
         async_channel::Sender<bytes::Bytes>,
     ) {
-        let (mut terminal, input) = Self::new(size, history);
+        let (mut terminal, input) = Self::new(size, scrollback);
         terminal.remote_resize = Some(remote_resize);
         terminal.shutdown = Some(shutdown);
         let (outbound, inbound) = async_channel::bounded(32);
-        let output = output::Output::new(&terminal, transcript, true);
+        let output = output::Output::new(&terminal, transcript, output::DirectoryTracking::Remote);
         runtime.spawn(output::run_async(output, inbound));
         (terminal, input, outbound)
     }
@@ -690,6 +723,10 @@ impl Session {
 
     pub fn history_size(&self) -> u32 {
         self.state.lock().unwrap().term.grid().history_size() as u32
+    }
+
+    pub fn shell_directory(&self) -> Option<String> {
+        self.state.lock().ok()?.shell_directory.clone()
     }
 
     pub fn try_shell_directory(&self, previous: Option<&str>) -> Option<String> {

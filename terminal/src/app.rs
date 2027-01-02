@@ -110,7 +110,7 @@ pub(super) fn run_mixed_workload(benchmark: crate::mixed_workload::Benchmark) {
     run_with_args(["--workspace-smoke".into()].into_iter(), Some(benchmark));
 }
 
-fn run_with_args(
+pub(super) fn run_with_args(
     mut args: impl Iterator<Item = std::ffi::OsString>,
     #[cfg(all(test, windows))] benchmark: Option<crate::mixed_workload::Benchmark>,
 ) {
@@ -240,6 +240,25 @@ fn run_with_args(
                 false,
             ),
         }
+    };
+    // Explicit launches and diagnostics must never replace the last normal window.
+    let last_workspace =
+        if !logins_writable || split || directory.is_some() || layout_path.is_some() {
+            None
+        } else {
+            storage::directory()
+                .and_then(|dir| {
+                    std::fs::create_dir_all(&dir)?;
+                    Ok(dir.join("last-workspace.json"))
+                })
+                .inspect_err(|error| eprintln!("Last workspace unavailable: {error}"))
+                .ok()
+        };
+    #[cfg(all(test, windows))]
+    let last_workspace = if workspace_smoke {
+        crate::workspace_tests::restart_path()
+    } else {
+        last_workspace
     };
     let startup_profile_path = if smoke || workspace_smoke {
         None
@@ -429,6 +448,7 @@ fn run_with_args(
                 options.low_power_frame_interval = None;
             }
             // Kit wraps the workspace in gpui-base's Root, shared by the components.
+            let restore_scrollback = last_workspace.is_some();
             gpui_kit::open_window(options, cx, move |window, cx| {
                 #[cfg(windows)]
                 if smoke || workspace_smoke {
@@ -457,11 +477,30 @@ fn run_with_args(
                     kubeconfig.clone(),
                 ));
                 register_panel(cx, terminal_view::PANEL_NAME, move |context, window, cx| {
-                    let profile = resolve(match context.info() {
-                        PanelInfo::Panel(value) => value.as_str(),
-                        _ => None,
-                    });
-                    panel_handle(cx.new(|cx| TerminalView::new(profile, false, window, cx)))
+                    let (profile, restored) = match context.info() {
+                        PanelInfo::Panel(value) => {
+                            let mut profile =
+                                resolve(terminal_view::local_directory::panel_profile(value));
+                            terminal_view::local_directory::restore_working_directory(&mut profile, value);
+                            let remote_directory = if matches!(&profile.transport, Transport::Ssh(ssh) if ssh.login_script.is_empty()) {
+                                value.get("remote_cwd").and_then(serde_json::Value::as_str)
+                                    .filter(|directory| terminal_core::ssh::is_posix_working_directory(directory))
+                                    .map(str::to_owned)
+                            } else {
+                                None
+                            };
+                            let scrollback = (restore_scrollback
+                                && profile.scrollback != 0
+                                && matches!(&profile.transport, Transport::Local { .. } | Transport::Ssh(_)))
+                                .then(|| value.get("scrollback").and_then(serde_json::Value::as_str))
+                                .flatten()
+                                .filter(|text| text.len() <= terminal_core::MAX_SAVED_SCROLLBACK_BYTES)
+                                .map(std::sync::Arc::from);
+                            (profile, terminal_view::RestoredPane { remote_directory, scrollback })
+                        }
+                        _ => (resolve(None), terminal_view::RestoredPane::default()),
+                    };
+                    panel_handle(cx.new(|cx| TerminalView::new_with_state(profile, false, restored, window, cx)))
                 });
                 let connection_search =
                     cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
@@ -544,32 +583,32 @@ fn run_with_args(
                     saving: false,
                 });
                 workspace.update(cx, |workspace, cx| {
-                    let restored = layout_path.as_ref().filter(|_| !split).is_some_and(|path| {
-                        let result = std::fs::read(path).map_err(Into::into).and_then(|bytes| {
-                            let saved =
-                                serde_json::from_slice::<SavedWorkspace>(&bytes).or_else(|_| {
-                                    serde_json::from_slice::<DockAreaState>(&bytes).map(|legacy| {
-                                        legacy_workspace(
-                                            legacy,
-                                            &workspace.profiles.default_profile().id,
-                                        )
-                                    })
-                                })?;
-                            workspace.restore(saved, window, cx)
-                        });
-                        match result {
-                            Ok(()) => true,
+                    let path = layout_path
+                        .as_deref()
+                        .filter(|_| !split)
+                        .or(last_workspace.as_deref());
+                    let restored =
+                        path.is_some_and(|path| match workspace.restore_file(path, window, cx) {
+                            Ok(restored) => restored,
                             Err(error) => {
-                                if !error.downcast_ref::<std::io::Error>().is_some_and(|error| {
-                                    error.kind() == std::io::ErrorKind::NotFound
-                                }) {
-                                    workspace.layout_status =
-                                        Some(format!("Workspace: {error:#}").into());
-                                }
+                                workspace.layout_status =
+                                    Some(format!("Workspace: {error:#}").into());
                                 false
                             }
-                        }
-                    });
+                        });
+                    // Preserve a damaged workspace instead of saving the fallback shell over it.
+                    if let Some(path) = last_workspace
+                        && workspace.layout_status.is_none()
+                    {
+                        cx.on_release(move |workspace, cx| {
+                            // Complete the atomic replacement before the last window exits.
+                            let snapshot = workspace.snapshot_for_restart(cx);
+                            if let Err(error) = write_json(&path, &snapshot) {
+                                eprintln!("Could not save the last workspace: {error:#}");
+                            }
+                        })
+                        .detach();
+                    }
                     if !restored {
                         let mut profile = if let Some(directory) = directory {
                             let mut profile = workspace.profiles.default_profile().clone();
@@ -610,6 +649,11 @@ fn run_with_args(
                 #[cfg(all(test, windows))]
                 if let Some(benchmark) = benchmark {
                     benchmark.start(workspace.clone(), window, cx);
+                    return workspace;
+                }
+                #[cfg(all(test, windows))]
+                if workspace_smoke && crate::workspace_tests::restart_path().is_some() {
+                    crate::workspace_tests::close_after_check(&workspace, window);
                     return workspace;
                 }
                 if sidebar_smoke {

@@ -2090,7 +2090,7 @@ fn workspace_smoke_test(
     workspace.toggle_tab_pin(second, cx);
     workspace.set_tab_title(first, "  Daily shell  ", cx);
     write_json(&path, &workspace.snapshot(cx))?;
-    workspace.restore(serde_json::from_slice(&std::fs::read(&path)?)?, window, cx)?;
+    anyhow::ensure!(workspace.restore_file(&path, window, cx)?);
     if workspace.active != 0 || shape(workspace, cx) != expected {
         return Err(
             std::io::Error::other("Tab selection or split geometry failed to restore").into(),
@@ -2151,11 +2151,7 @@ fn workspace_smoke_test(
     workspace.move_tab(kubernetes, 0, cx);
     anyhow::ensure!(workspace.active == 0);
     write_json(&path, &workspace.snapshot(cx))?;
-    workspace.restore(
-        read_json::<Option<SavedWorkspace>>(&path)?.unwrap(),
-        window,
-        cx,
-    )?;
+    anyhow::ensure!(workspace.restore_file(&path, window, cx)?);
     anyhow::ensure!(matches!(
         workspace.tabs[workspace.active],
         WorkspaceTab::Kubernetes(_)

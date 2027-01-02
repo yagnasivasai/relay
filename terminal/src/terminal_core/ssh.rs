@@ -1,4 +1,4 @@
-use crate::terminal_core::{RemoteResize, Session, Size};
+use crate::terminal_core::{InitialScrollback, RemoteResize, Session, Size};
 use anyhow::{Context, Result, bail, ensure};
 use russh::{
     Channel, ChannelMsg, ChannelOpenFailure, Disconnect, client, keys::PublicKeyOrCertificate,
@@ -723,6 +723,20 @@ impl SshConnection {
         transcript: Option<std::fs::File>,
         automatic: bool,
     ) -> Result<(Session, Arc<std::sync::atomic::AtomicBool>)> {
+        self.open_shell_at(size, history.into(), transcript, automatic, None)
+    }
+
+    pub fn open_shell_at(
+        &self,
+        size: Size,
+        scrollback: InitialScrollback<'_>,
+        transcript: Option<std::fs::File>,
+        automatic: bool,
+        directory: Option<&str>,
+    ) -> Result<(Session, Arc<std::sync::atomic::AtomicBool>)> {
+        let start_command = directory
+            .filter(|_| !automatic && self.0.login_script.is_empty())
+            .and_then(shell_directory_command);
         // A login script can have side effects. Only run it on explicit opens.
         let mut script = login_script::compile(if automatic { &[] } else { &self.0.login_script })?;
         let runtime = runtime()?;
@@ -771,6 +785,12 @@ impl SshConnection {
                         .store(false, std::sync::atomic::Ordering::Release);
                     return Err(error);
                 }
+                if let Some(command) = start_command {
+                    channel.exec(true, command).await?;
+                    if confirmed(&mut channel, "starting directory").await.is_ok() {
+                        return Ok(channel);
+                    }
+                }
                 channel.request_shell(true).await?;
                 confirmed(&mut channel, "shell").await?;
                 Ok::<_, anyhow::Error>(channel)
@@ -791,7 +811,7 @@ impl SshConnection {
         let (session, input, output) = Session::start_async(
             runtime,
             size,
-            history,
+            scrollback,
             transcript,
             remote_resize,
             Box::new(move || {
@@ -1114,6 +1134,32 @@ fn remote_child(parent: &str, name: &str) -> Result<String> {
         "Enter a single SFTP entry name"
     );
     Ok(format!("{}/{}", parent.trim_end_matches('/'), name))
+}
+
+pub fn is_posix_working_directory(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.first() == Some(&b'/')
+        && bytes.len() <= 4096
+        && !bytes.iter().any(u8::is_ascii_control)
+        && !matches!(bytes, [b'/', drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
+fn shell_directory_command(directory: &str) -> Option<String> {
+    use std::fmt::Write as _;
+
+    if !is_posix_working_directory(directory) {
+        return None;
+    }
+    // Only octal escapes go through the remote command interpreter. The decoded path
+    // is passed as one quoted argument to cd, including when it contains shell syntax.
+    let mut command = String::from(
+        r#"exec /bin/sh -c 'cd "$(printf %b "$1")"; exec "${SHELL:-/bin/sh}" -l' relay '"#,
+    );
+    for byte in directory.bytes() {
+        write!(command, "\\0{byte:03o}").expect("writing to a String cannot fail");
+    }
+    command.push('\'');
+    Some(command)
 }
 
 async fn confirmed(channel: &mut Channel<client::Msg>, request: &str) -> Result<()> {

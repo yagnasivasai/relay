@@ -791,6 +791,43 @@ impl TerminalView {
     }
 
     #[cfg(all(test, windows))]
+    pub(crate) async fn verify_restart_scrollback(
+        terminal: &Entity<Self>,
+        restored: bool,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<()> {
+        const MARKER: &str = "relay previous pane output";
+        if restored {
+            return wait_for_terminal(
+                terminal,
+                cx,
+                "Previous output was missing from scrollback",
+                |view| {
+                    view.session
+                        .as_ref()
+                        .and_then(|session| session.find_latest(MARKER))
+                        .is_some_and(|row| row > 0)
+                },
+            )
+            .await;
+        }
+        wait_for_terminal(terminal, cx, "Fixture shell did not start", |view| {
+            at_end(view, ">")
+        })
+        .await?;
+        cx.update(|_, cx| {
+            terminal.update(cx, |view, cx| view.send(format!("echo {MARKER}\r"), cx))
+        })?;
+        wait_for_terminal(
+            terminal,
+            cx,
+            "Fixture shell did not print old output",
+            |view| output_lines(view, MARKER) == 1,
+        )
+        .await
+    }
+
+    #[cfg(all(test, windows))]
     pub(crate) async fn verify_ssh_lifecycle(
         terminal: &Entity<Self>,
         cx: &mut AsyncWindowContext,
